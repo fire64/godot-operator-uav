@@ -236,6 +236,32 @@ public partial class Main : Node3D
                     "https://overpass.osm.jp/api/interpreter",
                 };
             osm = await OsmLoader.LoadAsync(osmBbox, osmCacheDir, _osmSrc, servers, _osmTimeout);
+
+            // Отладка: оставить один объект (GOR_ONE_BUILDING=wayid или r:relid) —
+            // изолированный рендер для разбора артефактов.
+            string oneB = EnvS("GOR_ONE_BUILDING", "");
+            if (oneB.Length > 0 && long.TryParse(oneB.StartsWith("r:") ? oneB[2..] : oneB,
+                    out long obId))
+            {
+                if (oneB.StartsWith("r:"))
+                {
+                    osm.Relations.RemoveAll(r => r.Id != obId);
+                    var memberWays = new HashSet<long>();
+                    foreach (var r in osm.Relations)
+                        foreach (var m in r.Members)
+                            if (m.Type == "way") memberWays.Add(m.Ref);
+                    osm.Ways.RemoveAll(w => !memberWays.Contains(w.Id));
+                }
+                else
+                {
+                    osm.Ways.RemoveAll(w => w.Id != obId);
+                    osm.Relations.Clear();
+                }
+                osm.Nodes.Clear();
+                GD.Print($"[one] объект {oneB}: путей {osm.Ways.Count}, " +
+                         $"отношений {osm.Relations.Count}");
+            }
+
             GD.Print($"[7] OSM: {osm.Nodes.Count} узлов, {osm.Ways.Count} путей, " +
                      $"{osm.Relations.Count} отношений, источник {osm.Source}" +
                      $"{(osm.FromCache ? " (из кэша)" : "")} " +
@@ -404,6 +430,32 @@ public partial class Main : Node3D
         }
         else
         {
+            // Изолированный рендер одного здания: облёт вокруг его AABB.
+            if (EnvS("GOR_ONE_BUILDING", "").Length > 0 &&
+                osmMeshes?.Buildings != null)
+            {
+                var bb = osmMeshes.Buildings.GetAabb();
+                Vector3 c = bb.GetCenter();
+                float r = Math.Max(Math.Max(bb.Size.X, bb.Size.Z), 10f);
+                var angles = new (string n, Vector3 dir)[]
+                {
+                    ("a", new Vector3(1.0f, 0.55f, 1.2f)),
+                    ("b", new Vector3(-1.2f, 0.45f, 0.9f)),
+                    ("c", new Vector3(0.6f, 0.25f, -1.3f)),
+                };
+                foreach (var (n, dir) in angles)
+                {
+                    _camera.Position = c + dir.Normalized() * r * 1.15f;
+                    _camera.LookAt(c, Vector3.Up);
+                    await WaitFrames(3);
+                    await CaptureTo(Path.Combine(shotDir, $"one_bld_{n}.png"));
+                }
+                GD.Print($"[one] AABB={bb} центр={c}");
+                await WaitFrames(2);
+                GetTree().Quit(0);
+                return;
+            }
+
             var poses = new (string name, Vector3 offset, bool topDown)[]
             {
                 ("stage1_pose1_overview", new Vector3(-0.55f * extent, 0.42f * extent, 0.62f * extent), false),
@@ -897,6 +949,29 @@ public partial class Main : Node3D
         Check("шестиугольник с рефлексом: треугольников", tris.Count / 3.0, 4, 0.1);
         Check("шестиугольник с рефлексом: покрытие площади",
             TriArea(tris, verts), ringArea, 1.0);
+
+        // 9) Реальное кольцо-зависание (landuse «allotments» из региона
+        // пользователя, way 47379802): earcut не должен виснуть.
+        // Случай воспроизводится именно на УПЛОТНЁННОМ кольце (Densify, 30 м).
+        var hangRing = new List<P2>
+        {
+            new(345.0669250488281, 6165.36474609375),
+            new(338.3251037597656, 6166.04345703125),
+            new(319.11436462402344, 6147.16552734375),
+            new(299.90362548828125, 6128.28759765625),
+            new(300.575927734375, 6104.691162109375),
+            new(301.24822998046875, 6081.0947265625),
+            new(307.99005126953125, 6085.1455078125),
+            new(310.6918029785156, 6089.86328125),
+            new(330.23870849609375, 6097.2744140625),
+            new(335.1814473470052, 6119.97119140625),
+            new(340.1241861979167, 6142.66796875),
+        };
+        double hangArea = Math.Abs(PolyMath.Shoelace(hangRing)) / 2.0;
+        tris = PolyMath.Triangulate(hangRing, null, out verts);
+        Check("кольцо-зависание: треугольников", tris.Count / 3.0, 9, 0.1);
+        Check("кольцо-зависание: покрытие площади",
+            TriArea(tris, verts), hangArea, 1.0);
 
         return fails;
     }

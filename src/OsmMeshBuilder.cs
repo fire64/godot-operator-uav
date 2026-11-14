@@ -2,6 +2,7 @@ using Godot;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 
 namespace GodotOsmRender;
@@ -63,6 +64,17 @@ public static class OsmMeshBuilder
     /// Пустой диапазон пропускает; несколько порций подряд одного объекта
     /// (обрезанные "run"ы пути, кольца мультиполигона) склеиваются в одну запись.
     /// </summary>
+    /// <summary>Отладочный журнал в файл (переживает SIGKILL — stdout буферизуется).</summary>
+    internal static void DbgFile(string msg)
+    {
+        try
+        {
+            File.AppendAllText("/tmp/gor_dbg.log",
+                $"{DateTime.Now:HH:mm:ss.fff} {msg}\n");
+        }
+        catch { /* отладка не критична */ }
+    }
+
     private static void Record(Result res, Acc acc, int start, int src,
         string osmType, long id, Dictionary<string, string> tags, string category)
     {
@@ -200,7 +212,7 @@ public static class OsmMeshBuilder
                 var ring = PolygonToWorld(w.Geometry, frame, extent, res, out _);
                 if (ring == null) continue;
                 int s = lAcc.VertCount;
-                BuildRasterArea(ring, null, grid, col, lAcc, res);
+                BuildAreaPolygon(ring, null, grid, col, lAcc, res);
                 Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
             }
         }
@@ -264,7 +276,7 @@ public static class OsmMeshBuilder
                 int sb = bAcc.VertCount, sw = wAcc.VertCount, sl = lAcc.VertCount;
                 if (isBuilding) { BuildBuilding(rel.Tags, outerRings[i], holes, grid, bAcc, res); anyBuilt = true; }
                 else if (isWater) { BuildWaterArea(outerRings[i], holes, grid, wAcc, res); anyBuilt = true; }
-                else { BuildRasterArea(outerRings[i], holes, grid, lcol, lAcc, res); anyBuilt = true; }
+                else { BuildAreaPolygon(outerRings[i], holes, grid, lcol, lAcc, res); anyBuilt = true; }
                 string cat = isBuilding ? "building" : isWater ? "water" : "landuse";
                 Record(res, bAcc, sb, 0, "relation", rel.Id, rel.Tags, cat);
                 Record(res, wAcc, sw, 2, "relation", rel.Id, rel.Tags, cat);
@@ -275,7 +287,7 @@ public static class OsmMeshBuilder
                 int sb = bAcc.VertCount, sw = wAcc.VertCount, sl = lAcc.VertCount;
                 if (isBuilding) BuildBuilding(rel.Tags, island, null, grid, bAcc, res);
                 else if (isWater) BuildWaterArea(island, null, grid, wAcc, res);
-                else BuildRasterArea(island, null, grid, lcol, lAcc, res);
+                else BuildAreaPolygon(island, null, grid, lcol, lAcc, res);
                 string cat = isBuilding ? "building" : isWater ? "water" : "landuse";
                 Record(res, bAcc, sb, 0, "relation", rel.Id, rel.Tags, cat);
                 Record(res, wAcc, sw, 2, "relation", rel.Id, rel.Tags, cat);
@@ -522,6 +534,43 @@ public static class OsmMeshBuilder
     // Здания
     // ------------------------------------------------------------------
 
+    /// <summary>
+    /// Контроль качества триангуляции: сумма модулей площадей треугольников
+    /// должна совпадать с площадью полигона (минус дырки). Расхождение —
+    /// недотриангуляция (дырки в меше) или перекрёстные треугольники
+    /// («зигзаги» по кромкам). При GOR_DUMP_BAD=1 кольцо пишется в файл.
+    /// </summary>
+    internal static bool TriangulationIsBad(List<P2> outer, List<List<P2>> holes,
+        List<int> tris, List<P2> verts, string tag)
+    {
+        double expected = Math.Abs(PolyMath.Shoelace(outer)) / 2.0;
+        if (holes != null)
+            foreach (var h in holes)
+                expected -= Math.Abs(PolyMath.Shoelace(h)) / 2.0;
+        double sum = 0;
+        for (int t = 0; t + 2 < tris.Count; t += 3)
+        {
+            P2 a = verts[tris[t]], b = verts[tris[t + 1]], c = verts[tris[t + 2]];
+            sum += Math.Abs((b.X - a.X) * (c.Z - a.Z) - (b.Z - a.Z) * (c.X - a.X)) / 2.0;
+        }
+        if (expected < 1.0) return false;
+        bool bad = sum < expected * 0.985 || sum > expected * 1.015;
+        if (bad && System.Environment.GetEnvironmentVariable("GOR_DUMP_BAD") == "1")
+        {
+            try
+            {
+                Directory.CreateDirectory("/tmp/bad_tris");
+                string path = $"/tmp/bad_tris/{tag}_{outer.Count}v_{sum:F0}of{expected:F0}.txt";
+                var sb = new System.Text.StringBuilder();
+                foreach (var p in outer)
+                    sb.Append(FormattableString.Invariant($"{p.X:F3} {p.Z:F3}\n"));
+                File.WriteAllText(path, sb.ToString());
+            }
+            catch { /* дамп не критичен */ }
+        }
+        return bad;
+    }
+
     private static void BuildBuilding(Dictionary<string, string> tags, List<P2> outer,
         List<List<P2>> holes, TerrainData grid, Acc acc, Result res)
     {
@@ -567,7 +616,7 @@ public static class OsmMeshBuilder
         else
         {
             var tris = PolyMath.Triangulate(outer, holes, out var verts);
-            if (tris.Count == 0)
+            if (tris.Count == 0 || TriangulationIsBad(outer, holes, tris, verts, "bld"))
             {
                 res.TriFallbacks++;
                 FanFallback(outer, topY, roofCol, acc);
@@ -580,6 +629,12 @@ public static class OsmMeshBuilder
 
         res.BuildingCount++;
     }
+
+    /// <summary>Раздвижка совпадающих стен: смежные части мультиполигона и
+    /// соседние здания рисуют стены вдоль общего ребра с противоположными
+    /// нормалями — без раздвижки они совпадают и Z-файтят (зигзаги-зубцы).
+    /// 8 см наружу для каждой стороны — глазом не видно, артефакт уходит.</summary>
+    private const float WallSeparation = 0.08f;
 
     private static void AddRingWalls(List<P2> ring, float baseY, float topY,
         P2 center, Color col, Acc acc, bool hole)
@@ -604,10 +659,11 @@ public static class OsmMeshBuilder
                 outN = Vector3.Forward;
             }
 
-            var a0 = new Vector3((float)p0.X, baseY, (float)p0.Z);
-            var b0 = new Vector3((float)p1.X, baseY, (float)p1.Z);
-            var a1 = new Vector3((float)p0.X, topY, (float)p0.Z);
-            var b1 = new Vector3((float)p1.X, topY, (float)p1.Z);
+            var off = outN * WallSeparation;
+            var a0 = new Vector3((float)p0.X, baseY, (float)p0.Z) + off;
+            var b0 = new Vector3((float)p1.X, baseY, (float)p1.Z) + off;
+            var a1 = new Vector3((float)p0.X, topY, (float)p0.Z) + off;
+            var b1 = new Vector3((float)p1.X, topY, (float)p1.Z) + off;
             acc.Tri(a0, outN, b0, outN, b1, outN, col);
             acc.Tri(a0, outN, b1, outN, a1, outN, col);
         }
@@ -907,7 +963,7 @@ public static class OsmMeshBuilder
         y += 0.3f;
 
         var tris = PolyMath.Triangulate(outer, holes, out var verts);
-        if (tris.Count == 0)
+        if (tris.Count == 0 || TriangulationIsBad(outer, holes, tris, verts, "wat"))
         {
             res.TriFallbacks++;
             FanFallback(outer, y, WaterAreaColor, acc);
@@ -927,7 +983,8 @@ public static class OsmMeshBuilder
          (l == "reservoir" || l == "basin"));
 
     // ------------------------------------------------------------------
-    // Landuse/natural/leisure: растровая заливка по рельефу (этап 3)
+    // Landuse/natural/leisure: полигоны по рельефу (v0.6; раньше была
+    // растровая заливка клетками 30 м — диагональные границы «лестницей»).
     // ------------------------------------------------------------------
 
     private static bool LanduseStyle(Dictionary<string, string> tags, out Color col)
@@ -962,60 +1019,55 @@ public static class OsmMeshBuilder
         return col != default;
     }
 
-    private const float RasterStep = 30f;      // клетка, м
-    private const int MaxRasterCells = 45000;  // потолок клеток на полигон
+    private const float LanduseStep = 30f;      // шаг уплотнения рёбер, м
+    private const int MaxLanduseRingVerts = 5000;
 
-    private static void BuildRasterArea(List<P2> outer, List<List<P2>> holes,
+    /// <summary>
+    /// Полигон landuse как меш: рёбра уплотняются (Densify), вершины
+    /// опускаются на рельеф (+lift), триангуляция earcut. Границы — прямые
+    /// линии (точки уплотнения лежат на ребре), поверхность следует рельефу.
+    /// </summary>
+    private static void BuildAreaPolygon(List<P2> outer, List<List<P2>> holes,
         TerrainData grid, Color col, Acc acc, Result res)
     {
         if (outer.Count < 3) return;
+        double area = Math.Abs(PolyMath.Shoelace(outer)) / 2.0;
+        if (area < 50.0) return;
 
-        double minX = double.MaxValue, minZ = double.MaxValue;
-        double maxX = double.MinValue, maxZ = double.MinValue;
-        foreach (var p in outer)
+        const float lift = 0.7f;
+
+        List<P2> Dense(List<P2> ring)
         {
-            minX = Math.Min(minX, p.X); maxX = Math.Max(maxX, p.X);
-            minZ = Math.Min(minZ, p.Z); maxZ = Math.Max(maxZ, p.Z);
-        }
-        double w = maxX - minX, h = maxZ - minZ;
-        if (w * h < 50.0) return;
-
-        double step = RasterStep;
-        long cells = (long)Math.Ceiling(w / step) * (long)Math.Ceiling(h / step);
-        if (cells > MaxRasterCells)
-            step = Math.Sqrt(w * h / MaxRasterCells);
-        int nx = Math.Min((int)Math.Ceiling(w / step), 4096);
-        int nz = Math.Min((int)Math.Ceiling(h / step), 4096);
-
-        // Высоты углов клеточной сетки (общие для соседних квадов — без щелей).
-        var ys = new float[nx + 1, nz + 1];
-        for (int j = 0; j <= nz; j++)
-            for (int i = 0; i <= nx; i++)
-                ys[i, j] = grid.SampleClamped((float)(minX + i * step),
-                    (float)(minZ + j * step)) + 0.7f;
-
-        for (int j = 0; j < nz; j++)
-        {
-            for (int i = 0; i < nx; i++)
+            double perim = 0;
+            for (int i = 0; i < ring.Count; i++)
             {
-                var center = new P2(minX + (i + 0.5) * step, minZ + (j + 0.5) * step);
-                if (!PolyMath.PointInRing(center, outer)) continue;
-                if (holes != null)
-                {
-                    bool inHole = false;
-                    foreach (var hole in holes)
-                        if (PolyMath.PointInRing(center, hole)) { inHole = true; break; }
-                    if (inHole) continue;
-                }
+                P2 a = ring[i], b = ring[(i + 1) % ring.Count];
+                perim += Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Z - a.Z) * (b.Z - a.Z));
+            }
+            double step = Math.Max(LanduseStep, perim / MaxLanduseRingVerts);
+            return PolyMath.Densify(ring, step);
+        }
 
-                Vector3 C(int ii, int jj) => new(
-                    (float)(minX + ii * step), ys[ii, jj], (float)(minZ + jj * step));
-                var a = C(i, j);
-                var b = C(i + 1, j);
-                var c = C(i + 1, j + 1);
-                var d = C(i, j + 1);
-                acc.TriUp(a, b, c, col);
-                acc.TriUp(a, c, d, col);
+        var denseOuter = Dense(outer);
+        var denseHoles = holes?.Select(Dense).ToList();
+        Vector3 Sampled(P2 p) => new(
+            (float)p.X, grid.SampleClamped((float)p.X, (float)p.Z) + lift, (float)p.Z);
+
+        var tris = PolyMath.Triangulate(denseOuter, denseHoles, out var verts);
+        bool bad = tris.Count == 0 || TriangulationIsBad(denseOuter, denseHoles, tris, verts, "lnd");
+        if (bad)
+        {
+            res.TriFallbacks++;
+            for (int i = 1; i + 1 < denseOuter.Count; i++)
+                acc.TriUp(Sampled(denseOuter[0]), Sampled(denseOuter[i]),
+                    Sampled(denseOuter[i + 1]), col);
+        }
+        else
+        {
+            for (int t = 0; t + 2 < tris.Count; t += 3)
+            {
+                P2 a = verts[tris[t]], b = verts[tris[t + 1]], c = verts[tris[t + 2]];
+                acc.TriUp(Sampled(a), Sampled(b), Sampled(c), col);
             }
         }
 

@@ -1,0 +1,41 @@
+Godot Engine v4.7.2.stable.mono.official.ed1daf0bf - https://godotengine.org
+WARNING: Could not set V-Sync mode, as changing V-Sync mode is not supported by the graphics driver.
+     at: set_use_vsync (platform/linuxbsd/x11/gl_manager_x11.cpp:372)
+OpenGL API 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 - Compatibility - Using Device: Mesa - llvmpipe (LLVM 19.1.7, 256 bits)
+
+=== godot_osm_render :: Этап 2: ландшафт + спутник + OSM-данные (здания/дороги) ===
+Engine: 4.7.2-stable (official)
+Центр: 55.6376N 37.8854E | terrain z13 r1 | спутник z15 | mesh 513 | texture 2048 | hScale 1 | OSM: auto
+[1] terrain-тайлы 9/9 за 923 мс
+[2] сетка 513x513, шаг 16.2 м, высоты 106..197 м (60 мс)
+[3] bbox: N 55.67758, S 55.60318, W 37.83691, E 37.96875
+[4] satellite-тайлы 144/144 за 4891 мс
+[5] склейка 12x12 тайлов по 256px, пропущено 0 (127 мс)
+[5] текстура 2048x2048 готова
+[6] меш: 263169 вершин, 524288 треугольников (60 мс) [arrays]
+[chk] badVerts=0 badNorms=0 badUvs=0 n=513 surface_aabb=(8283.456, 91.28072, 8283.456)
+[dbg] surface_count=1 aabb_pos=(0, 106.16343, 0) aabb_size=(8283.456, 91.28072, 8283.456)
+[OsmLoader] overpass-api.de не удался: Network is unreachable (overpass-api.de:443)
+[OsmLoader] overpass.kumi.systems не удался: HTTP 429
+[OsmLoader] overpass.private.coffee не удался: HTTP 429
+[OsmLoader] overpass.osm.jp не удался: Name or service not known (overpass.osm.jp:443)
+[OsmLoader] OSM API: HTTP 400, дроблю bbox (0.0098 кв.град) на 4 квадранта
+[OsmLoader] кэш записан: /home/z/my-project/tile_cache/osm/osm_s55.6032_w37.8369_n55.6776_e37.9688.json
+[7] OSM: 117405 узлов, 22468 путей, 1364 отношений, источник osmapi за 26564 мс
+[7] зданий:8250 дорог:8302 (service:2891 footway:2563 path:867 secondary:311 residential:303 unclassified:280 tertiary:268 primary:185) водотоков:72 ж-д:292 landuse:763 natural:167 leisure:462 amenity:1226 barrier:1843 тегированных узлов:8296
+[8] узел osm_buildings: 1 поверхность, AABB (8333.456, 126.07433, 8188.999)
+[8] узел osm_roads: 1 поверхность, AABB (8335.783, 85.91747, 8335.616)
+[8] узел osm_water: 1 поверхность, AABB (8333.426, 39.195786, 8308.154)
+[8] узел osm_landuse: 1 поверхность, AABB (8340.649, 89.24543, 8347.881)
+[8] OSM-меши: зданий:8361 дорог:8216 вода:129 ландшафт:475 | мультиполигонов:172 мостов:112 тоннелей-пропущено:65 обрезано частичных:49 отброшено:0 разомкнутых колец:19 фолбэков-трианг:2, вершин OSM-мешей:760311 за 311 мс
+[9] подписи: 12 (place/peak) за 9 мс
+[dbg] /tmp/repro/debug_heightmap.png
+[cam] stage1_pose1_overview: pos=(-414.17285, 3627.9517, 9277.471) fwd=(0.59194565, -0.4520312, -0.6672842) target=(4141.728, 148.90015, 4141.728)
+[shot] /tmp/repro/stage1_pose1_overview.png 1600x900
+[cam] stage1_pose2_oblique: pos=(1242.5186, 2633.937, 8697.629) fwd=(0.48771313, -0.41803983, -0.76640636) target=(4141.728, 148.90015, 4141.728)
+[shot] /tmp/repro/stage1_pose2_oblique.png 1600x900
+[cam] stage1_pose3_topdown: pos=(4141.728, 7189.838, 4141.728) fwd=(-0, -1, 4.371139E-08) target=(0, 1, 0)
+[shot] /tmp/repro/stage1_pose3_topdown.png 1600x900
+[cam] stage2_pose4_close: pos=(3313.3823, 894.4112, 5301.412) fwd=(0.5150262, -0.4635236, -0.72103673) target=(4141.728, 148.90015, 4141.728)
+[shot] /tmp/repro/stage2_pose4_close.png 1600x900
+=== Этап 2 завершён за 48068 мс ===

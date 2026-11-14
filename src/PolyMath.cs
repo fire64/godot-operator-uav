@@ -390,9 +390,15 @@ public static class PolyMath
 
     private static Node CureLocalIntersections(Node start, List<int> tris)
     {
+        // Guard: поздний cure может вырезать сам узел-якорь start, и обход
+        // while (p != start) никогда не замкнётся (реальное зависание на
+        // плотных кольцах после клиппинга). Ограничиваем число шагов.
+        int maxSteps = 4 * CountRing(start) + 16;
+        int steps = 0;
         Node p = start;
         do
         {
+            if (++steps > maxSteps) break;
             Node a = p.Prev, b = p.Next.Next;
             if (!Same(a, b) &&
                 SegsIntersect(new P2(a.X, a.Z), new P2(p.X, p.Z),
@@ -413,9 +419,12 @@ public static class PolyMath
 
     private static void SplitEarcut(Node start, List<int> tris)
     {
+        int maxSteps = 4 * CountRing(start) + 16;
+        int steps = 0;
         Node a = start;
         do
         {
+            if (++steps > maxSteps) return; // guard: см. CureLocalIntersections
             Node b = a.Next.Next;
             while (b != a.Prev)
             {
