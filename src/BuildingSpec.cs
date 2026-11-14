@@ -1,0 +1,381 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+
+/// <summary>
+/// Разбор тегов здания по спецификации OSM (v0.7).
+///
+/// Высота: building:height → building:levels → building:max_level →
+///         max_level → height → levels → тип-по-умолчанию (этаж 3.2 м).
+/// Начало: min_height → building:min_level → min_level.
+/// Стены:  цвет (building:colour → building:facade:colour → colour) сильнее
+///         материала (building:material → building:facade:material →
+///         building:cladding → wall:material); без тегов — палитра по типу.
+/// Крыша:  roof:shape (flat/gabled/hipped/pyramidal/skillion/dome/…),
+///         высота roof:height → building:roof:height → roof:levels →
+///         building:roof:levels → roof:angle → умолчание по форме;
+///         roof:direction (азимут °, 0=N по часовой), roof:orientation
+///         (along/across), цвет roof:colour, материал roof:material /
+///         building:roof:material.
+/// </summary>
+internal static class BuildingSpec
+{
+    public enum RoofShape { Flat, Gable, Hip, Pyramid, Skillion, Dome }
+
+    public sealed class Spec
+    {
+        public float Height = 5f;          // полная высота стен от baseY, м
+        public float MinHeight = 0f;       // высота начала строения, м
+        public Color WallColor = new(0.84f, 0.82f, 0.78f);
+        public Color? RoofColor;           // null → Darkened(Wall, 0.28)
+        public RoofShape Shape = RoofShape.Flat;
+        public bool ShapeExplicit;         // roof:shape задан тегом
+        public float? RoofHeight;          // высота крыши над topY, м
+        public float? RoofAngle;           // угол ската, градусы
+        public float? RoofDirection;       // азимут, ° (0=N, по часовой)
+        public int RoofOrientation;        // 0 — не задано, 1 along, 2 across
+    }
+
+    public const float LevelsPerMeter = 3.2f;
+    private const float MaxHeight = 120f;
+
+    private static readonly HashSet<string> HouseLike = new()
+    {
+        "house", "detached", "residential", "semidetached_house", "bungalow",
+        "terrace", "terrace_house", "cottage", "villa", "yes",
+    };
+
+    // ------------------------------------------------------------------
+    // Парсер цветов OSM: #RGB, #RRGGBB, rgb(r,g,b), имена X11 (осн. набор)
+    // ------------------------------------------------------------------
+
+    private static readonly Dictionary<string, (byte r, byte g, byte b)> Named =
+        new()
+        {
+            ["red"] = (220, 38, 38), ["darkred"] = (139, 0, 0),
+            ["orange"] = (255, 165, 0), ["orangered"] = (255, 69, 0),
+            ["yellow"] = (255, 221, 51), ["lightyellow"] = (255, 255, 224),
+            ["gold"] = (255, 215, 0), ["cream"] = (255, 253, 208),
+            ["beige"] = (245, 245, 220), ["tan"] = (210, 180, 140),
+            ["wheat"] = (245, 222, 179), ["khaki"] = (240, 230, 140),
+            ["brown"] = (139, 69, 19), ["chocolate"] = (210, 105, 30),
+            ["maroon"] = (128, 0, 0), ["coral"] = (255, 127, 80),
+            ["salmon"] = (250, 128, 114), ["peachpuff"] = (255, 218, 185),
+            ["green"] = (60, 130, 60), ["lightgreen"] = (144, 238, 144),
+            ["darkgreen"] = (0, 100, 0), ["lime"] = (50, 205, 50),
+            ["olive"] = (128, 128, 0), ["mint"] = (152, 255, 152),
+            ["teal"] = (0, 128, 128), ["cyan"] = (0, 200, 220),
+            ["aqua"] = (0, 200, 220), ["turquoise"] = (64, 224, 208),
+            ["blue"] = (60, 90, 220), ["lightblue"] = (173, 216, 230),
+            ["darkblue"] = (0, 0, 139), ["navy"] = (0, 0, 128),
+            ["skyblue"] = (135, 206, 235), ["steelblue"] = (70, 130, 180),
+            ["indigo"] = (75, 0, 130), ["purple"] = (128, 60, 160),
+            ["violet"] = (238, 130, 238), ["magenta"] = (220, 60, 200),
+            ["plum"] = (221, 160, 221), ["orchid"] = (218, 112, 214),
+            ["pink"] = (255, 192, 203), ["rose"] = (255, 120, 150),
+            ["white"] = (245, 245, 245), ["ivory"] = (255, 255, 240),
+            ["silver"] = (192, 192, 192), ["grey"] = (128, 128, 128),
+            ["gray"] = (128, 128, 128), ["lightgrey"] = (211, 211, 211),
+            ["lightgray"] = (211, 211, 211), ["darkgrey"] = (105, 105, 105),
+            ["darkgray"] = (105, 105, 105), ["black"] = (30, 30, 30),
+            ["sand"] = (219, 205, 160), ["lavender"] = (200, 190, 230),
+        };
+
+    /// <summary>Разбор значения OSM-тега цвета: #RGB/#RRGGBB, rgb(r,g,b),
+    /// имена (X11-подмножество); «a;b» — берём первое. false — не распознано.</summary>
+    public static bool TryParseColor(string raw, out Color col)
+    {
+        col = default;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+
+        string s = raw.Trim().ToLowerInvariant();
+        int sep = s.IndexOfAny(new[] { ';', '/' });
+        if (sep > 0) s = s[..sep].Trim();
+
+        if (s[0] == '#')
+        {
+            string hex = s[1..];
+            if (hex.Length == 3)
+                hex = $"{hex[0]}{hex[0]}{hex[1]}{hex[1]}{hex[2]}{hex[2]}";
+            if (hex.Length == 6 && IsHex(hex))
+            {
+                col = FromRgb(
+                    Convert.ToInt32(hex[..2], 16),
+                    Convert.ToInt32(hex[2..4], 16),
+                    Convert.ToInt32(hex[4..6], 16));
+                return true;
+            }
+            return false;
+        }
+
+        if (s.StartsWith("rgb(") && s.EndsWith(")"))
+        {
+            var parts = s[4..^1].Split(',', ';');
+            if (parts.Length >= 3 &&
+                byte.TryParse(parts[0].Trim(), out byte r) &&
+                byte.TryParse(parts[1].Trim(), out byte g) &&
+                byte.TryParse(parts[2].Trim(), out byte b))
+            {
+                col = FromRgb(r, g, b);
+                return true;
+            }
+            return false;
+        }
+
+        string name = s.Replace(' ', '_').Replace('-', '_');
+        if (Named.TryGetValue(name, out var c))
+        {
+            col = FromRgb(c.r, c.g, c.b);
+            return true;
+        }
+        // «светло-жёлтый» многословный: пробуем последнее слово
+        int sp = name.LastIndexOf('_');
+        if (sp > 0 && Named.TryGetValue(name[(sp + 1)..], out c))
+        {
+            col = FromRgb(c.r, c.g, c.b);
+            return true;
+        }
+        return false;
+    }
+
+    private static bool IsHex(string s)
+    {
+        foreach (char ch in s)
+            if (!Uri.IsHexDigit(ch)) return false;
+        return true;
+    }
+
+    private static Color FromRgb(int r, int g, int b) =>
+        new(r / 255f, g / 255f, b / 255f);
+
+    // ------------------------------------------------------------------
+    // Материалы → базовые цвета
+    // ------------------------------------------------------------------
+
+    private static readonly Dictionary<string, Color> WallMaterial = new()
+    {
+        ["brick"] = new(0.72f, 0.44f, 0.35f),
+        ["bricks"] = new(0.72f, 0.44f, 0.35f),
+        ["plaster"] = new(0.88f, 0.86f, 0.80f),
+        ["concrete"] = new(0.72f, 0.72f, 0.71f),
+        ["cement_block"] = new(0.68f, 0.67f, 0.65f),
+        ["block"] = new(0.68f, 0.67f, 0.65f),
+        ["stone"] = new(0.66f, 0.64f, 0.60f),
+        ["wood"] = new(0.62f, 0.48f, 0.33f),
+        ["timber"] = new(0.62f, 0.48f, 0.33f),
+        ["wood_panel"] = new(0.75f, 0.70f, 0.62f),
+        ["panel"] = new(0.75f, 0.72f, 0.66f),
+        ["metal"] = new(0.63f, 0.66f, 0.70f),
+        ["steel"] = new(0.60f, 0.64f, 0.70f),
+        ["aluminium"] = new(0.68f, 0.70f, 0.73f),
+        ["aluminum"] = new(0.68f, 0.70f, 0.73f),
+        ["glass"] = new(0.55f, 0.68f, 0.74f),
+        ["tile"] = new(0.78f, 0.74f, 0.68f),
+        ["reinf_concrete"] = new(0.71f, 0.71f, 0.70f),
+    };
+
+    private static readonly Dictionary<string, Color> RoofMaterial = new()
+    {
+        ["roof_tiles"] = new(0.66f, 0.32f, 0.26f),
+        ["tiles"] = new(0.66f, 0.32f, 0.26f),
+        ["metal"] = new(0.60f, 0.64f, 0.70f),
+        ["metal_sheet"] = new(0.62f, 0.66f, 0.72f),
+        ["concrete"] = new(0.68f, 0.68f, 0.67f),
+        ["tar_paper"] = new(0.34f, 0.34f, 0.35f),
+        ["asphalt"] = new(0.30f, 0.30f, 0.32f),
+        ["bitumen"] = new(0.32f, 0.32f, 0.33f),
+        ["glass"] = new(0.55f, 0.68f, 0.74f),
+        ["wood"] = new(0.55f, 0.42f, 0.30f),
+        ["copper"] = new(0.42f, 0.62f, 0.55f),
+        ["slate"] = new(0.35f, 0.38f, 0.42f),
+        ["eternit"] = new(0.55f, 0.58f, 0.55f),
+        ["shingles"] = new(0.42f, 0.40f, 0.38f),
+        ["grass"] = new(0.45f, 0.55f, 0.28f),
+        ["plastic"] = new(0.62f, 0.64f, 0.60f),
+        ["thatch"] = new(0.72f, 0.60f, 0.34f),
+    };
+
+    private static string FirstTag(Dictionary<string, string> tags, params string[] keys)
+    {
+        foreach (string k in keys)
+            if (tags.TryGetValue(k, out string v) && !string.IsNullOrWhiteSpace(v))
+                return v;
+        return null;
+    }
+
+    // ------------------------------------------------------------------
+    // Числа
+    // ------------------------------------------------------------------
+
+    internal static float ParseLeadingFloat(string s)
+    {
+        s = s.Trim().Replace(',', '.');
+        int end = 0;
+        while (end < s.Length &&
+               (char.IsDigit(s[end]) || s[end] == '.' || s[end] == '-'))
+            end++;
+        return float.TryParse(s[..end], NumberStyles.Any,
+            CultureInfo.InvariantCulture, out float v) ? v : 0f;
+    }
+
+    private static float? Num(Dictionary<string, string> tags, params string[] keys)
+    {
+        string v = FirstTag(tags, keys);
+        if (v == null) return null;
+        float f = ParseLeadingFloat(v);
+        return f > 0.01f ? f : null;
+    }
+
+    // ------------------------------------------------------------------
+    // Главный разбор
+    // ------------------------------------------------------------------
+
+    public static Spec Parse(Dictionary<string, string> tags, Color typeFallback)
+    {
+        var sp = new Spec { WallColor = typeFallback };
+
+        // --- полная высота (м): приоритет по спецификации OSM ---
+        float? h = Num(tags, "building:height");
+        if (h == null)
+        {
+            float? lv = Num(tags, "building:levels");
+            if (lv != null) h = lv * LevelsPerMeter;
+        }
+        if (h == null)
+        {
+            float? ml = Num(tags, "building:max_level", "max_level");
+            if (ml != null) h = ml * LevelsPerMeter;
+        }
+        if (h == null)
+        {
+            // bare-теги — дополнительный фолбэк (самые массовые в данных)
+            float? hv = Num(tags, "height");
+            float? lvb = Num(tags, "levels");
+            if (hv != null) h = hv;
+            else if (lvb != null) h = lvb * LevelsPerMeter;
+        }
+        if (h != null) sp.Height = Math.Min(h.Value, MaxHeight);
+
+        // --- высота начала строения (м) ---
+        float? mh = Num(tags, "min_height");
+        if (mh == null)
+        {
+            float? mlv = Num(tags, "building:min_level", "min_level");
+            if (mlv != null) mh = mlv * LevelsPerMeter;
+        }
+        if (mh != null && mh.Value > 0.1f)
+            sp.MinHeight = Math.Clamp(mh.Value, 0f, sp.Height - 1f);
+
+        // --- цвет и материал стен ---
+        string wallColRaw = FirstTag(tags, "building:colour", "building:facade:colour", "colour");
+        if (wallColRaw != null && TryParseColor(wallColRaw, out Color wc))
+            sp.WallColor = wc;
+        else
+        {
+            string mat = FirstTag(tags, "building:material", "building:facade:material",
+                "building:cladding", "wall:material");
+            if (mat != null)
+            {
+                string key = mat.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
+                if (WallMaterial.TryGetValue(key, out Color mc))
+                    sp.WallColor = mc;
+            }
+        }
+
+        // --- цвет и материал крыши ---
+        string roofColRaw = FirstTag(tags, "roof:colour", "building:roof:colour");
+        if (roofColRaw != null && TryParseColor(roofColRaw, out Color rc))
+            sp.RoofColor = rc;
+        else
+        {
+            string rmat = FirstTag(tags, "roof:material", "building:roof:material");
+            if (rmat != null)
+            {
+                string key = rmat.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
+                if (RoofMaterial.TryGetValue(key, out Color mc))
+                    sp.RoofColor = mc;
+            }
+        }
+
+        // --- форма крыши ---
+        string shape = FirstTag(tags, "roof:shape", "building:roof:shape");
+        if (shape != null)
+        {
+            sp.ShapeExplicit = true;
+            sp.Shape = ShapeFromTag(shape);
+        }
+        else
+        {
+            // Эвристика прежних версий: «домовым» типам при высоте 3.5–14 м —
+            // двускатная крыша по умолчанию (на 4-угольниках; см. BuildBuilding).
+            string b = tags.GetValueOrDefault("building", "");
+            if (HouseLike.Contains(b) && sp.Height is >= 3.5f and <= 14f)
+                sp.Shape = RoofShape.Gable;
+        }
+
+        // --- параметры крыши ---
+        sp.RoofHeight = Num(tags, "roof:height", "building:roof:height");
+        if (sp.RoofHeight == null)
+        {
+            float? rl = Num(tags, "roof:levels", "building:roof:levels");
+            if (rl != null) sp.RoofHeight = Math.Min(rl.Value * LevelsPerMeter, 8f);
+        }
+        sp.RoofAngle = Num(tags, "roof:angle", "building:roof:angle");
+        sp.RoofDirection = Num(tags, "roof:direction", "building:roof:direction");
+        string orient = FirstTag(tags, "roof:orientation", "building:roof:orientation");
+        sp.RoofOrientation = orient == null ? 0
+            : orient.Trim().ToLowerInvariant() == "across" ? 2
+            : orient.Trim().ToLowerInvariant() == "along" ? 1 : 0;
+
+        return sp;
+    }
+
+    public static RoofShape ShapeFromTag(string raw)
+    {
+        string s = raw.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
+        return s switch
+        {
+            "gabled" or "gabled2" or "gambrel" or "mansard" or "saltbox"
+                or "double_saltbox" or "quadruple_saltbox" or "sawtooth"
+                or "many" or "mixed" => RoofShape.Gable,
+            "hipped" or "hipped2" => RoofShape.Hip,
+            "pyramidal" or "pyramid" => RoofShape.Pyramid,
+            "skillion" or "flat_slope" or "shed" => RoofShape.Skillion,
+            "dome" or "round" or "onion" or "halfonion" or "salient"
+                or "quatrefoil" or "funnel" => RoofShape.Dome,
+            _ => RoofShape.Flat, // flat и всё неизвестное
+        };
+    }
+
+    /// <summary>Высота крыши по умолчанию для формы (нет roof:height/angle).</summary>
+    public static float DefaultRoofHeight(RoofShape shape, float buildingH, float span)
+    {
+        float spanH = Math.Clamp(span * 0.35f, 1.2f, 3.5f);
+        return shape switch
+        {
+            RoofShape.Gable => Math.Clamp(buildingH * 0.22f, 1.2f, 2.6f),
+            RoofShape.Hip => Math.Clamp(buildingH * 0.18f, 1.0f, 2.2f),
+            RoofShape.Pyramid => Math.Clamp(span * 0.30f, 1.5f, 4f),
+            RoofShape.Skillion => Math.Clamp(span * 0.12f, 0.8f, 2.5f),
+            RoofShape.Dome => Math.Clamp(span * 0.32f, 1.5f, 5f),
+            _ => 0f,
+        };
+    }
+
+    /// <summary>Высота крыши из spec: roof:height → roof:angle → умолчание.
+    /// span — характерный полупролёт (для угла: h = tan(angle)·span).</summary>
+    public static float ResolveRoofHeight(Spec sp, RoofShape shape, float buildingH,
+        float span)
+    {
+        if (sp.RoofHeight != null)
+            return Math.Clamp(sp.RoofHeight.Value, 0.4f, 8f);
+        if (sp.RoofAngle != null)
+        {
+            float tan = (float)Math.Tan(
+                Math.Clamp(sp.RoofAngle.Value, 5f, 60f) * Math.PI / 180.0);
+            return Math.Clamp(tan * span, 0.4f, 8f);
+        }
+        return DefaultRoofHeight(shape, buildingH, span);
+    }
+}

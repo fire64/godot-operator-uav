@@ -127,6 +127,22 @@ public static class OsmMeshBuilder
             else Tri(a, n, c, n, b, n, col);
         }
 
+        /// <summary>Наклонная грань (скаты крыш) с нормалью по геометрии;
+        /// winding исправляется так, чтобы нормаль смотрела вверх.</summary>
+        public void TriUpN(Vector3 a, Vector3 b, Vector3 c, Color col)
+        {
+            var n = (b - a).Cross(c - a);
+            if (n.LengthSquared() > 1e-10f) n = n.Normalized();
+            else n = Vector3.Up;
+            if (n.Y >= 0f)
+                Tri(a, n, b, n, c, n, col);
+            else
+            {
+                n = -n;
+                Tri(a, n, c, n, b, n, col);
+            }
+        }
+
         public ArrayMesh Commit()
         {
             if (V.Count == 0) return null;
@@ -571,6 +587,54 @@ public static class OsmMeshBuilder
         return bad;
     }
 
+    /// <summary>Демо-сцена крыш (GOR_TEST_ROOFS=1): ряд зданий с разными
+    /// roof:shape / цветами / материалами / min_height — визуальная проверка
+    /// разбора тегов v0.7. Возвращает меш для добавления в сцену.</summary>
+    public static ArrayMesh BuildDemoBuildings(TerrainData grid, float cx, float cz)
+    {
+        var acc = new Acc();
+        var res = new Result();
+        var demos = new (string tags, float w, float d)[]
+        {
+            ("building|house,building:levels|2", 16f, 11f),
+            ("building|house,building:levels|2,roof:orientation|across,roof:height|3.2", 16f, 11f),
+            ("building|house,building:levels|2,roof:direction|45,roof:angle|40", 14f, 14f),
+            ("building|yes,building:levels|2,roof:shape|hipped,roof:colour|#8b3a2a,roof:height|3.5", 16f, 11f),
+            ("building|retail,building:levels|2,roof:shape|pyramidal,building:colour|#cc4444,roof:height|4.5", 14f, 14f),
+            ("building|residential,building:levels|2,roof:shape|skillion,roof:direction|180,roof:height|3,building:material|brick", 16f, 11f),
+            ("building|church,building:levels|1,roof:shape|dome,roof:height|5,building:colour|#88aacc", 14f, 14f),
+            ("building|office,building:height|9,min_height|3.5,building:colour|#ddbb44", 16f, 11f),
+            ("building|apartments,building:levels|6,roof:shape|gabled,roof:orientation|across,roof:material|copper", 16f, 11f),
+        };
+
+        float x = cx - (demos.Length - 1) * 11f;
+        foreach (var (tagsRaw, w, d) in demos)
+        {
+            var tags = new Dictionary<string, string>();
+            foreach (string kv in tagsRaw.Split(','))
+            {
+                string[] p = kv.Split('|');
+                tags[p[0]] = p[1];
+            }
+            var ring = new List<P2>
+            {
+                new(x - w / 2, cz - d / 2), new(x + w / 2, cz - d / 2),
+                new(x + w / 2, cz + d / 2), new(x - w / 2, cz + d / 2),
+            };
+            BuildBuilding(tags, ring, null, grid, acc, res);
+            var chk = BuildingSpec.Parse(tags, new Color(0.8f, 0.8f, 0.8f));
+            GD.Print($"[demo] shape={chk.Shape} explicit={chk.ShapeExplicit} " +
+                     $"H={chk.Height:F1} roofH={chk.RoofHeight?.ToString() ?? "авто"} " +
+                     $"dir={chk.RoofDirection?.ToString() ?? "-"} orient={chk.RoofOrientation} " +
+                     $"wall=({chk.WallColor.R:F2},{chk.WallColor.G:F2},{chk.WallColor.B:F2}) " +
+                     $"roof=({(chk.RoofColor?.R ?? -1):F2},{(chk.RoofColor?.G ?? -1):F2},{(chk.RoofColor?.B ?? -1):F2})");
+            x += 22f;
+        }
+        GD.Print($"[demo] зданий-демо: {res.BuildingCount}, " +
+                 $"фолбэков: {res.TriFallbacks}");
+        return acc.Commit();
+    }
+
     private static void BuildBuilding(Dictionary<string, string> tags, List<P2> outer,
         List<List<P2>> holes, TerrainData grid, Acc acc, Result res)
     {
@@ -593,25 +657,50 @@ public static class OsmMeshBuilder
                     baseY = Math.Min(baseY, grid.SampleClamped((float)p.X, (float)p.Z));
         baseY -= 1.0f;
 
-        float height = BuildingHeight(tags);
+        // Полная спецификация здания по тегам OSM (v0.7).
+        var spec = BuildingSpec.Parse(tags, BuildingColor(tags));
+        float height = spec.Height;
         float topY = baseY + height;
+        // Высота начала строения: min_height / building:min_level / min_level.
+        float wallBottom = baseY + Math.Clamp(spec.MinHeight, 0f, height - 1f);
 
-        var wallCol = BuildingColor(tags);
-        var roofCol = wallCol.Darkened(0.28f);
+        var roofCol = spec.RoofColor ?? spec.WallColor.Darkened(0.28f);
         var center = new P2(cx, cz);
 
         // Стены: внешнее кольцо — наружу, дырки — внутрь дырки (от полигона).
-        AddRingWalls(outer, baseY, topY, center, wallCol, acc, hole: false);
+        AddRingWalls(outer, wallBottom, topY, center, spec.WallColor, acc, hole: false);
         if (holes != null)
             foreach (var h in holes)
-                AddRingWalls(h, baseY, topY, PolyMath.Centroid(h), wallCol, acc, hole: true);
+                AddRingWalls(h, wallBottom, topY, PolyMath.Centroid(h),
+                    spec.WallColor, acc, hole: true);
 
-        // Кровля: двускатная только для простых 4-угольных «домов» без дырок.
-        bool gable = (holes == null || holes.Count == 0) && outer.Count == 4 &&
-            area >= 40 && GableWanted(tags, height);
-        if (gable)
+        // Кровля: формы roof:shape — только для простых 4-угольников без
+        // дырок (сложные контуры → плоская крыша, ухищрения не масштабируем).
+        bool quad = (holes == null || holes.Count == 0) && outer.Count == 4 &&
+            area >= 40 && IsConvexQuad(outer);
+        if (quad && spec.Shape != BuildingSpec.RoofShape.Flat)
         {
-            BuildGableRoof(tags, outer, topY, roofCol, wallCol, acc);
+            if (System.Environment.GetEnvironmentVariable("GOR_TEST_ROOFS") == "1")
+                GD.Print($"[bld] shape={spec.Shape} topY={topY:F1} " +
+                         $"roofH={(spec.RoofHeight?.ToString() ?? "авто")}");
+            switch (spec.Shape)
+            {
+                case BuildingSpec.RoofShape.Gable:
+                    BuildGableRoof(outer, topY, spec, roofCol, spec.WallColor, acc);
+                    break;
+                case BuildingSpec.RoofShape.Hip:
+                    BuildHipRoof(outer, topY, spec, roofCol, acc);
+                    break;
+                case BuildingSpec.RoofShape.Pyramid:
+                    BuildPyramidRoof(outer, topY, spec, roofCol, acc);
+                    break;
+                case BuildingSpec.RoofShape.Skillion:
+                    BuildSkillionRoof(outer, topY, spec, roofCol, spec.WallColor, acc);
+                    break;
+                case BuildingSpec.RoofShape.Dome:
+                    BuildDomeRoof(outer, topY, spec, roofCol, acc);
+                    break;
+            }
         }
         else
         {
@@ -619,6 +708,9 @@ public static class OsmMeshBuilder
             if (tris.Count == 0 || TriangulationIsBad(outer, holes, tris, verts, "bld"))
             {
                 res.TriFallbacks++;
+                if (System.Environment.GetEnvironmentVariable("GOR_DUMP_BAD") == "1")
+                    GD.Print($"[fallback] кольцо {outer.Count}в, дырок " +
+                             $"{holes?.Count ?? 0}, площадь {area:F0}");
                 FanFallback(outer, topY, roofCol, acc);
             }
             else
@@ -669,64 +761,300 @@ public static class OsmMeshBuilder
         }
     }
 
-    private static readonly HashSet<string> HouseLike = new()
-    {
-        "house", "detached", "residential", "semidetached_house", "bungalow",
-        "terrace", "terrace_house", "cottage", "villa", "yes",
-    };
+    // ------------------------------------------------------------------
+    // Кровли roof:shape (v0.7): gable/hip/pyramid/skillion/dome
+    // ------------------------------------------------------------------
 
-    private static bool GableWanted(Dictionary<string, string> tags, float height)
+    /// <summary>Выпуклый ли четырёхугольник (в мировых координатах):
+    /// все четыре поворота одного знака. Невыпуклые/вырожденные не получают
+    /// шатровых крыш — конёк/вершина вышли бы за контур.</summary>
+    private static bool IsConvexQuad(List<P2> pts)
     {
-        string shape = tags.GetValueOrDefault("roof:shape", "");
-        if (shape == "flat" || shape == "pyramidal" || shape == "dome" ||
-            shape == "skillion" || shape == "round")
-            return false;
-        if (shape == "gabled" || shape == "hipped") return true;
-        string b = tags.GetValueOrDefault("building", "");
-        return HouseLike.Contains(b) && height is >= 3.5f and <= 14f;
+        int pos = 0, neg = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            P2 a = pts[i], b = pts[(i + 1) % 4], c = pts[(i + 2) % 4];
+            double cr = (b.X - a.X) * (c.Z - a.Z) - (b.Z - a.Z) * (c.X - a.X);
+            if (cr > 1e-9) pos++;
+            else if (cr < -1e-9) neg++;
+        }
+        return pos == 4 || neg == 4;
     }
 
-    /// <summary>Двускатная крыша для четырёхугольника: конёк между
-    /// серединами более короткой пары противоположных сторон.</summary>
-    private static void BuildGableRoof(Dictionary<string, string> tags, List<P2> pts,
-        float topY, Color roofCol, Color wallCol, Acc acc)
+    private static double Len(int i, int j, List<P2> pts)
     {
-        float gableH = Math.Clamp(BuildingHeight(tags) * 0.22f, 1.2f, 2.6f);
+        double dx = pts[i].X - pts[j].X, dz = pts[i].Z - pts[j].Z;
+        return Math.Sqrt(dx * dx + dz * dz);
+    }
+
+    /// <summary>Азимут вектора (dx, dz), °: 0 = север (−Z), 90 = восток (+X),
+    /// по часовой. Мировые координаты: X — восток, Z — юг.</summary>
+    private static double Azimuth(double dx, double dz) =>
+        (Math.Atan2(dx, -dz) * 180.0 / Math.PI + 360.0) % 360.0;
+
+    private static double AzDiff(double a, double b)
+    {
+        double d = Math.Abs(a - b) % 360.0;
+        return d > 180.0 ? 360.0 - d : d;
+    }
+
+    /// <summary>Выбор оси конька для 4-угольника: индекс стороны, через
+    /// середины которой проходит конёк (0 → стороны 01/23, 1 → стороны 12/30).
+    /// Учтены roof:orientation (along/across) и roof:direction (азимут конька).
+    /// Без тегов — вдоль более длинной оси (как у реальных домов).</summary>
+    private static int PickRidgeSide(List<P2> pts, BuildingSpec.Spec spec)
+    {
+        bool ridge01 = Len(0, 1, pts) + Len(2, 3, pts) <= Len(1, 2, pts) + Len(3, 0, pts);
+        if (spec.RoofOrientation == 2) ridge01 = !ridge01; // across — поперёк
+
+        double dAz = spec.RoofDirection ?? double.NaN;
+        if (!double.IsNaN(dAz))
+        {
+            // Конёк, чей азимут ближе к roof:direction (оси перпендикулярны,
+            // поэтому достаточно сравнения с 45°).
+            Vector2 mA, mB;
+            if (ridge01) { mA = Mid(0, 1, pts); mB = Mid(2, 3, pts); }
+            else { mA = Mid(1, 2, pts); mB = Mid(3, 0, pts); }
+            double azRidge = Azimuth(mB.X - mA.X, mB.Y - mA.Y);
+            if (AzDiff(azRidge, dAz) > 45.0) ridge01 = !ridge01;
+        }
+        return ridge01 ? 0 : 1;
+    }
+
+    private static Vector2 Mid(int i, int j, List<P2> pts) => new(
+        (float)((pts[i].X + pts[j].X) / 2), (float)((pts[i].Z + pts[j].Z) / 2));
+
+    /// <summary>Двускатная крыша (gabled): конёк между серединами выбранной
+    /// пары сторон; фронтоны — вертикальные треугольники-стенки.</summary>
+    private static void BuildGableRoof(List<P2> pts, float topY,
+        BuildingSpec.Spec spec, Color roofCol, Color wallCol, Acc acc)
+    {
+        int side = PickRidgeSide(pts, spec);
+        Vector2 mA, mB;
+        if (side == 0) { mA = Mid(0, 1, pts); mB = Mid(2, 3, pts); }
+        else { mA = Mid(1, 2, pts); mB = Mid(3, 0, pts); }
+
+        // Полупролёт ската — от края до конька (для roof:angle).
+        float halfSpan = side == 0
+            ? (float)(Len(0, 1, pts) / 2) : (float)(Len(1, 2, pts) / 2);
+        float gableH = BuildingSpec.ResolveRoofHeight(spec,
+            BuildingSpec.RoofShape.Gable, spec.Height, halfSpan);
         float ridgeY = topY + gableH;
 
         Vector3 P(int i) => new((float)pts[i].X, topY, (float)pts[i].Z);
-        Vector3 Mid(int i, int j) => new(
-            (float)((pts[i].X + pts[j].X) / 2), ridgeY, (float)((pts[i].Z + pts[j].Z) / 2));
+        Vector3 R(int i) => new((float)((i == 0 ? mA : mB).X), ridgeY,
+            (float)((i == 0 ? mA : mB).Y));
 
-        double Len(int i, int j)
+        if (side == 0)
         {
-            double dx = pts[i].X - pts[j].X, dz = pts[i].Z - pts[j].Z;
-            return Math.Sqrt(dx * dx + dz * dz);
-        }
-
-        bool ridge01 = Len(0, 1) + Len(2, 3) <= Len(1, 2) + Len(3, 0);
-        Vector3 mA, mB;
-        if (ridge01) { mA = Mid(0, 1); mB = Mid(2, 3); }
-        else { mA = Mid(1, 2); mB = Mid(3, 0); }
-
-        // Скаты (up-грани) и фронтоны (вертикальные треугольники-стенки).
-        if (ridge01)
-        {
-            acc.TriUp(P(1), P(2), mB, roofCol);
-            acc.TriUp(P(1), mB, mA, roofCol);
-            acc.TriUp(P(3), P(0), mA, roofCol);
-            acc.TriUp(P(3), mA, mB, roofCol);
-            AddWallTri(P(0), P(1), mA, wallCol, acc);
-            AddWallTri(P(2), P(3), mB, wallCol, acc);
+            // Конёк над сторонами 01/23: скаты над 12 и 30.
+            acc.TriUpN(P(1), P(2), R(0), roofCol);
+            acc.TriUpN(P(1), R(0), R(1), roofCol);
+            acc.TriUpN(P(3), P(0), R(1), roofCol);
+            acc.TriUpN(P(3), R(1), R(0), roofCol);
+            AddWallTri(P(0), P(1), R(0), wallCol, acc);
+            AddWallTri(P(2), P(3), R(1), wallCol, acc);
         }
         else
         {
-            acc.TriUp(P(0), P(1), mA, roofCol);
-            acc.TriUp(P(0), mA, mB, roofCol);
-            acc.TriUp(P(2), P(3), mB, roofCol);
-            acc.TriUp(P(2), mB, mA, roofCol);
-            AddWallTri(P(1), P(2), mA, wallCol, acc);
-            AddWallTri(P(3), P(0), mB, wallCol, acc);
+            acc.TriUpN(P(0), P(1), R(0), roofCol);
+            acc.TriUpN(P(0), R(0), R(1), roofCol);
+            acc.TriUpN(P(2), P(3), R(1), roofCol);
+            acc.TriUpN(P(2), R(1), R(0), roofCol);
+            AddWallTri(P(1), P(2), R(0), wallCol, acc);
+            AddWallTri(P(3), P(0), R(1), wallCol, acc);
+        }
+    }
+
+    /// <summary>Вальмовая крыша (hipped): конёк укорочен на полширины
+    /// торца, четыре ската — 2 трапеции + 2 треугольника, без фронтонов.</summary>
+    private static void BuildHipRoof(List<P2> pts, float topY,
+        BuildingSpec.Spec spec, Color roofCol, Acc acc)
+    {
+        int side = PickRidgeSide(pts, spec);
+        Vector2 mA, mB;
+        float endLen; // длина торца (полуширина для угла)
+        if (side == 0)
+        {
+            mA = Mid(0, 1, pts); mB = Mid(2, 3, pts);
+            endLen = (float)(Math.Min(Len(0, 1, pts), Len(2, 3, pts)) / 2);
+        }
+        else
+        {
+            mA = Mid(1, 2, pts); mB = Mid(3, 0, pts);
+            endLen = (float)(Math.Min(Len(1, 2, pts), Len(3, 0, pts)) / 2);
+        }
+
+        float ridgeLen = (mB - mA).Length();
+        float u = Math.Min(endLen, ridgeLen / 2 - 0.01f);
+        float hipH = BuildingSpec.ResolveRoofHeight(spec,
+            BuildingSpec.RoofShape.Hip, spec.Height, u);
+        float ridgeY = topY + hipH;
+        var dir = ridgeLen > 1e-6f ? (mB - mA) / ridgeLen : Vector2.Right;
+        var R1 = mA + dir * u;
+        var R2 = mB - dir * u;
+
+        Vector3 P(int i) => new((float)pts[i].X, topY, (float)pts[i].Z);
+        Vector3 R(Vector2 r) => new(r.X, ridgeY, r.Y);
+
+        if (side == 0)
+        {
+            // Торцы: (01 → R1), (23 → R2); трапеции над 12 и 30.
+            acc.TriUpN(P(0), P(1), R(R1), roofCol);
+            acc.TriUpN(P(2), P(3), R(R2), roofCol);
+            acc.TriUpN(P(1), P(2), R(R2), roofCol);
+            acc.TriUpN(P(1), R(R2), R(R1), roofCol);
+            acc.TriUpN(P(3), P(0), R(R1), roofCol);
+            acc.TriUpN(P(3), R(R1), R(R2), roofCol);
+        }
+        else
+        {
+            acc.TriUpN(P(1), P(2), R(R1), roofCol);
+            acc.TriUpN(P(3), P(0), R(R2), roofCol);
+            acc.TriUpN(P(0), P(1), R(R1), roofCol);
+            acc.TriUpN(P(0), R(R1), R(R2), roofCol);
+            acc.TriUpN(P(2), P(3), R(R2), roofCol);
+            acc.TriUpN(P(2), R(R2), R(R1), roofCol);
+        }
+    }
+
+    /// <summary>Пирамидальная крыша: вершина над центром, 4 скатных
+    /// треугольника по сторонам кольца.</summary>
+    private static void BuildPyramidRoof(List<P2> pts, float topY,
+        BuildingSpec.Spec spec, Color roofCol, Acc acc)
+    {
+        double cx = 0, cz = 0;
+        foreach (var p in pts) { cx += p.X; cz += p.Z; }
+        cx /= pts.Count; cz /= pts.Count;
+
+        // Полупролёт — среднее расстояние от центра до середин сторон.
+        double span = 0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var m = Mid(i, (i + 1) % pts.Count, pts);
+            double dx = m.X - cx, dz = m.Y - cz;
+            span += Math.Sqrt(dx * dx + dz * dz);
+        }
+        span /= pts.Count;
+
+        float pyrH = BuildingSpec.ResolveRoofHeight(spec,
+            BuildingSpec.RoofShape.Pyramid, spec.Height, (float)span);
+        var apex = new Vector3((float)cx, topY + pyrH, (float)cz);
+
+        for (int i = 0; i < pts.Count; i++)
+        {
+            var a = new Vector3((float)pts[i].X, topY, (float)pts[i].Z);
+            var b = new Vector3((float)pts[(i + 1) % pts.Count].X, topY,
+                (float)pts[(i + 1) % pts.Count].Z);
+            acc.TriUpN(a, b, apex, roofCol);
+        }
+    }
+
+    /// <summary>Односкатная крыша (skillion): наклонная плоскость — одна
+    /// сторона поднята; под боковыми кромками — «фонарные» треугольники.
+    /// Низкая сторона определяется roof:direction (азимут ската вниз) или
+    /// roof:orientation (along/across).</summary>
+    private static void BuildSkillionRoof(List<P2> pts, float topY,
+        BuildingSpec.Spec spec, Color roofCol, Color wallCol, Acc acc)
+    {
+        // Индекс высокой кромки (0 = 01, 1 = 12, 2 = 23, 3 = 30).
+        int highEdge;
+        if (spec.RoofDirection != null)
+        {
+            // Сторона с наружным азимутом, ближайшим к roof:direction, — низкая.
+            double dAz = spec.RoofDirection.Value;
+            var c = new Vector2(
+                (float)pts.Average(p => p.X), (float)pts.Average(p => p.Z));
+            double AzEdge(int i, int j)
+            {
+                double ex = pts[j].X - pts[i].X, ez = pts[j].Z - pts[i].Z;
+                double nX = ez, nZ = -ex; // нормаль ребра (справа от обхода)
+                var mid = Mid(i, j, pts);
+                if ((mid.X - c.X) * nX + (mid.Y - c.Y) * nZ < 0) { nX = -nX; nZ = -nZ; }
+                return Azimuth(nX, nZ);
+            }
+            double[] az =
+            {
+                AzEdge(0, 1), AzEdge(1, 2), AzEdge(2, 3), AzEdge(3, 0),
+            };
+            int low = 0;
+            for (int i = 1; i < 4; i++)
+                if (AzDiff(az[i], dAz) < AzDiff(az[low], dAz)) low = i;
+            highEdge = (low + 2) % 4;
+        }
+        else
+        {
+            // along — высокая линия вдоль длинной пары сторон, across — короткой.
+            bool longPair =
+                Len(0, 1, pts) + Len(2, 3, pts) >= Len(1, 2, pts) + Len(3, 0, pts);
+            if (spec.RoofOrientation == 2) longPair = !longPair;
+            highEdge = longPair ? 0 : 1;
+        }
+
+        int lowEdge = (highEdge + 2) % 4;
+        // Полупролёт ската — половина кромки, поперечной склону.
+        float span = (float)(Len(lowEdge, (lowEdge + 1) % 4, pts) / 2);
+        float skH = BuildingSpec.ResolveRoofHeight(spec,
+            BuildingSpec.RoofShape.Skillion, spec.Height, span);
+        float hiY = topY + skH;
+
+        Vector3 P(int i) => new((float)pts[i].X, topY, (float)pts[i].Z);
+        Vector3 H(int i) => new((float)pts[i].X, hiY, (float)pts[i].Z);
+
+        int L = lowEdge, L1 = (L + 1) % 4, L2 = (L + 2) % 4, L3 = (L + 3) % 4;
+        // Наклонная плоскость: низкая кромка L..L1, высокая L2..L3.
+        acc.TriUpN(P(L), P(L1), H(L2), roofCol);
+        acc.TriUpN(P(L), H(L2), H(L3), roofCol);
+        // Фонарные треугольники под боковыми кромками (стена ниже скатной грани).
+        AddWallTri(P(L1), P(L2), H(L2), wallCol, acc);
+        AddWallTri(P(L3), P(L), H(L3), wallCol, acc);
+    }
+
+    /// <summary>Купол: 8-гранная двухъярусная полусфера над центром
+    /// (углы + середины сторон — база, среднее кольцо, вершина).</summary>
+    private static void BuildDomeRoof(List<P2> pts, float topY,
+        BuildingSpec.Spec spec, Color roofCol, Acc acc)
+    {
+        double cx = 0, cz = 0;
+        foreach (var p in pts) { cx += p.X; cz += p.Z; }
+        cx /= pts.Count; cz /= pts.Count;
+
+        double rad = 0;
+        foreach (var p in pts)
+        {
+            double dx = p.X - cx, dz = p.Z - cz;
+            rad += Math.Sqrt(dx * dx + dz * dz);
+        }
+        rad /= pts.Count;
+
+        float domeH = BuildingSpec.ResolveRoofHeight(spec,
+            BuildingSpec.RoofShape.Dome, spec.Height, (float)rad);
+        float midY = topY + domeH * 0.55f;
+        var apex = new Vector3((float)cx, topY + domeH, (float)cz);
+        var c2 = new Vector2((float)cx, (float)cz);
+
+        // База: 8 точек (4 угла + 4 середины сторон), сжата к центру на 0.75.
+        var base8 = new Vector3[8];
+        var mid8 = new Vector3[8];
+        for (int i = 0; i < 4; i++)
+        {
+            var corner = new Vector2((float)pts[i].X, (float)pts[i].Z);
+            var edge = Mid(i, (i + 1) % 4, pts);
+            var b0 = corner; var b1 = edge;
+            base8[i * 2] = new Vector3(b0.X, topY, b0.Y);
+            base8[i * 2 + 1] = new Vector3(b1.X, topY, b1.Y);
+            var m0 = c2 + (b0 - c2) * 0.72f;
+            var m1 = c2 + (b1 - c2) * 0.72f;
+            mid8[i * 2] = new Vector3(m0.X, midY, m0.Y);
+            mid8[i * 2 + 1] = new Vector3(m1.X, midY, m1.Y);
+        }
+
+        for (int i = 0; i < 8; i++)
+        {
+            int j = (i + 1) % 8;
+            acc.TriUpN(base8[i], base8[j], mid8[i], roofCol);
+            acc.TriUpN(base8[j], mid8[j], mid8[i], roofCol);
+            acc.TriUpN(mid8[i], mid8[j], apex, roofCol);
         }
     }
 
@@ -760,27 +1088,8 @@ public static class OsmMeshBuilder
         }
     }
 
-    /// <summary>Высота здания из тегов: height > building:levels·3.2 > 5 м.</summary>
-    private static float BuildingHeight(Dictionary<string, string> tags)
-    {
-        if (tags.TryGetValue("height", out string h))
-        {
-            float v = ParseLeadingFloat(h);
-            if (v > 0.5f) return Math.Min(v, 120f);
-        }
-        if (tags.TryGetValue("building:levels", out string l))
-        {
-            float v = ParseLeadingFloat(l);
-            if (v > 0) return Math.Min(v * 3.2f, 120f);
-        }
-        if (tags.TryGetValue("building", out string b) &&
-            (b == "garage" || b == "garages" || b == "shed" || b == "hut" ||
-             b == "roof" || b == "carport"))
-            return 2.8f;
-        return 5f;
-    }
-
-    /// <summary>Цвет стен по назначению здания (этап 3).</summary>
+    /// <summary>Палитра стен по назначению — фолбэк, когда нет
+    /// building:colour / building:material (этап 3).</summary>
     private static Color BuildingColor(Dictionary<string, string> tags)
     {
         string b = tags.GetValueOrDefault("building", "");
@@ -806,17 +1115,6 @@ public static class OsmMeshBuilder
             default:
                 return new Color(0.84f, 0.82f, 0.78f);
         }
-    }
-
-    private static float ParseLeadingFloat(string s)
-    {
-        s = s.Trim().Replace(',', '.');
-        int end = 0;
-        while (end < s.Length &&
-               (char.IsDigit(s[end]) || s[end] == '.' || s[end] == '-'))
-            end++;
-        return float.TryParse(s[..end], NumberStyles.Any,
-            CultureInfo.InvariantCulture, out float v) ? v : 0f;
     }
 
     // ------------------------------------------------------------------
@@ -966,6 +1264,9 @@ public static class OsmMeshBuilder
         if (tris.Count == 0 || TriangulationIsBad(outer, holes, tris, verts, "wat"))
         {
             res.TriFallbacks++;
+            if (System.Environment.GetEnvironmentVariable("GOR_DUMP_BAD") == "1")
+                GD.Print($"[fallback-wat] кольцо {outer.Count}в");
+            
             FanFallback(outer, y, WaterAreaColor, acc);
         }
         else
@@ -1058,6 +1359,8 @@ public static class OsmMeshBuilder
         if (bad)
         {
             res.TriFallbacks++;
+            if (System.Environment.GetEnvironmentVariable("GOR_DUMP_BAD") == "1")
+                GD.Print($"[fallback-lnd] плотное кольцо {denseOuter.Count}в");
             for (int i = 1; i + 1 < denseOuter.Count; i++)
                 acc.TriUp(Sampled(denseOuter[0]), Sampled(denseOuter[i]),
                     Sampled(denseOuter[i + 1]), col);

@@ -94,11 +94,27 @@ landuse/natural/leisure: полигоновый меш (v0.6, раньше бы�
 дороги: tunnel=yes/true/1/culvert — не рендерятся (счётчик);
     bridge=yes/… — палуба по хорде высот между концами отрезка
     (не ниже рельефа) + перила 0.9 м по обеим кромкам
-здания: цвета по назначению (7 групп: жилые/торговые/производственные/
-    храмы/гаражи/общественные/прочие), кровля Darkened(0.28);
-    двускатная крыша: 4 угла, «домовые» типы, h 3.5–14 м (или
-    roof:shape=gabled/hipped) — конёк между серединами короткой пары
-    противоположных сторон, +22% высоты (1.2–2.6 м), фронтоны-стенки
+здания (v0.7, разбор тегов — src/BuildingSpec.cs):
+    высота: building:height → building:levels → building:max_level →
+        max_level → height → levels (этаж 3.2 м, cap 120 м);
+    начало стен: min_height → building:min_level → min_level;
+    цвет стен: building:colour → building:facade:colour → colour
+        (#RGB/#RRGGBB, rgb(r,g,b), имена X11) — сильнее материала
+        (building:material → building:facade:material → building:cladding →
+        wall:material, ~20 материалов → базовые цвета); без тегов —
+        палитра по назначению (7 групп);
+    кровля: roof:shape (gabled/hipped/pyramidal/skillion/dome + синонимы,
+        неизвестные → flat; домовые типы без тега — gable по умолчанию);
+        высота roof:height → building:roof:height → roof:levels →
+        building:roof:levels → roof:angle (tan·полупролёт) → умолчание
+        по форме; roof:direction (азимут °, 0=N по часовой — ось конька /
+        низ скатной стороны), roof:orientation (along/across);
+        цвет roof:colour, материал roof:material / building:roof:material
+        (~17 материалов), иначе стены Darkened(0.28);
+    шатровые формы — только выпуклые 4-угольники без дырок (иначе flat);
+    скатные грани — Acc.TriUpN с нормалью по геометрии (раньше все
+        «вверх»-грани освещались как горизонтальные);
+    плоская крыша: earcut + контроль площади → веерный фолбэк
 подписи (Label3D): place=city/town/village и natural=peak (имя + ele),
     billboard, белый с чёрной обводкой, приоритет city>town>village>peak,
     cap 60, высота = рельеф +30 м (населённые) / +15 м (пики)

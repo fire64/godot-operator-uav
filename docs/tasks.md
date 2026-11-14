@@ -98,6 +98,24 @@
 | Изолированный рендер одного объекта для отладки | ✅ | `GOR_ONE_BUILDING=wayid / r:relid` |
 | Самотест: кольцо-зависание (way 47379802 из региона) | ✅ | GOR_SELFTEST 15/15 |
 
+## Этап 7 — Теги зданий по спецификации OSM (v0.7) ✅ (2026-11-14)
+
+| Задача | Стадия | Примечание |
+|---|---|---|
+| Высота: building:height / building:levels / building:max_level / max_level | ✅ | приоритет по спецификации, этаж 3.2 м, bare height/levels — фолбэк |
+| Высота начала: min_height / building:min_level / min_level | ✅ | стены от baseY+min_height, зажим до height−1 |
+| Материалы стен: building:material / facade:material / cladding / wall:material | ✅ | ~20 материалов → цвета |
+| Цвета стен: building:colour / building:facade:colour / colour | ✅ | #RGB/#RRGGBB/rgb()/имена X11; цвет сильнее материала |
+| roof:shape: gabled / hipped / pyramidal / skillion / dome (+синонимы) | ✅ | шатровые — только выпуклые 4-угольники без дырок |
+| roof:height / building:roof:height / roof:levels / building:roof:levels | ✅ | → roof:angle (tan·полупролёт) → умолчание по форме |
+| roof:angle / building:roof:angle | ✅ | наклон ската через полупролёт |
+| roof:direction / building:roof:direction | ✅ | азимут конька (gable/hip) или низкой стороны (skillion) |
+| roof:orientation / building:roof:orientation | ✅ | along/across |
+| roof:colour + roof:material / building:roof:material | ✅ | ~17 материалов крыш |
+| Нормали скатных граней по геометрии (Acc.TriUpN) | ✅ | раньше все крыши освещались как горизонтальные |
+| Демо-сцена крыш | ✅ | GOR_TEST_ROOFS=1: все формы/цвета/min_height в ряд |
+| Самотест тегов: +34 проверки | ✅ | GOR_SELFTEST 49/49 |
+
 ## Инфраструктура ⬜
 
 - Автозапуск регрессионного прогона при пушах (скрипт готов, CI не настроен).

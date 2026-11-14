@@ -430,6 +430,36 @@ public partial class Main : Node3D
         }
         else
         {
+            // Демо-сцена крыш (GOR_TEST_ROOFS=1): ряд зданий со всеми формами
+            // roof:shape и разными цветами/материалами/min_height.
+            if (EnvS("GOR_TEST_ROOFS", "0") == "1")
+            {
+                var demoMesh = OsmMeshBuilder.BuildDemoBuildings(
+                    grid, center.X, center.Z);
+                AddOsmNode(demoMesh, "demo_roofs");
+                float gy = grid.SampleClamped(center.X, center.Z);
+                var target = new Vector3(center.X, gy + 6f, center.Z);
+                var views = new (string n, Vector3 pos)[]
+                {
+                    ("overview", target + new Vector3(0f, 190f, 260f)),
+                    ("oblique", target + new Vector3(120f, 55f, 170f)),
+                    ("side", target + new Vector3(-170f, 35f, 60f)),
+                    ("top", target + new Vector3(10f, 130f, 55f)),
+                    ("close", target + new Vector3(60f, 38f, 100f)),
+                };
+                foreach (var (n, pos) in views)
+                {
+                    _camera.Position = pos;
+                    _camera.LookAt(target, Vector3.Up);
+                    await WaitFrames(3);
+                    await CaptureTo(Path.Combine(shotDir, $"demo_roofs_{n}.png"));
+                }
+                SetStatus("Демо-крыши готовы");
+                await WaitFrames(2);
+                GetTree().Quit(0);
+                return;
+            }
+
             // Изолированный рендер одного здания: облёт вокруг его AABB.
             if (EnvS("GOR_ONE_BUILDING", "").Length > 0 &&
                 osmMeshes?.Buildings != null)
@@ -868,6 +898,17 @@ public partial class Main : Node3D
                     verts[tris[i + 2]])) / 2.0;
             return s;
         }
+        var def = new Color(0.5f, 0.5f, 0.5f); // фолбэк-палитра для тестов тегов
+        void CheckTag(string name, Color got, Color want)
+        {
+            bool ok = Math.Abs(got.R - want.R) < 0.005 &&
+                      Math.Abs(got.G - want.G) < 0.005 &&
+                      Math.Abs(got.B - want.B) < 0.005;
+            GD.Print($"[selftest] {(ok ? "OK  " : "FAIL")} {name}: " +
+                     $"({got.R:F2},{got.G:F2},{got.B:F2}) " +
+                     $"(ожидалось ({want.R:F2},{want.G:F2},{want.B:F2}))");
+            if (!ok) fails++;
+        }
 
         // 1) Квадрат с дыркой.
         var outer = new List<P2> { new(0, 0), new(100, 0), new(100, 100), new(0, 100) };
@@ -972,6 +1013,128 @@ public partial class Main : Node3D
         Check("кольцо-зависание: треугольников", tris.Count / 3.0, 9, 0.1);
         Check("кольцо-зависание: покрытие площади",
             TriArea(tris, verts), hangArea, 1.0);
+
+        // 10) Теги здания по спецификации OSM (v0.7): цвета, высоты, крыши.
+        CheckTag("building:colour=#cc4444 → стены",
+            BuildingSpec.Parse(new() { ["building:colour"] = "#cc4444" }, def).WallColor,
+            new Color(204 / 255f, 68 / 255f, 68 / 255f));
+        CheckTag("building:colour=#f00 = #ff0000",
+            BuildingSpec.Parse(new() { ["building:colour"] = "#f00" }, def).WallColor,
+            BuildingSpec.Parse(new() { ["building:colour"] = "#ff0000" }, def).WallColor);
+        CheckTag("rgb(255,0,0) → стены",
+            BuildingSpec.Parse(new() { ["colour"] = "rgb(255, 0, 0)" }, def).WallColor,
+            new Color(1f, 0f, 0f));
+        CheckTag("имя «blue» → стены",
+            BuildingSpec.Parse(new() { ["building:colour"] = "blue" }, def).WallColor,
+            new Color(60 / 255f, 90 / 255f, 220 / 255f));
+        Check("мусорный цвет не распознан → палитра типа",
+            BuildingSpec.Parse(new() { ["building:colour"] = "ёжик" }, def).WallColor == def
+                ? 1 : 0, 1, 0.1);
+        CheckTag("building:material=brick → стены",
+            BuildingSpec.Parse(new() { ["building:material"] = "brick" }, def).WallColor,
+            new Color(0.72f, 0.44f, 0.35f));
+        CheckTag("building:material=wood → стены",
+            BuildingSpec.Parse(new() { ["building:material"] = "wood" }, def).WallColor,
+            new Color(0.62f, 0.48f, 0.33f));
+        CheckTag("цвет сильнее материала",
+            BuildingSpec.Parse(new()
+            {
+                ["building:colour"] = "#112233",
+                ["building:material"] = "brick",
+            }, def).WallColor, new Color(0x11 / 255f, 0x22 / 255f, 0x33 / 255f));
+        CheckTag("building:facade:material работает",
+            BuildingSpec.Parse(new() { ["building:facade:material"] = "glass" }, def).WallColor,
+            new Color(0.55f, 0.68f, 0.74f));
+
+        Check("building:height сильнее building:levels",
+            BuildingSpec.Parse(new()
+            {
+                ["building:height"] = "12.5",
+                ["building:levels"] = "3",
+            }, def).Height, 12.5, 0.05);
+        Check("building:levels → 3·3.2",
+            BuildingSpec.Parse(new() { ["building:levels"] = "3" }, def).Height, 9.6, 0.05);
+        Check("building:max_level → 9·3.2",
+            BuildingSpec.Parse(new() { ["building:max_level"] = "9" }, def).Height,
+            9 * 3.2, 0.05);
+        Check("max_level (bare) → 7·3.2",
+            BuildingSpec.Parse(new() { ["max_level"] = "7" }, def).Height, 7 * 3.2, 0.05);
+        Check("height (bare) как фолбэк",
+            BuildingSpec.Parse(new() { ["height"] = "10", ["levels"] = "9" }, def).Height,
+            10, 0.05);
+        Check("levels (bare) → 9·3.2",
+            BuildingSpec.Parse(new() { ["levels"] = "9" }, def).Height, 9 * 3.2, 0.05);
+        Check("min_height → начало стен",
+            BuildingSpec.Parse(new()
+            {
+                ["building:height"] = "12",
+                ["min_height"] = "4",
+            }, def).MinHeight, 4, 0.05);
+        Check("building:min_level → 2·3.2",
+            BuildingSpec.Parse(new()
+            {
+                ["building:levels"] = "10",
+                ["building:min_level"] = "2",
+            }, def).MinHeight, 6.4, 0.05);
+        Check("min_height зажимается до height−1",
+            BuildingSpec.Parse(new()
+            {
+                ["building:height"] = "10",
+                ["min_height"] = "50",
+            }, def).MinHeight, 9, 0.05);
+
+        Check("roof:shape=gabled → Gable",
+            BuildingSpec.Parse(new() { ["roof:shape"] = "gabled" }, def).Shape ==
+                BuildingSpec.RoofShape.Gable ? 1 : 0, 1, 0.1);
+        Check("roof:shape=hipped → Hip",
+            BuildingSpec.Parse(new() { ["roof:shape"] = "hipped" }, def).Shape ==
+                BuildingSpec.RoofShape.Hip ? 1 : 0, 1, 0.1);
+        Check("roof:shape=round → Dome",
+            BuildingSpec.Parse(new() { ["roof:shape"] = "round" }, def).Shape ==
+                BuildingSpec.RoofShape.Dome ? 1 : 0, 1, 0.1);
+        Check("неизвестная форма → Flat",
+            BuildingSpec.Parse(new() { ["roof:shape"] = "квантовая" }, def).Shape ==
+                BuildingSpec.RoofShape.Flat ? 1 : 0, 1, 0.1);
+        Check("house без roof:shape → Gable по умолчанию",
+            BuildingSpec.Parse(new() { ["building"] = "house" }, def).Shape ==
+                BuildingSpec.RoofShape.Gable ? 1 : 0, 1, 0.1);
+        Check("house c roof:shape=flat → Flat (явная)",
+            BuildingSpec.Parse(new()
+            {
+                ["building"] = "house",
+                ["roof:shape"] = "flat",
+            }, def).Shape == BuildingSpec.RoofShape.Flat ? 1 : 0, 1, 0.1);
+
+        Check("roof:height=3.5 → высота крыши",
+            BuildingSpec.Parse(new() { ["roof:height"] = "3.5" }, def).RoofHeight ?? 0,
+            3.5, 0.05);
+        Check("roof:levels=2 → 2·3.2",
+            BuildingSpec.Parse(new() { ["roof:levels"] = "2" }, def).RoofHeight ?? 0,
+            6.4, 0.05);
+        Check("roof:angle=30 парсится",
+            BuildingSpec.Parse(new() { ["roof:angle"] = "30" }, def).RoofAngle ?? 0,
+            30, 0.05);
+        Check("building:roof:height работает",
+            BuildingSpec.Parse(new() { ["building:roof:height"] = "2.2" }, def).RoofHeight ?? 0,
+            2.2, 0.05);
+        Check("roof:direction=225.5 парсится",
+            BuildingSpec.Parse(new() { ["roof:direction"] = "225.5" }, def).RoofDirection ?? 0,
+            225.5, 0.05);
+        Check("roof:orientation=across → 2",
+            BuildingSpec.Parse(new() { ["roof:orientation"] = "across" }, def).RoofOrientation,
+            2, 0.1);
+        CheckTag("roof:colour=#3355aa → крыша",
+            BuildingSpec.Parse(new() { ["roof:colour"] = "#3355aa" }, def).RoofColor ?? default,
+            new Color(0x33 / 255f, 0x55 / 255f, 0xaa / 255f));
+        CheckTag("roof:material=roof_tiles → крыша",
+            BuildingSpec.Parse(new() { ["roof:material"] = "roof_tiles" }, def).RoofColor ?? default,
+            new Color(0.66f, 0.32f, 0.26f));
+        CheckTag("building:roof:material=copper → крыша",
+            BuildingSpec.Parse(new() { ["building:roof:material"] = "copper" }, def).RoofColor ?? default,
+            new Color(0.42f, 0.62f, 0.55f));
+        Check("пустые теги → Flat, 5 м",
+            (BuildingSpec.Parse(new(), def).Shape == BuildingSpec.RoofShape.Flat &&
+             Math.Abs(BuildingSpec.Parse(new(), def).Height - 5) < 0.01) ? 1 : 0, 1, 0.1);
 
         return fails;
     }
