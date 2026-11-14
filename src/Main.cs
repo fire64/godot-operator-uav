@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Environment = System.Environment;
@@ -60,6 +61,19 @@ public partial class Main : Node3D
     private float _extentRef;
     private double _westRef, _eastRef, _northRef, _southRef;
     private string _shotDirRef;
+
+    // --- Отладка: выделение OSM-объектов (GOR_PICK=1, режим полёта) ---
+    private readonly bool _pick = EnvS("GOR_PICK", "1") == "1";
+    private OsmPicker _picker;
+    private OsmInfoPanel _panel;
+    private Control _crosshair;
+    private MeshInstance3D _selNode;
+    private StandardMaterial3D _hlMat;
+    private CanvasLayer _hud;
+    private bool _prevCaptured;
+    private readonly List<OsmPickInfo> _picks = new();
+    private readonly List<Vector3[]> _pickSources = new();
+    private readonly List<Vector3[]> _pickNormals = new();
 
     public override async void _Ready()
     {
@@ -235,6 +249,7 @@ public partial class Main : Node3D
         if (osm != null)
         {
             t0 = sw.ElapsedMilliseconds;
+            OsmMeshBuilder.CollectPicks = _pick && _fly;
             frame = new OsmGeoFrame
             {
                 West = west,
@@ -248,6 +263,18 @@ public partial class Main : Node3D
             AddOsmNode(osmMeshes.Landuse, "osm_landuse");
             GD.Print($"[8] OSM-меши: {osmMeshes.Summary} " +
                      $"за {sw.ElapsedMilliseconds - t0} мс");
+            if (_pick && _fly)
+            {
+                _pickSources.Add(VertArray(osmMeshes.Buildings));
+                _pickSources.Add(VertArray(osmMeshes.Roads));
+                _pickSources.Add(VertArray(osmMeshes.Water));
+                _pickSources.Add(VertArray(osmMeshes.Landuse));
+                _pickNormals.Add(NormalArray(osmMeshes.Buildings));
+                _pickNormals.Add(NormalArray(osmMeshes.Roads));
+                _pickNormals.Add(NormalArray(osmMeshes.Water));
+                _pickNormals.Add(NormalArray(osmMeshes.Landuse));
+                _picks.AddRange(osmMeshes.Pickables);
+            }
         }
 
         // --- 9. Подписи (Label3D): города/пики из узлов OSM (этап 3) ---
@@ -255,7 +282,13 @@ public partial class Main : Node3D
         if (osm != null && !_noLabels)
         {
             t0 = sw.ElapsedMilliseconds;
-            labelCount = BuildOsmLabels(osm, grid, frame);
+            List<Vector3> labelVerts = _pick && _fly ? new List<Vector3>() : null;
+            labelCount = BuildOsmLabels(osm, grid, frame, _pick && _fly ? _picks : null, labelVerts);
+            if (_pick && _fly)
+            {
+                _pickSources.Add(labelVerts?.ToArray() ?? Array.Empty<Vector3>());
+                _pickNormals.Add(Array.Empty<Vector3>());
+            }
             GD.Print($"[9] подписи: {labelCount} (place/peak) " +
                      $"за {sw.ElapsedMilliseconds - t0} мс");
         }
@@ -316,8 +349,9 @@ public partial class Main : Node3D
             fly.SyncAngles();
 
             _hint.Text =
-                "ЛКМ — обзор мышью · WASD — полёт · Space/C — вверх/вниз · Shift — ускорение · " +
-                "колесо — скорость · P — скриншот · Esc — отпустить мышь (повторно — выход)";
+                "ЛКМ — обзор мышью / в прицеле — выделить OSM-объект · ПКМ — снять выделение\n" +
+                "WASD — полёт · Space/C — вверх/вниз · Shift — ускорение · колесо — скорость · " +
+                "P — скриншот · Esc — отпустить мышь (повторно — выход)";
             _hint.Visible = true;
 
             _gridRef = grid;
@@ -330,6 +364,38 @@ public partial class Main : Node3D
             SetStatus("Готово — режим свободной камеры");
             GD.Print($"[fly] свободная камера включена: pos={_camera.GlobalPosition} " +
                      $"fwd={-_camera.GlobalBasis.Z}");
+
+            // --- Отладка: пикер OSM-объектов + панель + прицел ---
+            if (_pick && _picks.Count > 0)
+            {
+                _picker = new OsmPicker(_picks, _pickSources);
+                _picker.SetNormals(_pickNormals);
+                _panel = new OsmInfoPanel();
+                _hud.AddChild(_panel);
+                _crosshair = new CrosshairOverlay();
+                _hud.AddChild(_crosshair);
+                GD.Print($"[pick] пикер: {_picks.Count} объектов, источников {_pickSources.Count}, " +
+                         $"размеры: {string.Join(",", _pickSources.Select(s => s.Length))}");
+            }
+
+            // Автопроверка выделения: GOR_PICK_AUTO=lon,lat (скриншот панели).
+            string ap = EnvS("GOR_PICK_AUTO", "");
+            if (_picker != null && ap.Length > 0)
+            {
+                string[] parts = ap.Split(',');
+                if (parts.Length == 2 &&
+                    double.TryParse(parts[0], NumberStyles.Any, CultureInfo.InvariantCulture, out double alon) &&
+                    double.TryParse(parts[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double alat))
+                {
+                    var (px, pz) = frame.ToWorld(alat, alon);
+                    var origin = new Vector3(px, grid.SampleClamped(px, pz) + 900f, pz);
+                    OsmPickInfo rec = _picker.Pick(origin, Vector3.Down, grid);
+                    if (rec != null)
+                        ShowSelection(rec);
+                    GD.Print($"[pick] auto {alon},{alat} → " +
+                             $"{(rec != null ? $"{rec.OsmType} {rec.Id} ({rec.Category}) «{rec.Name}»" : "мимо")}");
+                }
+            }
 
             // Контрольный скриншот для автоматической проверки (GOR_FLY_SHOT_AFTER=N сек).
             int shotAfter = EnvI("GOR_FLY_SHOT_AFTER", 0);
@@ -418,7 +484,7 @@ public partial class Main : Node3D
         _camera = new FreeFlyCamera { FlyEnabled = _fly, Fov = 70f, Near = 1f, Far = 60000f, Current = true };
         AddChild(_camera);
 
-        var hud = new CanvasLayer();
+        var hud = _hud = new CanvasLayer();
         _status = MakeLabel(24, new Vector2(16, 12));
         _info = MakeLabel(17, new Vector2(16, 828));
         _info.Visible = false;
@@ -508,11 +574,94 @@ public partial class Main : Node3D
         }
     }
 
+    // ------------------------------------------------------------------
+    // Отладка: выделение OSM-объектов (GOR_PICK=1)
+    // ------------------------------------------------------------------
+
+    public override void _UnhandledInput(InputEvent e)
+    {
+        if (!_fly || _picker == null)
+            return;
+        if (e is InputEventMouseButton mb && mb.Pressed)
+        {
+            // ЛКМ при захваченной мыши: выделяем то, что в прицеле (центр экрана).
+            // _prevCaptured отсекает самый первый клик, которым мышь захватывается.
+            if (mb.ButtonIndex == MouseButton.Left &&
+                Input.MouseMode == Input.MouseModeEnum.Captured && _prevCaptured)
+                SelectAt(GetViewport().GetVisibleRect().Size / 2f);
+            else if (mb.ButtonIndex == MouseButton.Right)
+                ClearSelection();
+        }
+    }
+
+    private void SelectAt(Vector2 screenPos)
+    {
+        Vector3 origin = _camera.ProjectRayOrigin(screenPos);
+        Vector3 dir = _camera.ProjectRayNormal(screenPos);
+        OsmPickInfo rec = _picker.Pick(origin, dir, _gridRef);
+        if (rec == null)
+        {
+            ClearSelection();
+            return;
+        }
+        ShowSelection(rec);
+    }
+
+    private void ShowSelection(OsmPickInfo rec)
+    {
+        _hlMat ??= new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            AlbedoColor = new Color(1f, 0.82f, 0.15f, 0.55f),
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            Grow = true,
+            GrowAmount = 0.35f,
+            RenderPriority = 10,
+        };
+
+        ClearSelectionMesh();
+        ArrayMesh hl = _picker.BuildHighlightMesh(rec);
+        if (hl != null)
+        {
+            _selNode = new MeshInstance3D
+            {
+                Name = "pick_highlight",
+                Mesh = hl,
+                MaterialOverride = _hlMat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            AddChild(_selNode);
+        }
+        _panel.ShowRecord(rec);
+        GD.Print($"[pick] выделено: {rec.OsmType} {rec.Id} ({rec.Category}) «{rec.Name}»");
+    }
+
+    private void ClearSelection()
+    {
+        ClearSelectionMesh();
+        _panel?.Clear();
+    }
+
+    private void ClearSelectionMesh()
+    {
+        if (_selNode != null)
+        {
+            _selNode.QueueFree();
+            _selNode = null;
+        }
+    }
+
     /// <summary>Живой HUD полёта: скорость, высота над рельефом, гео-координаты камеры.</summary>
     public override void _Process(double delta)
     {
         if (!_fly || _gridRef == null || _camera == null)
             return;
+
+        bool captured = Input.MouseMode == Input.MouseModeEnum.Captured;
+        if (_crosshair != null)
+            _crosshair.Visible = captured;
+        _prevCaptured = captured;
 
         Vector3 p = _camera.GlobalPosition;
         double lon = _westRef + p.X / _extentRef * (_eastRef - _westRef);
@@ -524,10 +673,27 @@ public partial class Main : Node3D
                   $"{Math.Abs(lon):F3}°{(lon >= 0 ? "E" : "W")}");
     }
 
-    /// <summary>Этап 3: подписи Label3D для place=city/town/village и natural=peak.</summary>
-    private int BuildOsmLabels(OsmData osm, TerrainData grid, OsmGeoFrame frame)
+    /// <summary>Массивы вершин/нормалей поверхности — источники пикера.</summary>
+    private static Vector3[] VertArray(ArrayMesh m)
     {
-        var cands = new List<(int Prio, string Text, double Lat, double Lon, float Px)>();
+        if (m == null || m.GetSurfaceCount() == 0) return Array.Empty<Vector3>();
+        return m.SurfaceGetArrays(0)[(int)Mesh.ArrayType.Vertex].As<Vector3[]>()
+               ?? Array.Empty<Vector3>();
+    }
+
+    private static Vector3[] NormalArray(ArrayMesh m)
+    {
+        if (m == null || m.GetSurfaceCount() == 0) return Array.Empty<Vector3>();
+        return m.SurfaceGetArrays(0)[(int)Mesh.ArrayType.Normal].As<Vector3[]>()
+               ?? Array.Empty<Vector3>();
+    }
+
+    /// <summary>Этап 3: подписи Label3D для place=city/town/village и natural=peak.</summary>
+    private int BuildOsmLabels(OsmData osm, TerrainData grid, OsmGeoFrame frame,
+        List<OsmPickInfo> picks, List<Vector3> labelVerts)
+    {
+        var cands = new List<(int Prio, string Text, double Lat, double Lon, float Px,
+            long OsmId, string OsmName)>();
         foreach (OsmNode n in osm.Nodes)
         {
             if (n.Tags is not { Count: > 0 } t ||
@@ -536,15 +702,15 @@ public partial class Main : Node3D
                 continue;
             if (t.TryGetValue("place", out string place))
             {
-                if (place == "city") cands.Add((0, name, n.Lat, n.Lon, 0.70f));
-                else if (place == "town") cands.Add((1, name, n.Lat, n.Lon, 0.55f));
-                else if (place == "village") cands.Add((2, name, n.Lat, n.Lon, 0.42f));
+                if (place == "city") cands.Add((0, name, n.Lat, n.Lon, 0.70f, n.Id, name));
+                else if (place == "town") cands.Add((1, name, n.Lat, n.Lon, 0.55f, n.Id, name));
+                else if (place == "village") cands.Add((2, name, n.Lat, n.Lon, 0.42f, n.Id, name));
             }
             else if (t.TryGetValue("natural", out string nat) && nat == "peak")
             {
                 float ele = ParseEle(t.GetValueOrDefault("ele"));
                 string text = ele > 0 ? $"{name} · {ele:F0} м" : name;
-                cands.Add((3, text, n.Lat, n.Lon, 0.34f));
+                cands.Add((3, text, n.Lat, n.Lon, 0.34f, n.Id, name));
             }
         }
 
@@ -569,8 +735,52 @@ public partial class Main : Node3D
                 Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
             };
             parent.AddChild(lb);
+
+            // Квады для отладочного выделения: горизонтальный над землёй
+            // (клик сверху) и вертикальный у самой подписи (клик сбоку).
+            if (picks != null)
+            {
+                float qw = c.Prio <= 2 ? 55f : 35f;
+                float qh = c.Prio <= 2 ? 40f : 26f;
+                float groundY = grid.SampleClamped(x, z);
+                AddPickQuad(labelVerts, x, groundY + 2f, z, qw, qh, horizontal: true);
+                AddPickQuad(labelVerts, x, y + qh * 0.35f, z, qw, qh, horizontal: false);
+                picks.Add(new OsmPickInfo
+                {
+                    Src = 4,
+                    Start = labelVerts.Count - 12, // 2 квада × 2 треугольника × 3 вершины
+                    Count = 12,
+                    OsmType = "node",
+                    Id = c.OsmId,
+                    Category = "label",
+                    Tags = null,
+                    Name = c.OsmName,
+                });
+            }
         }
         return cands.Count;
+    }
+
+    /// <summary>Два треугольника-квад в общий буфер подписей (двусторонние для пикера).</summary>
+    private static void AddPickQuad(List<Vector3> dst, float x, float y, float z,
+        float w, float h, bool horizontal)
+    {
+        Vector3 a, b, c, d;
+        if (horizontal)
+        {
+            a = new Vector3(x - w / 2, y, z - h / 2);
+            b = new Vector3(x + w / 2, y, z - h / 2);
+            c = new Vector3(x + w / 2, y, z + h / 2);
+            d = new Vector3(x - w / 2, y, z + h / 2);
+        }
+        else
+        {
+            a = new Vector3(x - w / 2, y - h / 2, z);
+            b = new Vector3(x + w / 2, y - h / 2, z);
+            c = new Vector3(x + w / 2, y + h / 2, z);
+            d = new Vector3(x - w / 2, y + h / 2, z);
+        }
+        dst.AddRange(new[] { a, b, c, a, c, d });
     }
 
     private static float ParseEle(string s)
@@ -650,6 +860,43 @@ public partial class Main : Node3D
         tris = PolyMath.Triangulate(island, null, out verts);
         double a2 = TriArea(tris, verts);
         Check("остров в дырке: суммарная площадь", a1 + a2, 25600 + 1600, 2.0);
+
+        // 7) Пикер OSM-объектов: луч вниз, ближайший объект выигрывает.
+        var pickSrc = new List<Vector3[]>
+        {
+            new[]
+            {
+                new Vector3(10, 0, 10), new Vector3(20, 0, 10), new Vector3(20, 0, 20),
+                new Vector3(10, 0, 10), new Vector3(20, 0, 20), new Vector3(10, 0, 20),
+                new Vector3(12, 3, 12), new Vector3(16, 3, 12), new Vector3(16, 3, 16),
+                new Vector3(12, 3, 12), new Vector3(16, 3, 16), new Vector3(12, 3, 16),
+            },
+        };
+        var pickRecs = new List<OsmPickInfo>
+        {
+            new() { Src = 0, Start = 0, Count = 6, OsmType = "way", Id = 1, Category = "building" },
+            new() { Src = 0, Start = 6, Count = 6, OsmType = "way", Id = 2, Category = "road" },
+        };
+        var picker = new OsmPicker(pickRecs, pickSrc);
+        var hit = picker.Pick(new Vector3(14, 100, 14), Vector3.Down, null);
+        Check("пикер: ближайший объект", hit?.Id ?? -1, 2, 0.1);
+        hit = picker.Pick(new Vector3(11, 100, 11), Vector3.Down, null);
+        Check("пикер: объект под лучом", hit?.Id ?? -1, 1, 0.1);
+        hit = picker.Pick(new Vector3(500, 100, 500), Vector3.Down, null);
+        Check("пикер: мимо всех", hit == null ? 1 : 0, 1, 0.1);
+
+        // 8) Реальное кольцо-баг (здание с рефлексной вершиной): earcut должен
+        // дать все 4 треугольника и покрыть площадь кольца целиком.
+        var bugRing = new List<P2>
+        {
+            new(1970.97, 4817.08), new(1975.03, 4826.83), new(2014.03, 4810.44),
+            new(2005.66, 4791.50), new(1989.56, 4798.49), new(1993.24, 4807.41),
+        };
+        tris = PolyMath.Triangulate(bugRing, null, out verts);
+        double ringArea = Math.Abs(PolyMath.Shoelace(bugRing)) / 2.0;
+        Check("шестиугольник с рефлексом: треугольников", tris.Count / 3.0, 4, 0.1);
+        Check("шестиугольник с рефлексом: покрытие площади",
+            TriArea(tris, verts), ringArea, 1.0);
 
         return fails;
     }

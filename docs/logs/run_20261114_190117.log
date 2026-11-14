@@ -1,0 +1,30 @@
+Godot Engine v4.7.2.stable.mono.official.ed1daf0bf - https://godotengine.org
+WARNING: Could not set V-Sync mode, as changing V-Sync mode is not supported by the graphics driver.
+     at: set_use_vsync (platform/linuxbsd/x11/gl_manager_x11.cpp:372)
+OpenGL API 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 - Compatibility - Using Device: Mesa - llvmpipe (LLVM 19.1.7, 256 bits)
+
+=== godot_osm_render :: Этап 2: ландшафт + спутник + OSM-данные (здания/дороги) ===
+Engine: 4.7.2-stable (official)
+Центр: 51.9585N 85.9602E | terrain z13 r1 | спутник z15 | mesh 513 | texture 2048 | hScale 1 | OSM: auto
+[1] terrain-тайлы 9/9 за 106 мс
+[2] сетка 513x513, шаг 17.7 м, высоты 274..787 м (95 мс)
+[3] bbox: N 51.99841, S 51.91717, W 85.91309, E 86.04492
+[4] satellite-тайлы 144/144 за 48 мс
+[5] склейка 12x12 тайлов по 256px, пропущено 0 (162 мс)
+[5] текстура 2048x2048 готова
+[6] меш: 263169 вершин, 524288 треугольников (63 мс) [arrays]
+[chk] badVerts=0 badNorms=0 badUvs=0 n=513 surface_aabb=(9043.767, 512.9003, 9043.767)
+[dbg] surface_count=1 aabb_pos=(0, 274, 0) aabb_size=(9043.767, 512.9003, 9043.767)
+[7] OSM: 77761 узлов, 13524 путей, 65 отношений, источник osmapi (из кэша) за 531 мс
+[7] зданий:11274 дорог:1704 (service:709 residential:607 footway:182 track:52 path:51 tertiary:40 primary:29 unclassified:23) водотоков:31 ж-д:0 landuse:78 natural:196 leisure:47 amenity:111 barrier:35 тегированных узлов:1045
+[8] узел osm_buildings: 1 поверхность, AABB (9062.546, 345.36664, 7794.6147)
+[8] узел osm_roads: 1 поверхность, AABB (9092.772, 470.2199, 9059.194)
+[8] узел osm_water: 1 поверхность, AABB (9093.767, 273.14813, 9052.503)
+[8] узел osm_landuse: 1 поверхность, AABB (9097.574, 464.6916, 9102.508)
+[8] OSM-меши: зданий:11284 дорог:1700 вода:40 ландшафт:210 | мультиполигонов:21 мостов:29 тоннелей-пропущено:0 обрезано частичных:25 отброшено:0 разомкнутых колец:3 фолбэков-трианг:0, вершин OSM-мешей:681720 за 344 мс
+[9] подписи: 5 (place/peak) за 8 мс
+[fly] свободная камера включена: pos=(-452.18848, 4103.9316, 10129.019) fwd=(0.5919457, -0.4520312, -0.6672842)
+[pick] пикер: 13233 объектов, источников 5
+[pick] auto 85.9602,51.9585 → мимо
+[shot] /tmp/pick_shots/fly_check.png 1600x900
+[fly] контрольный скриншот: /tmp/pick_shots/fly_check.png

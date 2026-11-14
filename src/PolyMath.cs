@@ -208,9 +208,24 @@ public static class PolyMath
 
         outerNode = FilterPoints(outerNode, outerNode.Next);
 
+        // Контроль полноты: корректная триангуляция связного кольца из N узлов
+        // (с учётом мостовых дублей дырок) даёт ровно N − 2 треугольников.
+        // Недобор — результат негоден, вызывающий код уходит в веерный фолбэк.
+        int nodes = CountRing(outerNode);
+
         var tris = new List<int>();
         EarcutLinked(outerNode, tris);
+        if (tris.Count < 3 * (nodes - 2))
+            return new List<int>();
         return tris;
+    }
+
+    private static int CountRing(Node start)
+    {
+        int n = 1;
+        Node p = start.Next;
+        while (p != start) { n++; p = p.Next; }
+        return n;
     }
 
     private static Node LinkedRing(List<P2> ring, int idxBase)
@@ -249,8 +264,12 @@ public static class PolyMath
         // Ссылки не зануляем — earcut тоже оставляет (защита от повторных обходов).
     }
 
-    private static Node FilterPoints(Node start, Node end)
+    private static Node FilterPoints(Node start, Node end) =>
+        FilterPoints(start, end, out _);
+
+    private static Node FilterPoints(Node start, Node end, out bool removed)
     {
+        removed = false;
         if (start == null) return start;
         end ??= start;
         Node p = start;
@@ -263,6 +282,7 @@ public static class PolyMath
                     new P2(p.X, p.Z), new P2(p.Next.X, p.Next.Z))) < 1e-12))
             {
                 RemoveNode(p);
+                removed = true;
                 p = end = p.Prev;
                 if (p == p.Next) break;
                 again = true;
@@ -280,7 +300,8 @@ public static class PolyMath
     private static void EarcutLinked(Node ear, List<int> tris)
     {
         if (ear == null) return;
-        int pass = 0;
+        Node stop = ear;
+        bool cured = false;
         while (ear.Prev != ear.Next)
         {
             Node prev = ear.Prev, next = ear.Next;
@@ -290,24 +311,37 @@ public static class PolyMath
                 tris.Add(ear.I);
                 tris.Add(next.I);
                 RemoveNode(ear);
-                ear = next.Prev;
-                if (ear == ear.Next) break;
+                ear = next;
+                stop = next;
                 continue;
             }
-            pass++;
-            if (pass == 1)
+
+            // Не ухо — идём дальше; восстановление — только после ПОЛНОГО
+            // обхода кольца (ear == stop), семантика актуального earcut:
+            // фильтровать (пока удаляет вершины) -> лечить пересечения (один
+            // раз) -> splitEarcut и выход. (Ранняя версия порта запускала
+            // проходы после трёх подряд неудач — кольца с рефлексными
+            // вершинами недотриангулировались.)
+            ear = next;
+            if (ear != stop) continue;
+
+            ear = FilterPoints(ear, null, out bool filtered);
+            if (filtered)
             {
-                ear = FilterPoints(ear, null);
+                stop = ear;
+                continue;
             }
-            else if (pass == 2)
+
+            if (!cured)
             {
-                ear = CureLocalIntersections(FilterPoints(ear, null), tris);
+                ear = CureLocalIntersections(ear, tris);
+                stop = ear;
+                cured = true;
+                continue;
             }
-            else if (pass == 3)
-            {
-                SplitEarcut(ear, tris);
-                break;
-            }
+
+            SplitEarcut(ear, tris);
+            break;
         }
     }
 

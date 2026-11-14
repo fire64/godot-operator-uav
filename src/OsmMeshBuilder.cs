@@ -41,6 +41,8 @@ public static class OsmMeshBuilder
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int Bridges, PartialsClipped, PartialsDropped, TriFallbacks;
         public int Vertices;
+        /// <summary>Записи объектов для отладочного выделения (GOR_PICK=1).</summary>
+        public List<OsmPickInfo> Pickables = new();
         public string Summary =>
             $"зданий:{BuildingCount} дорог:{RoadCount} вода:{WaterCount} " +
             $"ландшафт:{LanduseCount} | мультиполигонов:{MultipolygonCount} " +
@@ -50,8 +52,38 @@ public static class OsmMeshBuilder
             $"вершин OSM-мешей:{Vertices}";
     }
 
+    /// <summary>Собирать записи объектов для пикера (ставит Main до Build).</summary>
+    public static bool CollectPicks;
+
     private const float ClosedEps = 0.05f; // допуск замыкания/дублей, м
     private const float ClipMargin = 25f;  // допуск клиппинга у рамки bbox, м
+
+    /// <summary>
+    /// Записывает диапазон вершин [start, acc.VertCount) как один OSM-объект.
+    /// Пустой диапазон пропускает; несколько порций подряд одного объекта
+    /// (обрезанные "run"ы пути, кольца мультиполигона) склеиваются в одну запись.
+    /// </summary>
+    private static void Record(Result res, Acc acc, int start, int src,
+        string osmType, long id, Dictionary<string, string> tags, string category)
+    {
+        if (!CollectPicks) return;
+        int end = acc.VertCount;
+        if (end == start) return;
+        var last = res.Pickables.Count > 0 ? res.Pickables[^1] : null;
+        if (last != null && last.Src == src && last.OsmType == osmType &&
+            last.Id == id && last.Category == category &&
+            last.Start + last.Count == start)
+        {
+            last.Count = end - last.Start;
+            return;
+        }
+        res.Pickables.Add(new OsmPickInfo
+        {
+            Src = src, Start = start, Count = end - start,
+            OsmType = osmType, Id = id, Category = category,
+            Tags = tags, Name = tags?.GetValueOrDefault("name"),
+        });
+    }
 
     // ------------------------------------------------------------------
     // Накопитель треугольников (неindexed: вершины в порядке треугольников)
@@ -122,15 +154,19 @@ public static class OsmMeshBuilder
             {
                 var ring = PolygonToWorld(w.Geometry, frame, extent, res, out bool full);
                 if (ring == null) continue;
+                int s = bAcc.VertCount;
                 BuildBuilding(w.Tags, ring, null, grid, bAcc, res);
+                Record(res, bAcc, s, 0, "way", w.Id, w.Tags, "building");
             }
             else if (w.Tags.TryGetValue("highway", out string hw))
             {
                 if (IsTunnel(w.Tags)) { res.TunnelsSkipped++; continue; }
                 bool bridge = IsBridge(w.Tags);
                 var runs = ClipToWorldRuns(w.Geometry, frame, extent);
+                int s = rAcc.VertCount;
                 foreach (var run in runs)
                     BuildRibbonRun(run, RoadStyle(hw), grid, rAcc, res, true, bridge);
+                Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "road");
             }
             else if (w.Tags.TryGetValue("waterway", out string ww))
             {
@@ -138,26 +174,34 @@ public static class OsmMeshBuilder
                 {
                     var ring = PolygonToWorld(w.Geometry, frame, extent, res, out _);
                     if (ring == null) continue;
+                    int s = wAcc.VertCount;
                     BuildWaterArea(ring, null, grid, wAcc, res);
+                    Record(res, wAcc, s, 2, "way", w.Id, w.Tags, "water");
                 }
                 else
                 {
                     var runs = ClipToWorldRuns(w.Geometry, frame, extent);
+                    int s = wAcc.VertCount;
                     foreach (var run in runs)
                         BuildRibbonRun(run, WaterStyle(ww), grid, wAcc, res, false, false);
+                    Record(res, wAcc, s, 2, "way", w.Id, w.Tags, "water");
                 }
             }
             else if (IsWaterArea(w.Tags))
             {
                 var ring = PolygonToWorld(w.Geometry, frame, extent, res, out _);
                 if (ring == null) continue;
+                int s = wAcc.VertCount;
                 BuildWaterArea(ring, null, grid, wAcc, res);
+                Record(res, wAcc, s, 2, "way", w.Id, w.Tags, "water");
             }
             else if (LanduseStyle(w.Tags, out Color col))
             {
                 var ring = PolygonToWorld(w.Geometry, frame, extent, res, out _);
                 if (ring == null) continue;
+                int s = lAcc.VertCount;
                 BuildRasterArea(ring, null, grid, col, lAcc, res);
+                Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
             }
         }
 
@@ -217,15 +261,25 @@ public static class OsmMeshBuilder
             for (int i = 0; i < outerRings.Count; i++)
             {
                 holesByOuter.TryGetValue(i, out var holes);
+                int sb = bAcc.VertCount, sw = wAcc.VertCount, sl = lAcc.VertCount;
                 if (isBuilding) { BuildBuilding(rel.Tags, outerRings[i], holes, grid, bAcc, res); anyBuilt = true; }
                 else if (isWater) { BuildWaterArea(outerRings[i], holes, grid, wAcc, res); anyBuilt = true; }
                 else { BuildRasterArea(outerRings[i], holes, grid, lcol, lAcc, res); anyBuilt = true; }
+                string cat = isBuilding ? "building" : isWater ? "water" : "landuse";
+                Record(res, bAcc, sb, 0, "relation", rel.Id, rel.Tags, cat);
+                Record(res, wAcc, sw, 2, "relation", rel.Id, rel.Tags, cat);
+                Record(res, lAcc, sl, 3, "relation", rel.Id, rel.Tags, cat);
             }
             foreach (var island in promoted)
             {
+                int sb = bAcc.VertCount, sw = wAcc.VertCount, sl = lAcc.VertCount;
                 if (isBuilding) BuildBuilding(rel.Tags, island, null, grid, bAcc, res);
                 else if (isWater) BuildWaterArea(island, null, grid, wAcc, res);
                 else BuildRasterArea(island, null, grid, lcol, lAcc, res);
+                string cat = isBuilding ? "building" : isWater ? "water" : "landuse";
+                Record(res, bAcc, sb, 0, "relation", rel.Id, rel.Tags, cat);
+                Record(res, wAcc, sw, 2, "relation", rel.Id, rel.Tags, cat);
+                Record(res, lAcc, sl, 3, "relation", rel.Id, rel.Tags, cat);
                 anyBuilt = true;
             }
             if (anyBuilt) res.MultipolygonCount++;
