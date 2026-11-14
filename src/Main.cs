@@ -16,7 +16,8 @@ namespace GodotOsmRender;
 ///
 /// Пайплайн: загрузка terrain-тайлов -> декодирование высот -> сетка -> меш
 /// -> загрузка satellite-тайлов -> склейка и обрезка по bbox -> текстура
-/// -> сцена (небо/солнце/камера) -> скриншоты -> выход.
+/// -> сцена (небо/солнце/камера) -> OSM -> свободная камера (GOR_FLY=1,
+/// по умолчанию) или автоскриншоты и выход (GOR_FLY=0).
 /// </summary>
 public partial class Main : Node3D
 {
@@ -43,11 +44,22 @@ public partial class Main : Node3D
     private readonly int _osmTimeout = EnvI("GOR_OSM_TIMEOUT", 90);       // секунд на запрос
     private readonly bool _noLabels = EnvS("GOR_NO_LABELS", "0") == "1";  // этап 3: подписи
 
+    // --- Режим работы ---
+    /// <summary>Свободная камера (по умолчанию); автоматические прогоны: GOR_FLY=0.</summary>
+    private readonly bool _fly = EnvS("GOR_FLY", "1") == "1";
+
     private const double EpsDeg = 1e-9;
 
     private Label _status;
     private Label _info;
+    private Label _hint;          // подсказка по управлению (только режим полёта)
     private Camera3D _camera;
+
+    // Живой HUD в режиме полёта: ссылка на данные, заполненные пайплайном.
+    private TerrainData _gridRef;
+    private float _extentRef;
+    private double _westRef, _eastRef, _northRef, _southRef;
+    private string _shotDirRef;
 
     public override async void _Ready()
     {
@@ -248,11 +260,14 @@ public partial class Main : Node3D
                      $"за {sw.ElapsedMilliseconds - t0} мс");
         }
 
-        // --- 7. Дебаг-превью и скриншоты ---
-        SaveHeightmapPreview(grid, Path.Combine(shotDir, "debug_heightmap.png"));
-        Image satSave = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
-        satSave.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
-        satSave.SavePng(Path.Combine(shotDir, "debug_satellite_stitched.png"));
+        // --- 7. Дебаг-превью: нужны только автоматическим прогонам ---
+        if (!_fly)
+        {
+            SaveHeightmapPreview(grid, Path.Combine(shotDir, "debug_heightmap.png"));
+            Image satSave = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
+            satSave.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
+            satSave.SavePng(Path.Combine(shotDir, "debug_satellite_stitched.png"));
+        }
 
         float extent = grid.StepX * (grid.W - 1);
         var center = new Vector3(extent / 2f, 0, extent / 2f);
@@ -285,43 +300,82 @@ public partial class Main : Node3D
                   $"{osmMeshes?.WaterCount ?? 0} воды, {osmMeshes?.LanduseCount ?? 0} ландшафта, " +
                   $"{labelCount} подписей");
 
-        var poses = new (string name, Vector3 offset, bool topDown)[]
+        var fly = (FreeFlyCamera)_camera;
+        if (_fly)
         {
-            ("stage1_pose1_overview", new Vector3(-0.55f * extent, 0.42f * extent, 0.62f * extent), false),
-            ("stage1_pose2_oblique",  new Vector3(-0.35f * extent, 0.30f * extent, 0.55f * extent), false),
-            ("stage1_pose3_topdown",  new Vector3(0f, 0.85f * extent, 0f), true),
-            ("stage2_pose4_close",    new Vector3(-0.10f * extent, 0.09f * extent, 0.14f * extent), false),
-        };
+            // --- Режим свободной камеры: мир построен, автоскриншотов и выхода нет ---
+            fly.ScreenshotRequested += OnManualShot;
+            _shotDirRef = shotDir;
 
-        foreach ((string name, Vector3 offset, bool topDown) in poses)
-        {
-            Vector3 pos = center + offset;
-            // Не даём камере уйти под землю.
+            Vector3 pos = center + new Vector3(-0.55f * extent, 0.42f * extent, 0.62f * extent);
             float ground = grid.SampleClamped(pos.X, pos.Z);
             if (pos.Y < ground + 250f)
                 pos.Y = ground + 250f;
+            _camera.Position = pos;
+            _camera.LookAt(center, Vector3.Up);
+            fly.SyncAngles();
 
-            if (topDown)
-            {
-                _camera.Transform = new Transform3D(
-                    Basis.FromEuler(new Vector3(-Mathf.Pi / 2f, 0, 0)), pos);
-            }
-            else
-            {
-                _camera.Position = pos;
-                _camera.LookAt(center, Vector3.Up);
-            }
+            _hint.Text =
+                "ЛКМ — обзор мышью · WASD — полёт · Space/C — вверх/вниз · Shift — ускорение · " +
+                "колесо — скорость · P — скриншот · Esc — отпустить мышь (повторно — выход)";
+            _hint.Visible = true;
 
-            await WaitFrames(3);
-            GD.Print($"[cam] {name}: pos={_camera.GlobalPosition} fwd={-_camera.GlobalBasis.Z} " +
-                     $"target={(topDown ? Vector3.Up : center)}");
-            await CaptureTo(Path.Combine(shotDir, name + ".png"));
+            _gridRef = grid;
+            _extentRef = extent;
+            _westRef = west;
+            _eastRef = east;
+            _northRef = north;
+            _southRef = south;
+
+            SetStatus("Готово — режим свободной камеры");
+            GD.Print($"[fly] свободная камера включена: pos={_camera.GlobalPosition} " +
+                     $"fwd={-_camera.GlobalBasis.Z}");
+
+            // Контрольный скриншот для автоматической проверки (GOR_FLY_SHOT_AFTER=N сек).
+            int shotAfter = EnvI("GOR_FLY_SHOT_AFTER", 0);
+            if (shotAfter > 0)
+                _ = FlyShotAfter(shotAfter, Path.Combine(shotDir, "fly_check.png"));
         }
+        else
+        {
+            var poses = new (string name, Vector3 offset, bool topDown)[]
+            {
+                ("stage1_pose1_overview", new Vector3(-0.55f * extent, 0.42f * extent, 0.62f * extent), false),
+                ("stage1_pose2_oblique",  new Vector3(-0.35f * extent, 0.30f * extent, 0.55f * extent), false),
+                ("stage1_pose3_topdown",  new Vector3(0f, 0.85f * extent, 0f), true),
+                ("stage2_pose4_close",    new Vector3(-0.10f * extent, 0.09f * extent, 0.14f * extent), false),
+            };
 
-        SetStatus($"Готово. Скриншоты: {shotDir}");
-        GD.Print($"=== Этап 2 завершён за {sw.ElapsedMilliseconds} мс ===");
-        await WaitFrames(2);
-        GetTree().Quit(0);
+            foreach ((string name, Vector3 offset, bool topDown) in poses)
+            {
+                Vector3 pos = center + offset;
+                // Не даём камере уйти под землю.
+                float ground = grid.SampleClamped(pos.X, pos.Z);
+                if (pos.Y < ground + 250f)
+                    pos.Y = ground + 250f;
+
+                if (topDown)
+                {
+                    _camera.Transform = new Transform3D(
+                        Basis.FromEuler(new Vector3(-Mathf.Pi / 2f, 0, 0)), pos);
+                }
+                else
+                {
+                    _camera.Position = pos;
+                    _camera.LookAt(center, Vector3.Up);
+                }
+
+                await WaitFrames(3);
+                GD.Print($"[cam] {name}: pos={_camera.GlobalPosition} fwd={-_camera.GlobalBasis.Z} " +
+                         $"target={(topDown ? Vector3.Up : center)}");
+                await CaptureTo(Path.Combine(shotDir, name + ".png"));
+            }
+
+            SetStatus($"Готово. Скриншоты: {shotDir}");
+            GD.Print($"=== Этап 2 завершён за {sw.ElapsedMilliseconds} мс ===");
+            await WaitFrames(2);
+            GetTree().Quit(0);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -361,15 +415,18 @@ public partial class Main : Node3D
         };
         AddChild(sun);
 
-        _camera = new Camera3D { Fov = 70f, Near = 1f, Far = 60000f, Current = true };
+        _camera = new FreeFlyCamera { FlyEnabled = _fly, Fov = 70f, Near = 1f, Far = 60000f, Current = true };
         AddChild(_camera);
 
         var hud = new CanvasLayer();
         _status = MakeLabel(24, new Vector2(16, 12));
         _info = MakeLabel(17, new Vector2(16, 828));
         _info.Visible = false;
+        _hint = MakeLabel(15, new Vector2(16, 56));
+        _hint.Visible = false;
         hud.AddChild(_status);
         hud.AddChild(_info);
+        hud.AddChild(_hint);
         AddChild(hud);
     }
 
@@ -410,6 +467,61 @@ public partial class Main : Node3D
     private void OnProgress(string kind, int done, int total)
     {
         Callable.From(() => SetStatus($"Загрузка {kind}: {done}/{total}")).CallDeferred();
+    }
+
+    // ------------------------------------------------------------------
+    // Режим свободной камеры (GOR_FLY=1)
+    // ------------------------------------------------------------------
+
+    private void OnManualShot()
+    {
+        string path = Path.Combine(_shotDirRef, $"manual_{DateTime.Now:yyyyMMdd_HHmmss}.png");
+        GD.Print($"[shot] ручной скриншот: {path}");
+        _ = CaptureToSafe(path);
+    }
+
+    /// <summary>Скриншот без падения процесса при ошибке.</summary>
+    private async Task CaptureToSafe(string path)
+    {
+        try
+        {
+            await CaptureTo(path);
+        }
+        catch (Exception e)
+        {
+            GD.PushError($"[shot] не удалось сохранить {path}: {e.Message}");
+        }
+    }
+
+    /// <summary>Контрольный скриншот через N секунд — автопроверка HUD режима полёта.</summary>
+    private async Task FlyShotAfter(int seconds, string path)
+    {
+        try
+        {
+            await ToSignal(GetTree().CreateTimer(seconds), SceneTreeTimer.SignalName.Timeout);
+            await CaptureTo(path);
+            GD.Print($"[fly] контрольный скриншот: {path}");
+        }
+        catch (Exception e)
+        {
+            GD.PushError($"[fly] контрольный скриншот не удался: {e.Message}");
+        }
+    }
+
+    /// <summary>Живой HUD полёта: скорость, высота над рельефом, гео-координаты камеры.</summary>
+    public override void _Process(double delta)
+    {
+        if (!_fly || _gridRef == null || _camera == null)
+            return;
+
+        Vector3 p = _camera.GlobalPosition;
+        double lon = _westRef + p.X / _extentRef * (_eastRef - _westRef);
+        double lat = _northRef - p.Z / _extentRef * (_northRef - _southRef);
+        float alt = p.Y - _gridRef.SampleClamped(p.X, p.Z);
+        SetStatus($"скорость {((FreeFlyCamera)_camera).Speed:F0} м/с · " +
+                  $"высота над рельефом {alt:F0} м · " +
+                  $"{Math.Abs(lat):F3}°{(lat >= 0 ? "N" : "S")} " +
+                  $"{Math.Abs(lon):F3}°{(lon >= 0 ? "E" : "W")}");
     }
 
     /// <summary>Этап 3: подписи Label3D для place=city/town/village и natural=peak.</summary>

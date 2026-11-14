@@ -20,7 +20,10 @@ GOR_TOKENS_FILE (JSON с pk-токенами Mapbox)
         ▼
 Main.cs: WorldEnvironment + ProceduralSky + DirectionalLight(тени)
          + Camera3D (3 ракурса) + MeshInstance3D(материал с albedo)
-         → автоскриншоты PNG → Quit()
+         → OSM-меши + подписи
+         → GOR_FLY=1: свободная камера (FreeFlyCamera), окно живёт
+           │
+           └─ GOR_FLY=0: автоскриншоты PNG → Quit()
 ```
 
 ## Системы координат
@@ -124,9 +127,11 @@ landuse/natural/leisure: растровая заливка — клетка 30 �
 | GOR_TEXTURE_SIZE | 2048 | итоговая текстура |
 | GOR_MESH_RESOLUTION | 513 | вершин по стороне |
 | GOR_HEIGHT_SCALE | 1.0 | вертикальное преувеличение |
-| GOR_TOKENS_FILE | secrets/mapbox_tokens.json | токены (вне git) |
-| GOR_CACHE_DIR | /home/z/my-project/tile_cache | кэш тайлов (вне git) |
+| GOR_TOKENS_FILE | secrets/mapbox_tokens.json | токены (вне git; env → secrets/ рядом с проектом → ~/.gor/) |
+| GOR_CACHE_DIR | .cache/tiles рядом с проектом | кэш тайлов (вне git; в песочнице переопределяется env.sh) |
 | GOR_SHOT_DIR | res://screenshots | куда класть скриншоты |
+| GOR_FLY | 1 | 1 — свободная камера после постройки мира; 0 — автоскриншоты + выход |
+| GOR_FLY_SHOT_AFTER | 0 (выкл) | GOR_FLY=1: контрольный скриншот через N секунд (автопроверка HUD) |
 | GOR_NO_OSM | 0 | пропустить этап OSM |
 | GOR_OSM_SRC | auto | auto / overpass / osmapi |
 | GOR_OVERPASS_URL | 4 инстанса | список через запятую (приоритет слева) |
