@@ -41,6 +41,7 @@ public partial class Main : Node3D
     private readonly string _osmSrc = EnvS("GOR_OSM_SRC", "auto");        // auto|overpass|osmapi
     private readonly string _overpassUrls = EnvS("GOR_OVERPASS_URL", ""); // инстансы через запятую
     private readonly int _osmTimeout = EnvI("GOR_OSM_TIMEOUT", 90);       // секунд на запрос
+    private readonly bool _noLabels = EnvS("GOR_NO_LABELS", "0") == "1";  // этап 3: подписи
 
     private const double EpsDeg = 1e-9;
 
@@ -67,6 +68,18 @@ public partial class Main : Node3D
     private async Task RunAsync(Stopwatch sw)
     {
         PrintBanner();
+
+        // Численный самотест геометрии этапа 3 (GOR_SELFTEST=1):
+        // триангуляция с дырками, клиппинг, densify. Запускается headless.
+        if (EnvS("GOR_SELFTEST", "0") == "1")
+        {
+            int fails = RunSelfTest();
+            GD.Print(fails == 0
+                ? "[selftest] ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ"
+                : $"[selftest] ПРОВАЛОВ: {fails}");
+            GetTree().Quit(fails == 0 ? 0 : 1);
+            return;
+        }
 
         BuildStaticScene();
         await WaitFrames(2);
@@ -203,12 +216,13 @@ public partial class Main : Node3D
             GD.Print($"[7] {osm.StatsSummary()}");
         }
 
-        // --- 8. Меши OSM: здания (экструзия), дороги/вода (ленты по рельефу) ---
+        // --- 8. Меши OSM: здания, дороги, вода, ландшафт (этап 3) ---
         OsmMeshBuilder.Result osmMeshes = null;
+        OsmGeoFrame frame = default;
         if (osm != null)
         {
             t0 = sw.ElapsedMilliseconds;
-            var frame = new OsmGeoFrame
+            frame = new OsmGeoFrame
             {
                 West = west,
                 North = north,
@@ -218,7 +232,18 @@ public partial class Main : Node3D
             AddOsmNode(osmMeshes.Buildings, "osm_buildings");
             AddOsmNode(osmMeshes.Roads, "osm_roads");
             AddOsmNode(osmMeshes.Water, "osm_water");
+            AddOsmNode(osmMeshes.Landuse, "osm_landuse");
             GD.Print($"[8] OSM-меши: {osmMeshes.Summary} " +
+                     $"за {sw.ElapsedMilliseconds - t0} мс");
+        }
+
+        // --- 9. Подписи (Label3D): города/пики из узлов OSM (этап 3) ---
+        int labelCount = 0;
+        if (osm != null && !_noLabels)
+        {
+            t0 = sw.ElapsedMilliseconds;
+            labelCount = BuildOsmLabels(osm, grid, frame);
+            GD.Print($"[9] подписи: {labelCount} (place/peak) " +
                      $"за {sw.ElapsedMilliseconds - t0} мс");
         }
 
@@ -246,16 +271,18 @@ public partial class Main : Node3D
         }
 
         _info.Text =
-            $"godot_osm_render · Этап 2 · ландшафт terrain-rgb z{_terrainZoom} ({colsT}x{rowsT}) · спутник z{_satelliteZoom}\n" +
+            $"godot_osm_render · Этап 3 · ландшафт terrain-rgb z{_terrainZoom} ({colsT}x{rowsT}) · спутник z{_satelliteZoom}\n" +
             $"Центр: {_centerLat:F4}N {_centerLon:F4}E · размер {extent / 1000f:F1} км · " +
             $"высоты {grid.MinH:F0}..{grid.MaxH:F0} м" +
             (osmMeshes != null
                 ? $"\nOSM: зданий {osmMeshes.BuildingCount}, дорог {osmMeshes.RoadCount}, " +
-                  $"водных объектов {osmMeshes.WaterCount} · источник OSM: {(osm?.FromCache == true ? "кэш" : osm?.Source)}"
+                  $"воды {osmMeshes.WaterCount}, ландшафта {osmMeshes.LanduseCount}, " +
+                  $"подписей {labelCount} · источник OSM: {(osm?.FromCache == true ? "кэш" : osm?.Source)}"
                 : "");
         _info.Visible = true;
         SetStatus($"OSM: {osmMeshes?.BuildingCount ?? 0} зд., {osmMeshes?.RoadCount ?? 0} дор., " +
-                  $"{osmMeshes?.WaterCount ?? 0} водных объектов");
+                  $"{osmMeshes?.WaterCount ?? 0} воды, {osmMeshes?.LanduseCount ?? 0} ландшафта, " +
+                  $"{labelCount} подписей");
 
         var poses = new (string name, Vector3 offset, bool topDown)[]
         {
@@ -382,6 +409,136 @@ public partial class Main : Node3D
     private void OnProgress(string kind, int done, int total)
     {
         Callable.From(() => SetStatus($"Загрузка {kind}: {done}/{total}")).CallDeferred();
+    }
+
+    /// <summary>Этап 3: подписи Label3D для place=city/town/village и natural=peak.</summary>
+    private int BuildOsmLabels(OsmData osm, TerrainData grid, OsmGeoFrame frame)
+    {
+        var cands = new List<(int Prio, string Text, double Lat, double Lon, float Px)>();
+        foreach (OsmNode n in osm.Nodes)
+        {
+            if (n.Tags is not { Count: > 0 } t ||
+                !t.TryGetValue("name", out string name) ||
+                string.IsNullOrWhiteSpace(name))
+                continue;
+            if (t.TryGetValue("place", out string place))
+            {
+                if (place == "city") cands.Add((0, name, n.Lat, n.Lon, 0.70f));
+                else if (place == "town") cands.Add((1, name, n.Lat, n.Lon, 0.55f));
+                else if (place == "village") cands.Add((2, name, n.Lat, n.Lon, 0.42f));
+            }
+            else if (t.TryGetValue("natural", out string nat) && nat == "peak")
+            {
+                float ele = ParseEle(t.GetValueOrDefault("ele"));
+                string text = ele > 0 ? $"{name} · {ele:F0} м" : name;
+                cands.Add((3, text, n.Lat, n.Lon, 0.34f));
+            }
+        }
+
+        cands.Sort((a, b) => a.Prio.CompareTo(b.Prio));
+        if (cands.Count > 60) cands.RemoveRange(60, cands.Count - 60);
+
+        var parent = new Node3D { Name = "osm_labels" };
+        AddChild(parent);
+        foreach (var c in cands)
+        {
+            var (x, z) = frame.ToWorld(c.Lat, c.Lon);
+            float y = grid.SampleClamped(x, z) + (c.Prio <= 2 ? 30f : 15f);
+            var lb = new Label3D
+            {
+                Text = c.Text,
+                Position = new Vector3(x, y, z),
+                PixelSize = c.Px,
+                FontSize = 48,
+                OutlineSize = 12,
+                Modulate = Colors.White,
+                OutlineModulate = new Color(0, 0, 0, 0.9f),
+                Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+            };
+            parent.AddChild(lb);
+        }
+        return cands.Count;
+    }
+
+    private static float ParseEle(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return 0f;
+        s = s.Trim().Replace(',', '.');
+        int end = 0;
+        while (end < s.Length &&
+               (char.IsDigit(s[end]) || s[end] == '.' || s[end] == '-'))
+            end++;
+        return float.TryParse(s[..end], NumberStyles.Any,
+            CultureInfo.InvariantCulture, out float v) ? v : 0f;
+    }
+
+    // ------------------------------------------------------------------
+    // Самотест геометрии этапа 3 (GOR_SELFTEST=1, headless, без рендера)
+    // ------------------------------------------------------------------
+
+    private static int RunSelfTest()
+    {
+        int fails = 0;
+        void Check(string name, double got, double want, double tol)
+        {
+            bool ok = Math.Abs(got - want) <= tol;
+            GD.Print($"[selftest] {(ok ? "OK  " : "FAIL")} {name}: {got:F2} (ожидалось {want:F2})");
+            if (!ok) fails++;
+        }
+        double TriArea(List<int> tris, List<P2> verts)
+        {
+            double s = 0;
+            for (int i = 0; i + 2 < tris.Count; i += 3)
+                s += Math.Abs(PolyMath.Cross(verts[tris[i]], verts[tris[i + 1]],
+                    verts[tris[i + 2]])) / 2.0;
+            return s;
+        }
+
+        // 1) Квадрат с дыркой.
+        var outer = new List<P2> { new(0, 0), new(100, 0), new(100, 100), new(0, 100) };
+        var hole = new List<P2> { new(30, 30), new(30, 70), new(70, 70), new(70, 30) };
+        var tris = PolyMath.Triangulate(outer, new List<List<P2>> { hole }, out var verts);
+        Check("квадрат с дыркой: площадь", TriArea(tris, verts), 8400, 1.0);
+        Check("квадрат с дыркой: треугольников >= 6", tris.Count / 3.0 >= 6 ? 1 : 0, 1, 0.1);
+
+        // 2) Г-образный полигон, обход в обратной ориентации (проверка нормализации).
+        var lShape = new List<P2>
+        {
+            new(0, 0), new(0, 100), new(40, 100), new(40, 40), new(100, 40), new(100, 0),
+        };
+        tris = PolyMath.Triangulate(lShape, null, out verts);
+        Check("Г-образный: площадь", TriArea(tris, verts), 6400, 1.0);
+
+        // 3) Клиппинг частичного полигона + триангуляция результата.
+        var sq = new List<P2> { new(-50, -50), new(150, -50), new(150, 50), new(-50, 50) };
+        var clipped = PolyMath.ClipToRect(sq, 0, 0, 100, 100);
+        Check("клиппинг: площадь", Math.Abs(PolyMath.Shoelace(clipped)) / 2.0, 5000, 1.0);
+        tris = PolyMath.Triangulate(clipped, null, out verts);
+        Check("клиппинг+триангуляция: площадь", TriArea(tris, verts), 5000, 1.0);
+
+        // 4) Уплотнение рёбер.
+        var ring = new List<P2> { new(0, 0), new(100, 0), new(100, 100), new(0, 100) };
+        var dense = PolyMath.Densify(ring, 30);
+        Check("densify: вершин", dense.Count, 16, 0.1);
+
+        // 5) Две дырки в одном внешнем кольце.
+        var outer2 = new List<P2> { new(0, 0), new(200, 0), new(200, 200), new(0, 200) };
+        var h1 = new List<P2> { new(50, 50), new(50, 90), new(90, 90), new(90, 50) };
+        var h2 = new List<P2> { new(110, 50), new(110, 90), new(150, 90), new(150, 50) };
+        tris = PolyMath.Triangulate(outer2, new List<List<P2>> { h1, h2 }, out verts);
+        Check("две дырки: площадь", TriArea(tris, verts), 40000 - 1600 - 1600, 2.0);
+
+        // 6) Остров в дырке: вложенные кольца как два независимых полигона.
+        var outer3 = new List<P2> { new(0, 0), new(200, 0), new(200, 200), new(0, 200) };
+        var holeBig = new List<P2> { new(40, 40), new(40, 160), new(160, 160), new(160, 40) };
+        var island = new List<P2> { new(80, 80), new(80, 120), new(120, 120), new(120, 80) };
+        tris = PolyMath.Triangulate(outer3, new List<List<P2>> { holeBig }, out verts);
+        double a1 = TriArea(tris, verts);
+        tris = PolyMath.Triangulate(island, null, out verts);
+        double a2 = TriArea(tris, verts);
+        Check("остров в дырке: суммарная площадь", a1 + a2, 25600 + 1600, 2.0);
+
+        return fails;
     }
 
     /// <summary>Добавляет OSM-меш (здания/дороги/вода) с материалом вершинных цветов.</summary>
