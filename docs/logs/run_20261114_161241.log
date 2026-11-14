@@ -1,0 +1,25 @@
+Godot Engine v4.7.2.stable.mono.official.ed1daf0bf - https://godotengine.org
+WARNING: Could not set V-Sync mode, as changing V-Sync mode is not supported by the graphics driver.
+     at: set_use_vsync (platform/linuxbsd/x11/gl_manager_x11.cpp:372)
+OpenGL API 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 - Compatibility - Using Device: Mesa - llvmpipe (LLVM 19.1.7, 256 bits)
+
+=== godot_osm_render :: Этап 1: ландшафт + спутник ===
+Engine: 4.7.2-stable (official)
+Центр: 49.78N 86.65E | terrain z13 r1 | спутник z15 | mesh 513 | texture 2048 | hScale 1
+[1] terrain-тайлы 9/9 за 68 мс
+[2] сетка 513x513, шаг 18.5 м, высоты 1726..4447 м (86 мс)
+[3] bbox: N 49.80963, S 49.72448, W 86.57227, E 86.70410
+[4] satellite-тайлы 144/144 за 35 мс
+[5] склейка 12x12 тайлов по 256px, пропущено 0 (104 мс)
+[5] текстура 2048x2048 готова
+[6] меш: 263169 вершин, 524288 треугольников (61 мс) [arrays]
+[chk] badVerts=0 badNorms=0 badUvs=0 n=513
+[dbg] surface_count=1 aabb_pos=(0, 1725.5, 0) aabb_size=(9476.591, 2721.1118, 9476.591)
+[dbg] /home/z/my-project/godot_osm_render/screenshots/debug_heightmap.png
+[cam] stage1_pose1_overview: pos=(-473.8296, 6158.862, 10613.781) fwd=(0.59764963, -0.43465427, -0.67371404) target=(4738.2954, 2368.2253, 4738.2954)
+[shot] /home/z/my-project/godot_osm_render/screenshots/stage1_pose1_overview.png 1600x900
+[cam] stage1_pose2_oblique: pos=(2842.977, 3694.9482, 7581.2725) fwd=(0.5170877, -0.36196145, -0.7756315) target=(4738.2954, 2368.2253, 4738.2954)
+[shot] /home/z/my-project/godot_osm_render/screenshots/stage1_pose2_oblique.png 1600x900
+[cam] stage1_pose3_topdown: pos=(4738.2954, 10423.328, 4738.2954) fwd=(-0, -1, 4.371139E-08) target=(0, 1, 0)
+[shot] /home/z/my-project/godot_osm_render/screenshots/stage1_pose3_topdown.png 1600x900
+=== Этап 1 завершён за 5215 мс ===

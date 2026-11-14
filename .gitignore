@@ -1,0 +1,16 @@
+# Godot
+.godot/
+mono_crash.*.json
+
+# C#
+bin/
+obj/
+*.user
+
+# Кэш тайлов (хранится вне репозитория, в /home/z/my-project/tile_cache)
+.cache/
+data/
+
+# Системный мусор
+*.tmp
+.DS_Store

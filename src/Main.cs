@@ -1,0 +1,426 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Environment = System.Environment;
+
+namespace GodotOsmRender;
+
+/// <summary>
+/// Этап 1: генерация ландшафта из карты высот Mapbox terrain-rgb
+/// и наложение спутниковых снимков Mapbox Satellite.
+///
+/// Пайплайн: загрузка terrain-тайлов -> декодирование высот -> сетка -> меш
+/// -> загрузка satellite-тайлов -> склейка и обрезка по bbox -> текстура
+/// -> сцена (небо/солнце/камера) -> скриншоты -> выход.
+/// </summary>
+public partial class Main : Node3D
+{
+    // --- Параметры Этапа 1 (переопределяются переменными окружения GOR_*) ---
+    private readonly double _centerLat = EnvD("GOR_CENTER_LAT", 49.78);   // Алтай
+    private readonly double _centerLon = EnvD("GOR_CENTER_LON", 86.65);
+    private readonly int _terrainZoom = EnvI("GOR_TERRAIN_ZOOM", 13);
+    private readonly int _terrainRadius = EnvI("GOR_TERRAIN_RADIUS", 1);  // 3x3 тайла
+    private readonly int _satelliteZoom = EnvI("GOR_SATELLITE_ZOOM", 15);
+    private readonly int _textureSize = EnvI("GOR_TEXTURE_SIZE", 2048);
+    private readonly int _meshResolution = EnvI("GOR_MESH_RESOLUTION", 513);
+    private readonly float _heightScale = (float)EnvD("GOR_HEIGHT_SCALE", 1.0);
+    private readonly bool _mipmaps = EnvS("GOR_MIPMAPS", "1") == "1";
+    private readonly bool _unshaded = EnvS("GOR_UNSHADED", "0") == "1";
+    private readonly string _tonemap = EnvS("GOR_TONEMAP", "aces");
+    private readonly string _cull = EnvS("GOR_CULL", "back");
+    private readonly bool _noTex = EnvS("GOR_NOTEX", "0") == "1";
+    private readonly bool _shadows = EnvS("GOR_SHADOWS", "1") == "1";
+
+    private const double EpsDeg = 1e-9;
+
+    private Label _status;
+    private Label _info;
+    private Camera3D _camera;
+
+    public override async void _Ready()
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            await RunAsync(sw);
+        }
+        catch (Exception e)
+        {
+            GD.PushError("FATAL: " + e);
+            Console.WriteLine("FATAL: " + e);
+            SetStatus("ОШИБКА: " + e.Message);
+            GetTree().Quit(1);
+        }
+    }
+
+    private async Task RunAsync(Stopwatch sw)
+    {
+        PrintBanner();
+
+        BuildStaticScene();
+        await WaitFrames(2);
+
+        // --- Подготовка: токены, кэш, папка скриншотов ---
+        string[] tokens = LoadTokens();
+        string cacheDir = SysEnv("GOR_CACHE_DIR", "/home/z/my-project/tile_cache");
+        string shotDir = SysEnv("GOR_SHOT_DIR", ProjectSettings.GlobalizePath("res://screenshots"));
+        Directory.CreateDirectory(shotDir);
+
+        var terrainFetcher = new TileFetcher(tokens, Path.Combine(cacheDir, "terrain"), "terrain");
+        var satFetcher = new TileFetcher(tokens, Path.Combine(cacheDir, "satellite"), "satellite");
+        terrainFetcher.Progress += OnProgress;
+        satFetcher.Progress += OnProgress;
+
+        // --- 1. Тайлы высот ---
+        int cx = LonToTileX(_centerLon, _terrainZoom);
+        int cy = LatToTileY(_centerLat, _terrainZoom);
+        int tx0 = cx - _terrainRadius, tx1 = cx + _terrainRadius;
+        int ty0 = cy - _terrainRadius, ty1 = cy + _terrainRadius;
+        int colsT = tx1 - tx0 + 1, rowsT = ty1 - ty0 + 1;
+
+        var terrainCoords = new List<(int z, int x, int y)>(colsT * rowsT);
+        for (int y = ty0; y <= ty1; y++)
+            for (int x = tx0; x <= tx1; x++)
+                terrainCoords.Add((_terrainZoom, x, y));
+
+        SetStatus($"Загрузка terrain-rgb: 0/{terrainCoords.Count}");
+        long t0 = sw.ElapsedMilliseconds;
+        byte[][] terrainTiles = await terrainFetcher.GetTilesAsync(TileFetcher.TerrainUrl, terrainCoords);
+        GD.Print($"[1] terrain-тайлы {CountNotNull(terrainTiles)}/{terrainTiles.Length} " +
+                 $"за {sw.ElapsedMilliseconds - t0} мс");
+        if (CountNotNull(terrainTiles) == 0)
+            throw new Exception("Ни один terrain-тайл не загружен — проверьте токены/сеть");
+
+        // --- 2. Сетка высот ---
+        t0 = sw.ElapsedMilliseconds;
+        TerrainData grid = TerrainData.BuildGrid(
+            terrainTiles, colsT, rowsT, _terrainZoom, _centerLat, _meshResolution, _heightScale);
+        GD.Print($"[2] сетка {grid.W}x{grid.H}, шаг {grid.StepX:F1} м, " +
+                 $"высоты {grid.MinH:F0}..{grid.MaxH:F0} м ({sw.ElapsedMilliseconds - t0} мс)");
+
+        // --- 3. Гео-границы ландшафта ---
+        double west = TileXToLon(tx0, _terrainZoom);
+        double east = TileXToLon(tx1 + 1, _terrainZoom);
+        double north = TileYToLat(ty0, _terrainZoom);
+        double south = TileYToLat(ty1 + 1, _terrainZoom);
+        GD.Print($"[3] bbox: N {north:F5}, S {south:F5}, W {west:F5}, E {east:F5}");
+
+        // --- 4. Спутниковые тайлы на тот же bbox ---
+        int sx0 = LonToTileX(west, _satelliteZoom);
+        int sx1 = LonToTileX(east - EpsDeg, _satelliteZoom);
+        int sy0 = LatToTileY(north, _satelliteZoom);
+        int sy1 = LatToTileY(south + EpsDeg, _satelliteZoom);
+        int colsS = sx1 - sx0 + 1, rowsS = sy1 - sy0 + 1;
+
+        var satCoords = new List<(int z, int x, int y)>(colsS * rowsS);
+        for (int y = sy0; y <= sy1; y++)
+            for (int x = sx0; x <= sx1; x++)
+                satCoords.Add((_satelliteZoom, x, y));
+
+        SetStatus($"Загрузка спутника: 0/{satCoords.Count}");
+        t0 = sw.ElapsedMilliseconds;
+        byte[][] satTiles = await satFetcher.GetTilesAsync(TileFetcher.SatelliteUrl, satCoords);
+        int satOk = CountNotNull(satTiles);
+        GD.Print($"[4] satellite-тайлы {satOk}/{satTiles.Length} за {sw.ElapsedMilliseconds - t0} мс");
+        if (satOk == 0)
+            throw new Exception("Ни один спутниковый тайл не загружен — проверьте токены/сеть");
+
+        // --- 5. Склейка + обрезка точно по bbox + текстура ---
+        t0 = sw.ElapsedMilliseconds;
+        (Image stitched, int failed, int tilePx) = SatelliteStitcher.Stitch(satTiles, colsS, rowsS);
+        GD.Print($"[5] склейка {colsS}x{rowsS} тайлов по {tilePx}px, " +
+                 $"пропущено {failed} ({sw.ElapsedMilliseconds - t0} мс)");
+
+        Image cropped = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
+        cropped.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
+        if (_mipmaps)
+            cropped.GenerateMipmaps();
+        var texture = ImageTexture.CreateFromImage(cropped);
+        GD.Print($"[5] текстура {_textureSize}x{_textureSize} готова");
+
+        // --- 6. Меш и материал ---
+        t0 = sw.ElapsedMilliseconds;
+        ArrayMesh mesh = MeshBuilder.Build(grid);
+        GD.Print($"[6] меш: {grid.W * grid.H} вершин, {(grid.W - 1) * (grid.H - 1) * 2} треугольников " +
+                 $"({sw.ElapsedMilliseconds - t0} мс) [{EnvS("GOR_BUILDER", "arrays")}]");
+        GD.Print($"[chk] {MeshBuilder.CheckArrays(grid)} surface_aabb={mesh.GetAabb().Size}");
+
+        var material = new StandardMaterial3D
+        {
+            Roughness = 1.0f,
+            Metallic = 0.0f,
+            AlbedoColor = _noTex ? Colors.Red : Colors.White,
+            TextureFilter = _mipmaps
+                ? BaseMaterial3D.TextureFilterEnum.LinearWithMipmaps
+                : BaseMaterial3D.TextureFilterEnum.Linear,
+            ShadingMode = _unshaded
+                ? BaseMaterial3D.ShadingModeEnum.Unshaded
+                : BaseMaterial3D.ShadingModeEnum.PerPixel,
+            CullMode = _cull == "disabled"
+                ? BaseMaterial3D.CullModeEnum.Disabled
+                : BaseMaterial3D.CullModeEnum.Back,
+        };
+        if (!_noTex)
+            material.AlbedoTexture = texture;
+
+        var terrainNode = new MeshInstance3D { Mesh = mesh, MaterialOverride = material };
+        AddChild(terrainNode);
+        GD.Print($"[dbg] surface_count={mesh.GetSurfaceCount()} aabb_pos={mesh.GetAabb().Position} " +
+                 $"aabb_size={mesh.GetAabb().Size}");
+
+        // --- 7. Дебаг-превью и скриншоты ---
+        SaveHeightmapPreview(grid, Path.Combine(shotDir, "debug_heightmap.png"));
+        Image satSave = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
+        satSave.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
+        satSave.SavePng(Path.Combine(shotDir, "debug_satellite_stitched.png"));
+
+        float extent = grid.StepX * (grid.W - 1);
+        var center = new Vector3(extent / 2f, 0, extent / 2f);
+        center.Y = grid.SampleClamped(center.X, center.Z);
+
+        // Диагностика: простой красный плоский меш над центром ландшафта
+        if (EnvS("GOR_TESTPLANE", "0") == "1")
+        {
+            var plane = new MeshInstance3D
+            {
+                Mesh = new PlaneMesh { Size = new Vector2(500, 500) },
+                MaterialOverride = new StandardMaterial3D { AlbedoColor = Colors.Red },
+                Position = new Vector3(center.X, center.Y + 300f, center.Z),
+            };
+            AddChild(plane);
+            GD.Print($"[dbg] test plane at {plane.Position}");
+        }
+
+        _info.Text =
+            $"godot_osm_render · Этап 1 · ландшафт terrain-rgb z{_terrainZoom} ({colsT}x{rowsT}) · спутник z{_satelliteZoom}\n" +
+            $"Центр: {_centerLat:F4}N {_centerLon:F4}E · размер {extent / 1000f:F1} км · " +
+            $"высоты {grid.MinH:F0}..{grid.MaxH:F0} м";
+        _info.Visible = true;
+
+        var poses = new (string name, Vector3 offset, bool topDown)[]
+        {
+            ("stage1_pose1_overview", new Vector3(-0.55f * extent, 0.42f * extent, 0.62f * extent), false),
+            ("stage1_pose2_oblique",  new Vector3(-0.35f * extent, 0.30f * extent, 0.55f * extent), false),
+            ("stage1_pose3_topdown",  new Vector3(0f, 0.85f * extent, 0f), true),
+        };
+
+        foreach ((string name, Vector3 offset, bool topDown) in poses)
+        {
+            Vector3 pos = center + offset;
+            // Не даём камере уйти под землю.
+            float ground = grid.SampleClamped(pos.X, pos.Z);
+            if (pos.Y < ground + 250f)
+                pos.Y = ground + 250f;
+
+            if (topDown)
+            {
+                _camera.Transform = new Transform3D(
+                    Basis.FromEuler(new Vector3(-Mathf.Pi / 2f, 0, 0)), pos);
+            }
+            else
+            {
+                _camera.Position = pos;
+                _camera.LookAt(center, Vector3.Up);
+            }
+
+            await WaitFrames(3);
+            GD.Print($"[cam] {name}: pos={_camera.GlobalPosition} fwd={-_camera.GlobalBasis.Z} " +
+                     $"target={(topDown ? Vector3.Up : center)}");
+            await CaptureTo(Path.Combine(shotDir, name + ".png"));
+        }
+
+        SetStatus($"Готово. Скриншоты: {shotDir}");
+        GD.Print($"=== Этап 1 завершён за {sw.ElapsedMilliseconds} мс ===");
+        await WaitFrames(2);
+        GetTree().Quit(0);
+    }
+
+    // ------------------------------------------------------------------
+    // Сцена: небо, солнце, камера, HUD
+    // ------------------------------------------------------------------
+
+    private void BuildStaticScene()
+    {
+        var skyMat = new ProceduralSkyMaterial
+        {
+            SkyTopColor = new Color(0.30f, 0.52f, 0.83f),
+            SkyHorizonColor = new Color(0.74f, 0.82f, 0.90f),
+            GroundBottomColor = new Color(0.52f, 0.58f, 0.64f),
+            GroundHorizonColor = new Color(0.70f, 0.77f, 0.84f),
+        };
+
+        var env = new Godot.Environment
+        {
+            BackgroundMode = Godot.Environment.BGMode.Sky,
+            Sky = new Sky { SkyMaterial = skyMat },
+            AmbientLightSource = Godot.Environment.AmbientSource.Sky,
+            AmbientLightEnergy = 0.8f,
+            TonemapMode = _tonemap == "aces"
+                ? Godot.Environment.ToneMapper.Aces
+                : Godot.Environment.ToneMapper.Linear,
+            TonemapExposure = 1.0f,
+        };
+        AddChild(new WorldEnvironment { Environment = env });
+
+        var sun = new DirectionalLight3D
+        {
+            RotationDegrees = new Vector3(-38, 52, 0),
+            LightEnergy = 1.1f,
+            LightColor = new Color(1.0f, 0.96f, 0.88f),
+            ShadowEnabled = _shadows,
+            DirectionalShadowMaxDistance = 8000,
+        };
+        AddChild(sun);
+
+        _camera = new Camera3D { Fov = 70f, Near = 1f, Far = 60000f, Current = true };
+        AddChild(_camera);
+
+        var hud = new CanvasLayer();
+        _status = MakeLabel(24, new Vector2(16, 12));
+        _info = MakeLabel(17, new Vector2(16, 828));
+        _info.Visible = false;
+        hud.AddChild(_status);
+        hud.AddChild(_info);
+        AddChild(hud);
+    }
+
+    private static Label MakeLabel(int size, Vector2 pos)
+    {
+        var label = new Label { Position = pos };
+        label.AddThemeFontSizeOverride("font_size", size);
+        label.AddThemeColorOverride("font_color", Colors.White);
+        label.AddThemeColorOverride("font_outline_color", new Color(0, 0, 0, 0.85f));
+        label.AddThemeConstantOverride("outline_size", 8);
+        return label;
+    }
+
+    private void SetStatus(string text)
+    {
+        if (_status != null)
+            _status.Text = text;
+    }
+
+    // ------------------------------------------------------------------
+    // Утилиты
+    // ------------------------------------------------------------------
+
+    private async Task WaitFrames(int n)
+    {
+        for (int i = 0; i < n; i++)
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+    }
+
+    private async Task CaptureTo(string path)
+    {
+        await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+        Image img = GetViewport().GetTexture().GetImage();
+        img.SavePng(path);
+        GD.Print($"[shot] {path} {img.GetWidth()}x{img.GetHeight()}");
+    }
+
+    private void OnProgress(string kind, int done, int total)
+    {
+        Callable.From(() => SetStatus($"Загрузка {kind}: {done}/{total}")).CallDeferred();
+    }
+
+    private void SaveHeightmapPreview(TerrainData grid, string path)
+    {
+        float range = Math.Max(grid.MaxH - grid.MinH, 1e-3f);
+        var bytes = new byte[grid.RawW * grid.RawH];
+        for (int i = 0; i < bytes.Length; i++)
+            bytes[i] = (byte)Math.Clamp((grid.Raw[i] - grid.MinH) / range * 255f, 0, 255);
+        Image img = Image.CreateFromData(grid.RawW, grid.RawH, false, Image.Format.L8, bytes);
+        img.Convert(Image.Format.Rgb8);
+        img.SavePng(path);
+        GD.Print($"[dbg] {path}");
+    }
+
+    /// <summary>Обрезает склеенное изображение тайлов точно по bbox ландшафта.</summary>
+    private static Image CropToBbox(Image stitched, int sx0, int sy0, int tilePx,
+        double west, double east, double north, double south, int zoom)
+    {
+        double lonSize = 360.0 / Math.Pow(2, zoom);
+        double latSize = TileYToLat(sy0, zoom) - TileYToLat(sy0 + 1, zoom);
+        double lonLeft = TileXToLon(sx0, zoom);
+        double latTop = TileYToLat(sy0, zoom);
+
+        int x0 = (int)Math.Floor((west - lonLeft) / lonSize * tilePx);
+        int y0 = (int)Math.Floor((latTop - north) / latSize * tilePx);
+        int x1 = (int)Math.Ceiling((east - lonLeft) / lonSize * tilePx);
+        int y1 = (int)Math.Ceiling((latTop - south) / latSize * tilePx);
+
+        x0 = Math.Clamp(x0, 0, stitched.GetWidth() - 1);
+        y0 = Math.Clamp(y0, 0, stitched.GetHeight() - 1);
+        x1 = Math.Clamp(x1, x0 + 1, stitched.GetWidth());
+        y1 = Math.Clamp(y1, y0 + 1, stitched.GetHeight());
+
+        return stitched.GetRegion(new Rect2I(x0, y0, x1 - x0, y1 - y0));
+    }
+
+    private string[] LoadTokens()
+    {
+        string path = SysEnv("GOR_TOKENS_FILE", "/home/z/my-project/secrets/mapbox_tokens.json");
+        if (!File.Exists(path))
+            throw new Exception($"Не найден файл токенов Mapbox: {path}");
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        var list = new List<string>();
+        foreach (JsonElement el in doc.RootElement.GetProperty("tokens").EnumerateArray())
+            list.Add(el.GetString());
+        if (list.Count == 0)
+            throw new Exception("Файл токенов пуст");
+        return list.ToArray();
+    }
+
+    private void PrintBanner()
+    {
+        GD.Print("=== godot_osm_render :: Этап 1: ландшафт + спутник ===");
+        GD.Print($"Engine: {Engine.GetVersionInfo()["string"]}");
+        GD.Print($"Центр: {_centerLat}N {_centerLon}E | terrain z{_terrainZoom} r{_terrainRadius} | " +
+                 $"спутник z{_satelliteZoom} | mesh {_meshResolution} | texture {_textureSize} | " +
+                 $"hScale {_heightScale}");
+    }
+
+    private static int CountNotNull(byte[][] a)
+    {
+        int n = 0;
+        foreach (var t in a) if (t != null) n++;
+        return n;
+    }
+
+    // --- Web Mercator ---
+    private static int LonToTileX(double lon, int z) =>
+        (int)Math.Floor((lon + 180.0) / 360.0 * Math.Pow(2, z));
+
+    private static int LatToTileY(double lat, int z)
+    {
+        double rad = lat * Math.PI / 180.0;
+        double n = Math.Log(Math.Tan(rad) + 1.0 / Math.Cos(rad));
+        return (int)Math.Floor((1.0 - n / Math.PI) / 2.0 * Math.Pow(2, z));
+    }
+
+    private static double TileXToLon(int x, int z) => x / Math.Pow(2, z) * 360.0 - 180.0;
+
+    private static double TileYToLat(int y, int z)
+    {
+        double n = Math.PI * (1.0 - 2.0 * y / Math.Pow(2, z));
+        return Math.Atan(Math.Sinh(n)) * 180.0 / Math.PI;
+    }
+
+    // --- Окружение ---
+    private static string SysEnv(string name, string def) =>
+        Environment.GetEnvironmentVariable(name) is string v && v.Length > 0 ? v : def;
+
+    private static string EnvS(string name, string def) => SysEnv(name, def);
+
+    private static double EnvD(string name, double def) =>
+        double.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Any,
+            CultureInfo.InvariantCulture, out double v) ? v : def;
+
+    private static int EnvI(string name, int def) =>
+        int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : def;
+}

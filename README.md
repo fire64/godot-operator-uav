@@ -1,0 +1,63 @@
+# godot_osm_render
+
+Рендер данных OpenStreetMap на движке **Godot 4 (.NET / C#)**.
+Проект развивается поэтапно; состояние и планы — в [`docs/tasks.md`](docs/tasks.md).
+
+## Этап 1 — ландшафт из карты высот + спутниковые снимки ✅
+
+- **Высоты**: тайлы [Mapbox Terrain-RGB](https://docs.mapbox.com/data/tilesets/reference/mapbox-terrain-rgb-v1/)
+  (`@2x.pngraw`, 512×512). Декодирование: `h = -10000 + ((R·256² + G·256 + B) · 0.1)` метров.
+- **Текстура**: тайлы `mapbox.satellite` (z15), склейка, обрезка точно по bbox ландшафта,
+  уменьшение до 2048×2048, мипмапы.
+- **Меш**: равномерная сетка 513×513 вершин (билинейный ресемплинг карты высот),
+  нормали через центральные разности, UV привязан к север-западному углу bbox.
+- **Сцена**: процедурное небо, направленный свет с тенями, камера (3 ракурса),
+  HUD с координатами и диапазоном высот.
+- **Скриншоты**: автоматически сохраняются в `screenshots/` на прогоне.
+
+Демо-регион по умолчанию — Алтай (49.78°N, 86.65°E, зона примера terrain-тайла из ТЗ):
+3×3 тайла z13 (~9.4 × 9.4 км), спутник z15 (12×12 тайлов).
+
+## Запуск
+
+```bash
+# окружение (dotnet, godot, пути) — под Sandbox
+source /home/z/my-project/scripts/env.sh
+bash /home/z/my-project/scripts/run_stage1.sh        # headless-прогон под Xvfb со скриншотами
+```
+
+На машине с монитором:
+
+```bash
+godot --path .   # окно 1600×900, прогон завершается сам после скриншотов
+```
+
+Параметры (переменные окружения, `GOR_*`): `GOR_CENTER_LAT`, `GOR_CENTER_LON`,
+`GOR_TERRAIN_ZOOM`, `GOR_TERRAIN_RADIUS`, `GOR_SATELLITE_ZOOM`, `GOR_TEXTURE_SIZE`,
+`GOR_MESH_RESOLUTION`, `GOR_HEIGHT_SCALE`. Токены Mapbox — JSON-массив в файле
+по пути `GOR_TOKENS_FILE` (вне репозитория). Кэш тайлов — `GOR_CACHE_DIR` (вне репозитория).
+
+## Структура
+
+```
+src/
+  Main.cs               — сцена, пайплайн этапа 1, Web Mercator, скриншоты
+  TileFetcher.cs        — HTTP-загрузчик тайлов: кэш, ретраи, фолбэк токенов
+  TerrainData.cs        — декод terrain-rgb, сборка карты высот, ресемплинг
+  MeshBuilder.cs        — ArrayMesh из сетки высот
+  SatelliteStitcher.cs  — склейка спутниковых тайлов
+  ImageLoader.cs        — PNG/JPEG по магическим байтам
+docs/
+  tasks.md              — задачи и стадии
+  devlog.md             — журнал разработки
+  architecture.md       — как устроен пайплайн
+  recovery.md           — восстановление окружения песочницы
+  logs/                 — логи прогонов
+screenshots/            — скриншоты прогонов
+```
+
+## Технические решения
+
+- Рендерер `gl_compatibility` (OpenGL3) — работает на программном Mesa llvmpipe под Xvfb (Vulkan в песочнице недоступен).
+- Godot 4.7 API-особенности учтены (`TexUV`, `Rect2I`, инстанс-методы `LoadPngFromBuffer`).
+- Токены и кэш намеренно вынесены из репозитория.
