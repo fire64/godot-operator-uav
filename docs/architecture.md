@@ -32,6 +32,45 @@ Main.cs: WorldEnvironment + ProceduralSky + DirectionalLight(тени)
 - Terrain-RGB: `h[м] = -10000 + (R·256² + G·256 + B)·0.1`.
 - lat/lon ↔ тайлы: `x = (lon+180)/360·2^z`; `y = (1 − ln(tan φ + sec φ)/π)/2 · 2^z`.
 
+## Этап 2: слой OSM-данных
+
+```
+bbox террейна (шаг [3]) ──► OsmLoader.LoadAsync
+                                │ кэш: tile_cache/osm/osm_s.._w.._n.._e.json (канон. JSON v2)
+                                │ промах:
+                                ▼
+            Overpass (4 инстанса, POST, out geom)
+                ↓ все недоступны (в песочнице: unreachable/429/DNS)
+            OSM API /api/0.6/map (GET, User-Agent обязателен)
+                ↓ HTTP 400 (>50k узлов) или площадь > 0.25 кв.град
+            рекурсивное дробление на квадранты (min 0.0008 кв.град)
+                ↓
+            парсинг → модель (nodes/ways/rels) → геометрия путей резолвится
+            по общему словарю узлов → запись кэша
+                                │
+                                ▼
+OsmMeshBuilder.Build(osm, grid, frame)
+  проекция OsmGeoFrame: x=(mercX(lon)−mercX(west))·cos(latC),
+                        z=(mercY(north)−mercY(lat))·cos(latC)
+  — та же конвенция, что у меша ландшафта → привязка пиксель-в-пиксель
+  клиппинг: ленты режутся на отрезки внутри bbox (margin 25 м);
+  полигоны (здания/вода) строятся только целиком внутри
+  здания: стены + плоская кровля, base=min(рельеф)−1м,
+          h = height | levels·3.2 | 5 м (гаражи 2.8 м)
+  дороги/водотоки: ленты, обе кромки следуют террейну, lift 0.15–0.45 м
+  водоёмы: плоский полигон на min(рельеф)+0.3 м
+                                │
+                                ▼
+3 MeshInstance3D (osm_buildings / osm_roads / osm_water), материал
+VertexColorUseAsAlbedo, CullMode=Disabled
+```
+
+Проверено на городе (Горно-Алтайск 51.9585N 85.9602E): 77 761 узлов,
+13 524 путей → 11 274 здания, 1 704 дороги, 37 водных объектов, 539k
+вершин OSM-мешей; привязка к рельефу совпадает со спутником. Важно:
+OSM API `/map` отдаёт пути **целиком, с узлами за пределами bbox** —
+без клиппинга геометрия уезжает на километры за регион.
+
 ## Переменные окружения (GOR_*)
 | Переменная | По умолчанию | Смысл |
 |---|---|---|
@@ -45,6 +84,10 @@ Main.cs: WorldEnvironment + ProceduralSky + DirectionalLight(тени)
 | GOR_TOKENS_FILE | secrets/mapbox_tokens.json | токены (вне git) |
 | GOR_CACHE_DIR | /home/z/my-project/tile_cache | кэш тайлов (вне git) |
 | GOR_SHOT_DIR | res://screenshots | куда класть скриншоты |
+| GOR_NO_OSM | 0 | пропустить этап OSM |
+| GOR_OSM_SRC | auto | auto / overpass / osmapi |
+| GOR_OVERPASS_URL | 4 инстанса | список через запятую (приоритет слева) |
+| GOR_OSM_TIMEOUT | 90 | секунд на HTTP-запрос OSM |
 | GOR_MIPMAPS / GOR_UNSHADED / GOR_TONEMAP / GOR_CULL / GOR_NOTEX / GOR_SHADOWS / GOR_TESTPLANE / GOR_BUILDER | 1/0/aces/back/0/1/0/arrays | диагностика рендера |
 
 ## Известные особенности Godot 4.7 (C#)

@@ -1,0 +1,47 @@
+Godot Engine v4.7.2.stable.mono.official.ed1daf0bf - https://godotengine.org
+WARNING: Could not set V-Sync mode, as changing V-Sync mode is not supported by the graphics driver.
+     at: set_use_vsync (platform/linuxbsd/x11/gl_manager_x11.cpp:372)
+OpenGL API 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 - Compatibility - Using Device: Mesa - llvmpipe (LLVM 19.1.7, 256 bits)
+
+=== godot_osm_render :: Этап 2: ландшафт + спутник + OSM-данные (здания/дороги) ===
+Engine: 4.7.2-stable (official)
+Центр: 51.9585N 85.9602E | terrain z13 r1 | спутник z15 | mesh 513 | texture 2048 | hScale 1 | OSM: auto
+[1] terrain-тайлы 9/9 за 1074 мс
+[2] сетка 513x513, шаг 17.7 м, высоты 274..787 м (101 мс)
+[3] bbox: N 51.99841, S 51.91717, W 85.91309, E 86.04492
+[4] satellite-тайлы 144/144 за 4810 мс
+[5] склейка 12x12 тайлов по 256px, пропущено 0 (139 мс)
+[5] текстура 2048x2048 готова
+[6] меш: 263169 вершин, 524288 треугольников (63 мс) [arrays]
+[chk] badVerts=0 badNorms=0 badUvs=0 n=513 surface_aabb=(9043.767, 512.9003, 9043.767)
+[dbg] surface_count=1 aabb_pos=(0, 274, 0) aabb_size=(9043.767, 512.9003, 9043.767)
+[OsmLoader] overpass-api.de не удался: Network is unreachable (overpass-api.de:443)
+[OsmLoader] overpass.kumi.systems не удался: HTTP 429
+[OsmLoader] overpass.private.coffee не удался: HTTP 429
+[OsmLoader] overpass.osm.jp не удался: Name or service not known (overpass.osm.jp:443)
+[OsmLoader] OSM API не удался: HTTP 400
+ERROR: FATAL: System.Exception: Все источники OSM недоступны: overpass(overpass-api.de): Network is unreachable (overpass-api.de:443); overpass(overpass.kumi.systems): HTTP 429; overpass(overpass.private.coffee): HTTP 429; overpass(overpass.osm.jp): Name or service not known (overpass.osm.jp:443); osmapi: HTTP 400
+   at GodotOsmRender.OsmLoader.LoadAsync(OsmBBox bbox, String cacheDir, String srcPref, String[] overpassUrls, Int32 timeoutSec) in /home/z/my-project/godot_osm_render/src/OsmData.cs:line 258
+   at GodotOsmRender.Main.RunAsync(Stopwatch sw) in /home/z/my-project/godot_osm_render/src/Main.cs:line 198
+   at GodotOsmRender.Main._Ready() in /home/z/my-project/godot_osm_render/src/Main.cs:line 56
+   at: void GodotOsmRender.Main+<_Ready>d__22.MoveNext() (res://src/Main.cs:56)
+   C# backtrace (most recent call first):
+       [0] void Godot.GD.PushError(string) (/root/godot/modules/mono/glue/GodotSharp/GodotSharp/Core/GD.cs:366)
+       [1] void GodotOsmRender.Main+<_Ready>d__22.MoveNext() (/home/z/my-project/godot_osm_render/src/Main.cs:56)
+       [2] void System.Threading.ExecutionContext.RunInternal(System.Threading.ExecutionContext, System.Threading.ContextCallback, object)
+       [3] void System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1+AsyncStateMachineBox`1.MoveNext(System.Threading.Thread)
+       [4] void System.Threading.Tasks.AwaitTaskContinuation.RunCallback(System.Threading.ContextCallback, object, System.Threading.Tasks.Task&)
+       [5] void System.Threading.Tasks.Task.RunContinuations(object)
+       [6] void System.Threading.Tasks.Task.FinishSlow(bool)
+       [7] bool System.Threading.Tasks.Task.TrySetException(object)
+       [8] void System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1.SetException(System.Exception, System.Threading.Tasks.Task`1[TResult]&)
+       [9] void GodotOsmRender.Main+<RunAsync>d__23.MoveNext() (/home/z/my-project/godot_osm_render/src/Main.cs:198)
+       [10] void System.Threading.ExecutionContext.RunInternal(System.Threading.ExecutionContext, System.Threading.ContextCallback, object)
+       [11] void System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1+AsyncStateMachineBox`1.MoveNext(System.Threading.Thread)
+       [12] void Godot.GodotSynchronizationContext.ExecutePendingContinuations() (/root/godot/modules/mono/glue/GodotSharp/GodotSharp/Core/GodotSynchronizationContext.cs:51)
+       [13] void Godot.GodotTaskScheduler.Activate() (/root/godot/modules/mono/glue/GodotSharp/GodotSharp/Core/GodotTaskScheduler.cs:76)
+       [14] void Godot.Bridge.ScriptManagerBridge.FrameCallback() (/root/godot/modules/mono/glue/GodotSharp/GodotSharp/Core/Bridge/ScriptManagerBridge.cs:84)
+FATAL: System.Exception: Все источники OSM недоступны: overpass(overpass-api.de): Network is unreachable (overpass-api.de:443); overpass(overpass.kumi.systems): HTTP 429; overpass(overpass.private.coffee): HTTP 429; overpass(overpass.osm.jp): Name or service not known (overpass.osm.jp:443); osmapi: HTTP 400
+   at GodotOsmRender.OsmLoader.LoadAsync(OsmBBox bbox, String cacheDir, String srcPref, String[] overpassUrls, Int32 timeoutSec) in /home/z/my-project/godot_osm_render/src/OsmData.cs:line 258
+   at GodotOsmRender.Main.RunAsync(Stopwatch sw) in /home/z/my-project/godot_osm_render/src/Main.cs:line 198
+   at GodotOsmRender.Main._Ready() in /home/z/my-project/godot_osm_render/src/Main.cs:line 56

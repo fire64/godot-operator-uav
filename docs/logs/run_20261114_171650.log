@@ -1,0 +1,37 @@
+Godot Engine v4.7.2.stable.mono.official.ed1daf0bf - https://godotengine.org
+WARNING: Could not set V-Sync mode, as changing V-Sync mode is not supported by the graphics driver.
+     at: set_use_vsync (platform/linuxbsd/x11/gl_manager_x11.cpp:372)
+OpenGL API 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 - Compatibility - Using Device: Mesa - llvmpipe (LLVM 19.1.7, 256 bits)
+
+=== godot_osm_render :: Этап 2: ландшафт + спутник + OSM-данные (здания/дороги) ===
+Engine: 4.7.2-stable (official)
+Центр: 49.78N 86.65E | terrain z13 r1 | спутник z15 | mesh 513 | texture 2048 | hScale 1 | OSM: auto
+[1] terrain-тайлы 9/9 за 49 мс
+[2] сетка 513x513, шаг 18.5 м, высоты 1726..4447 м (86 мс)
+[3] bbox: N 49.80963, S 49.72448, W 86.57227, E 86.70410
+[4] satellite-тайлы 144/144 за 35 мс
+[5] склейка 12x12 тайлов по 256px, пропущено 0 (102 мс)
+[5] текстура 2048x2048 готова
+[6] меш: 263169 вершин, 524288 треугольников (61 мс) [arrays]
+[chk] badVerts=0 badNorms=0 badUvs=0 n=513 surface_aabb=(9476.591, 2721.1118, 9476.591)
+[dbg] surface_count=1 aabb_pos=(0, 1725.5, 0) aabb_size=(9476.591, 2721.1118, 9476.591)
+[OsmLoader] overpass-api.de не удался: Network is unreachable (overpass-api.de:443)
+[OsmLoader] overpass.kumi.systems не удался: HTTP 429
+[OsmLoader] overpass.private.coffee не удался: HTTP 429
+[OsmLoader] overpass.osm.jp не удался: Name or service not known (overpass.osm.jp:443)
+[OsmLoader] кэш записан: /home/z/my-project/tile_cache/osm/osm_s49.7245_w86.5723_n49.8096_e86.7041.json
+[7] OSM: 3564 узлов, 119 путей, 40 отношений, источник osmapi за 4529 мс
+[7] зданий:0 дорог:8 (path:8) водотоков:5 ж-д:0 landuse:0 natural:75 leisure:1 amenity:0 barrier:0 тегированных узлов:68
+[8] узел osm_roads: 1 поверхность, AABB (6916.5957, 2499.192, 12423.18)
+[8] узел osm_water: 1 поверхность, AABB (29995.592, 1152.6678, 45794.387)
+[8] OSM-меши: зданий:0 дорог:8 вода:12, вершин OSM-мешей:6462 за 9 мс
+[dbg] /home/z/my-project/godot_osm_render/screenshots/debug_heightmap.png
+[cam] stage1_pose1_overview: pos=(-473.8296, 6348.3936, 10613.781) fwd=(0.59194565, -0.45203122, -0.6672842) target=(4738.2954, 2368.2253, 4738.2954)
+[shot] /home/z/my-project/godot_osm_render/screenshots/stage1_pose1_overview.png 1600x900
+[cam] stage1_pose2_oblique: pos=(1421.4888, 5211.2026, 9950.42) fwd=(0.48771313, -0.41803983, -0.76640636) target=(4738.2954, 2368.2253, 4738.2954)
+[shot] /home/z/my-project/godot_osm_render/screenshots/stage1_pose2_oblique.png 1600x900
+[cam] stage1_pose3_topdown: pos=(4738.2954, 10423.328, 4738.2954) fwd=(-0, -1, 4.371139E-08) target=(0, 1, 0)
+[shot] /home/z/my-project/godot_osm_render/screenshots/stage1_pose3_topdown.png 1600x900
+[cam] stage2_pose4_close: pos=(3790.6362, 3221.1187, 6065.018) fwd=(0.5150263, -0.46352366, -0.7210366) target=(4738.2954, 2368.2253, 4738.2954)
+[shot] /home/z/my-project/godot_osm_render/screenshots/stage2_pose4_close.png 1600x900
+=== Этап 1 завершён за 18480 мс ===

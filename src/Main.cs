@@ -36,6 +36,12 @@ public partial class Main : Node3D
     private readonly bool _noTex = EnvS("GOR_NOTEX", "0") == "1";
     private readonly bool _shadows = EnvS("GOR_SHADOWS", "1") == "1";
 
+    // --- Этап 2: OSM-данные ---
+    private readonly bool _noOsm = EnvS("GOR_NO_OSM", "0") == "1";
+    private readonly string _osmSrc = EnvS("GOR_OSM_SRC", "auto");        // auto|overpass|osmapi
+    private readonly string _overpassUrls = EnvS("GOR_OVERPASS_URL", ""); // инстансы через запятую
+    private readonly int _osmTimeout = EnvI("GOR_OSM_TIMEOUT", 90);       // секунд на запрос
+
     private const double EpsDeg = 1e-9;
 
     private Label _status;
@@ -173,6 +179,49 @@ public partial class Main : Node3D
         GD.Print($"[dbg] surface_count={mesh.GetSurfaceCount()} aabb_pos={mesh.GetAabb().Position} " +
                  $"aabb_size={mesh.GetAabb().Size}");
 
+        // --- 7. OSM-данные: Overpass (несколько инстансов) -> OSM API, дисковый кэш ---
+        OsmData osm = null;
+        if (!_noOsm)
+        {
+            t0 = sw.ElapsedMilliseconds;
+            var osmBbox = new OsmBBox(south, west, north, east);
+            string osmCacheDir = Path.Combine(cacheDir, "osm");
+            string[] servers = _overpassUrls.Length > 0
+                ? _overpassUrls.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                : new[]
+                {
+                    "https://overpass-api.de/api/interpreter",
+                    "https://overpass.kumi.systems/api/interpreter",
+                    "https://overpass.private.coffee/api/interpreter",
+                    "https://overpass.osm.jp/api/interpreter",
+                };
+            osm = await OsmLoader.LoadAsync(osmBbox, osmCacheDir, _osmSrc, servers, _osmTimeout);
+            GD.Print($"[7] OSM: {osm.Nodes.Count} узлов, {osm.Ways.Count} путей, " +
+                     $"{osm.Relations.Count} отношений, источник {osm.Source}" +
+                     $"{(osm.FromCache ? " (из кэша)" : "")} " +
+                     $"за {sw.ElapsedMilliseconds - t0} мс");
+            GD.Print($"[7] {osm.StatsSummary()}");
+        }
+
+        // --- 8. Меши OSM: здания (экструзия), дороги/вода (ленты по рельефу) ---
+        OsmMeshBuilder.Result osmMeshes = null;
+        if (osm != null)
+        {
+            t0 = sw.ElapsedMilliseconds;
+            var frame = new OsmGeoFrame
+            {
+                West = west,
+                North = north,
+                Scale = Math.Cos(_centerLat * Math.PI / 180.0),
+            };
+            osmMeshes = OsmMeshBuilder.Build(osm, grid, frame);
+            AddOsmNode(osmMeshes.Buildings, "osm_buildings");
+            AddOsmNode(osmMeshes.Roads, "osm_roads");
+            AddOsmNode(osmMeshes.Water, "osm_water");
+            GD.Print($"[8] OSM-меши: {osmMeshes.Summary} " +
+                     $"за {sw.ElapsedMilliseconds - t0} мс");
+        }
+
         // --- 7. Дебаг-превью и скриншоты ---
         SaveHeightmapPreview(grid, Path.Combine(shotDir, "debug_heightmap.png"));
         Image satSave = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
@@ -197,16 +246,23 @@ public partial class Main : Node3D
         }
 
         _info.Text =
-            $"godot_osm_render · Этап 1 · ландшафт terrain-rgb z{_terrainZoom} ({colsT}x{rowsT}) · спутник z{_satelliteZoom}\n" +
+            $"godot_osm_render · Этап 2 · ландшафт terrain-rgb z{_terrainZoom} ({colsT}x{rowsT}) · спутник z{_satelliteZoom}\n" +
             $"Центр: {_centerLat:F4}N {_centerLon:F4}E · размер {extent / 1000f:F1} км · " +
-            $"высоты {grid.MinH:F0}..{grid.MaxH:F0} м";
+            $"высоты {grid.MinH:F0}..{grid.MaxH:F0} м" +
+            (osmMeshes != null
+                ? $"\nOSM: зданий {osmMeshes.BuildingCount}, дорог {osmMeshes.RoadCount}, " +
+                  $"водных объектов {osmMeshes.WaterCount} · источник OSM: {(osm?.FromCache == true ? "кэш" : osm?.Source)}"
+                : "");
         _info.Visible = true;
+        SetStatus($"OSM: {osmMeshes?.BuildingCount ?? 0} зд., {osmMeshes?.RoadCount ?? 0} дор., " +
+                  $"{osmMeshes?.WaterCount ?? 0} водных объектов");
 
         var poses = new (string name, Vector3 offset, bool topDown)[]
         {
             ("stage1_pose1_overview", new Vector3(-0.55f * extent, 0.42f * extent, 0.62f * extent), false),
             ("stage1_pose2_oblique",  new Vector3(-0.35f * extent, 0.30f * extent, 0.55f * extent), false),
             ("stage1_pose3_topdown",  new Vector3(0f, 0.85f * extent, 0f), true),
+            ("stage2_pose4_close",    new Vector3(-0.10f * extent, 0.09f * extent, 0.14f * extent), false),
         };
 
         foreach ((string name, Vector3 offset, bool topDown) in poses)
@@ -235,7 +291,7 @@ public partial class Main : Node3D
         }
 
         SetStatus($"Готово. Скриншоты: {shotDir}");
-        GD.Print($"=== Этап 1 завершён за {sw.ElapsedMilliseconds} мс ===");
+        GD.Print($"=== Этап 2 завершён за {sw.ElapsedMilliseconds} мс ===");
         await WaitFrames(2);
         GetTree().Quit(0);
     }
@@ -328,6 +384,30 @@ public partial class Main : Node3D
         Callable.From(() => SetStatus($"Загрузка {kind}: {done}/{total}")).CallDeferred();
     }
 
+    /// <summary>Добавляет OSM-меш (здания/дороги/вода) с материалом вершинных цветов.</summary>
+    private void AddOsmNode(ArrayMesh mesh, string name)
+    {
+        if (mesh == null) return;
+        var node = new MeshInstance3D
+        {
+            Name = name,
+            Mesh = mesh,
+            MaterialOverride = new StandardMaterial3D
+            {
+                VertexColorUseAsAlbedo = true,
+                Roughness = 1.0f,
+                Metallic = 0.0f,
+                ShadingMode = _unshaded
+                    ? BaseMaterial3D.ShadingModeEnum.Unshaded
+                    : BaseMaterial3D.ShadingModeEnum.PerPixel,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            },
+        };
+        AddChild(node);
+        GD.Print($"[8] узел {name}: {mesh.GetSurfaceCount()} поверхность, " +
+                 $"AABB {mesh.GetAabb().Size}");
+    }
+
     private void SaveHeightmapPreview(TerrainData grid, string path)
     {
         float range = Math.Max(grid.MaxH - grid.MinH, 1e-3f);
@@ -378,11 +458,11 @@ public partial class Main : Node3D
 
     private void PrintBanner()
     {
-        GD.Print("=== godot_osm_render :: Этап 1: ландшафт + спутник ===");
+        GD.Print("=== godot_osm_render :: Этап 2: ландшафт + спутник + OSM-данные (здания/дороги) ===");
         GD.Print($"Engine: {Engine.GetVersionInfo()["string"]}");
         GD.Print($"Центр: {_centerLat}N {_centerLon}E | terrain z{_terrainZoom} r{_terrainRadius} | " +
                  $"спутник z{_satelliteZoom} | mesh {_meshResolution} | texture {_textureSize} | " +
-                 $"hScale {_heightScale}");
+                 $"hScale {_heightScale} | OSM: {(_noOsm ? "выкл" : _osmSrc)}");
     }
 
     private static int CountNotNull(byte[][] a)
