@@ -86,7 +86,8 @@ public partial class Main : Node3D
 
         // --- Подготовка: токены, кэш, папка скриншотов ---
         string[] tokens = LoadTokens();
-        string cacheDir = SysEnv("GOR_CACHE_DIR", "/home/z/my-project/tile_cache");
+        string cacheDir = SysEnv("GOR_CACHE_DIR",
+            Path.Combine(ProjectSettings.GlobalizePath("res://"), ".cache", "tiles"));
         string shotDir = SysEnv("GOR_SHOT_DIR", ProjectSettings.GlobalizePath("res://screenshots"));
         Directory.CreateDirectory(shotDir);
 
@@ -601,15 +602,36 @@ public partial class Main : Node3D
 
     private string[] LoadTokens()
     {
-        string path = SysEnv("GOR_TOKENS_FILE", "/home/z/my-project/secrets/mapbox_tokens.json");
+        // Порядок поиска: GOR_TOKENS_FILE → secrets/ рядом с project.godot → ~/.gor/
+        string projectPath = Path.Combine(ProjectSettings.GlobalizePath("res://"),
+            "secrets", "mapbox_tokens.json");
+        string homePath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".gor", "mapbox_tokens.json");
+
+        string path = SysEnv("GOR_TOKENS_FILE", "");
+        if (path == "" && File.Exists(projectPath))
+            path = projectPath;
+        if (path == "" && File.Exists(homePath))
+            path = homePath;
+
+        if (path == "")
+            throw new Exception(
+                "Не найден файл токенов Mapbox. Как исправить:\n" +
+                "  1) Создайте файл " + projectPath + " (папка secrets рядом с project.godot) со содержимым:\n" +
+                "       { \"tokens\": [ \"pk.eyJ1...\" ] }\n" +
+                "     Бесплатный токен: https://account.mapbox.com/access-tokens/\n" +
+                "  2) Либо задайте путь через переменную окружения GOR_TOKENS_FILE\n" +
+                "     (также искали: " + homePath + ")");
         if (!File.Exists(path))
-            throw new Exception($"Не найден файл токенов Mapbox: {path}");
+            throw new Exception($"GOR_TOKENS_FILE указывает на несуществующий файл: {path}");
+
         using var doc = JsonDocument.Parse(File.ReadAllText(path));
         var list = new List<string>();
         foreach (JsonElement el in doc.RootElement.GetProperty("tokens").EnumerateArray())
             list.Add(el.GetString());
         if (list.Count == 0)
-            throw new Exception("Файл токенов пуст");
+            throw new Exception($"Файл токенов пуст: {path}");
         return list.ToArray();
     }
 

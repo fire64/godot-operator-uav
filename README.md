@@ -21,21 +21,36 @@
 ## Запуск
 
 ```bash
-# окружение (dotnet, godot, пути) — под Sandbox
-source /home/z/my-project/scripts/env.sh
-bash /home/z/my-project/scripts/run_stage1.sh        # headless-прогон под Xvfb со скриншотами
-```
-
-На машине с монитором:
-
-```bash
 godot --path .   # окно 1600×900, прогон завершается сам после скриншотов
 ```
 
+Под Sandbox есть headless-обёртка (`scripts/env.sh`, `scripts/run_stage1.sh`
+в корне рабочего каталога песочницы — в репозиторий не входят).
+
 Параметры (переменные окружения, `GOR_*`): `GOR_CENTER_LAT`, `GOR_CENTER_LON`,
 `GOR_TERRAIN_ZOOM`, `GOR_TERRAIN_RADIUS`, `GOR_SATELLITE_ZOOM`, `GOR_TEXTURE_SIZE`,
-`GOR_MESH_RESOLUTION`, `GOR_HEIGHT_SCALE`. Токены Mapbox — JSON-массив в файле
-по пути `GOR_TOKENS_FILE` (вне репозитория). Кэш тайлов — `GOR_CACHE_DIR` (вне репозитория).
+`GOR_MESH_RESOLUTION`, `GOR_HEIGHT_SCALE`.
+
+## Токены Mapbox
+
+Для terrain-rgb и спутниковых тайлов нужен бесплатный токен
+([account.mapbox.com/access-tokens](https://account.mapbox.com/access-tokens/)).
+Файл ищется в трёх местах (первое найденное):
+
+1. путь из переменной окружения `GOR_TOKENS_FILE`;
+2. `secrets/mapbox_tokens.json` рядом с `project.godot` (в git не попадает);
+3. `~/.gor/mapbox_tokens.json` (на Windows — `%USERPROFILE%\.gor\mapbox_tokens.json`).
+
+Содержимое:
+
+```json
+{ "tokens": [ "pk.eyJ1Ijoi...", "pk.eyJ1Ijoi..." ] }
+```
+
+Токенов может быть несколько — при HTTP 429 автоматически берётся следующий.
+Кэш тайлов — `GOR_CACHE_DIR` (по умолчанию `.cache/tiles` рядом с проектом).
+Высоты terrain-rgb нужны всегда, поэтому без токена загрузка тайлов не стартует;
+спутниковый слой можно отключить (`GOR_NOTEX=1`), но не высоты.
 
 ## Структура
 

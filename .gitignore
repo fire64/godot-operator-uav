@@ -7,9 +7,12 @@ bin/
 obj/
 *.user
 
-# Кэш тайлов (хранится вне репозитория, в /home/z/my-project/tile_cache)
+# Кэш тайлов (по умолчанию .cache/tiles рядом с проектом) и данные
 .cache/
 data/
+
+# Секреты — токены Mapbox, если лежат рядом с project.godot
+secrets/
 
 # Системный мусор
 *.tmp
