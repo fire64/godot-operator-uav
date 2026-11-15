@@ -629,6 +629,14 @@ public partial class Main : Node3D
             string niPath = Path.Combine(shotDir, "notimplemented.txt");
             int ni = NotImplementedLog.WriteTo(niPath);
             GD.Print($"[nilog] notimplemented.txt: {ni} записей -> {niPath}");
+            // Дубль в корне проекта — виден без поиска по каталогу скриншотов.
+            try
+            {
+                string niRoot = ProjectSettings.GlobalizePath("res://notimplemented.txt");
+                NotImplementedLog.WriteTo(niRoot);
+                GD.Print($"[nilog] дубль -> {niRoot}");
+            }
+            catch { /* res:// недоступен в экспорте — есть копия в shotDir */ }
             SetStatus($"Готово. Скриншоты: {shotDir}");
             GD.Print($"=== Этап 2 завершён за {sw.ElapsedMilliseconds} мс ===");
             await WaitFrames(2);
