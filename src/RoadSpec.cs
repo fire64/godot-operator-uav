@@ -183,6 +183,7 @@ internal static class RoadSpec
             if (pipe > 0) key = key[..pipe].Trim();
             else if (colon > 0 && !Surface.ContainsKey(key)) key = key[..colon].Trim();
             if (Surface.TryGetValue(key, out Color sc)) sp.SurfaceColor = sc;
+            else NotImplementedLog.Note("road:surface", key);
         }
 
         // --- тротуары (только для уличных классов) ---
@@ -194,6 +195,9 @@ internal static class RoadSpec
             string sR = tags.GetValueOrDefault("sidewalk:right", "");
             bool anyTagged = sAll.Length > 0 || sBoth.Length > 0 ||
                              sL.Length > 0 || sR.Length > 0;
+            foreach (string sw in new[] { sAll, sBoth, sL, sR })
+                if (sw.Length > 0 && !SwPresent(sw) && sw != "no" && sw != "separate")
+                    NotImplementedLog.Note("road:sidewalk", sw);
             if (anyTagged)
             {
                 sp.SidewalkLeft = SwPresent(sL) || SwPresent(sBoth) ||

@@ -275,8 +275,11 @@ internal static class BuildingSpec
 
         // --- цвет и материал стен ---
         string wallColRaw = FirstTag(tags, "building:colour", "building:facade:colour", "colour");
-        if (wallColRaw != null && TryParseColor(wallColRaw, out Color wc))
-            sp.WallColor = wc;
+        if (wallColRaw != null)
+        {
+            if (TryParseColor(wallColRaw, out Color wc)) sp.WallColor = wc;
+            else NotImplementedLog.Note("wall:colour", wallColRaw);
+        }
         else
         {
             string mat = FirstTag(tags, "building:material", "building:facade:material",
@@ -286,13 +289,18 @@ internal static class BuildingSpec
                 string key = mat.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
                 if (WallMaterial.TryGetValue(key, out Color mc))
                     sp.WallColor = mc;
+                else
+                    NotImplementedLog.Note("wall:material", mat);
             }
         }
 
         // --- цвет и материал крыши ---
         string roofColRaw = FirstTag(tags, "roof:colour", "building:roof:colour");
-        if (roofColRaw != null && TryParseColor(roofColRaw, out Color rc))
-            sp.RoofColor = rc;
+        if (roofColRaw != null)
+        {
+            if (TryParseColor(roofColRaw, out Color rc)) sp.RoofColor = rc;
+            else NotImplementedLog.Note("roof:colour", roofColRaw);
+        }
         else
         {
             string rmat = FirstTag(tags, "roof:material", "building:roof:material");
@@ -301,6 +309,8 @@ internal static class BuildingSpec
                 string key = rmat.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
                 if (RoofMaterial.TryGetValue(key, out Color mc))
                     sp.RoofColor = mc;
+                else
+                    NotImplementedLog.Note("roof:material", rmat);
             }
         }
 
@@ -310,6 +320,10 @@ internal static class BuildingSpec
         {
             sp.ShapeExplicit = true;
             sp.Shape = ShapeFromTag(shape);
+            // Неизвестные формы тихо падают в Flat — логируем для доработки.
+            if (sp.Shape == RoofShape.Flat &&
+                shape.Trim().ToLowerInvariant() != "flat")
+                NotImplementedLog.Note("roof:shape", shape);
         }
         else
         {

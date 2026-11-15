@@ -237,6 +237,7 @@ public partial class Main : Node3D
                     "https://overpass.osm.jp/api/interpreter",
                 };
             osm = await OsmLoader.LoadAsync(osmBbox, osmCacheDir, _osmSrc, servers, _osmTimeout);
+            NotImplementedLog.Reset();
 
             // Отладка: оставить один объект (GOR_ONE_BUILDING=wayid или r:relid) —
             // изолированный рендер для разбора артефактов.
@@ -298,10 +299,12 @@ public partial class Main : Node3D
                 _pickSources.Add(VertArray(osmMeshes.Roads));
                 _pickSources.Add(VertArray(osmMeshes.Water));
                 _pickSources.Add(VertArray(osmMeshes.Landuse));
+                _pickSources.Add(VertArray(osmMeshes.Barriers));
                 _pickNormals.Add(NormalArray(osmMeshes.Buildings));
                 _pickNormals.Add(NormalArray(osmMeshes.Roads));
                 _pickNormals.Add(NormalArray(osmMeshes.Water));
                 _pickNormals.Add(NormalArray(osmMeshes.Landuse));
+                _pickNormals.Add(NormalArray(osmMeshes.Barriers));
                 _picks.AddRange(osmMeshes.Pickables);
             }
         }
@@ -623,6 +626,9 @@ public partial class Main : Node3D
                 await CaptureTo(Path.Combine(shotDir, name + ".png"));
             }
 
+            string niPath = Path.Combine(shotDir, "notimplemented.txt");
+            int ni = NotImplementedLog.WriteTo(niPath);
+            GD.Print($"[nilog] notimplemented.txt: {ni} записей -> {niPath}");
             SetStatus($"Готово. Скриншоты: {shotDir}");
             GD.Print($"=== Этап 2 завершён за {sw.ElapsedMilliseconds} мс ===");
             await WaitFrames(2);
@@ -937,7 +943,7 @@ public partial class Main : Node3D
                 AddPickQuad(labelVerts, x, y + qh * 0.35f, z, qw, qh, horizontal: false);
                 picks.Add(new OsmPickInfo
                 {
-                    Src = 4,
+                    Src = 5,
                     Start = labelVerts.Count - 12, // 2 квада × 2 треугольника × 3 вершины
                     Count = 12,
                     OsmType = "node",
@@ -1515,6 +1521,82 @@ public partial class Main : Node3D
                 ["roof:shape"] = "onion",
             }, new Godot.Color(0.8f, 0.8f, 0.8f)).Shape ==
             BuildingSpec.RoofShape.Onion ? 1 : 0, 1, 0.1);
+
+        // --- notimplemented.txt: логгер неизвестных значений и скипов ---
+        string niTmp = Path.Combine(Path.GetTempPath(),
+            "gor_selftest_notimplemented.txt");
+        NotImplementedLog.Reset();
+        NotImplementedLog.Begin("way 777");
+        NotImplementedLog.Note("wall:material", "straw_bale");
+        NotImplementedLog.Skip("тест: скипнуто для проверки");
+        NotImplementedLog.End();
+        int niLines = NotImplementedLog.WriteTo(niTmp);
+        Check("nilog: записи в файле", niLines >= 2 ? 1 : 0, 1, 0.1);
+        Check("nilog: категория в файле",
+            File.ReadAllText(niTmp).Contains("wall:material | straw_bale")
+                ? 1 : 0, 1, 0.1);
+        Check("nilog: скип с контекстом",
+            File.ReadAllText(niTmp).Contains("way 777") ? 1 : 0, 1, 0.1);
+
+        // --- пикер: барьеры выбираются (Src=4 — пятый источник) ---
+        var barrierVerts = new Vector3[]
+        {
+            new(10, 1, 10), new(14, 1, 10), new(14, 3, 10),  // стенка забора
+            new(10, 1, 10), new(14, 3, 10), new(10, 3, 10),
+        };
+        var barPickSrc = new List<Vector3[]>
+        {
+            Array.Empty<Vector3>(), Array.Empty<Vector3>(),
+            Array.Empty<Vector3>(), Array.Empty<Vector3>(), barrierVerts,
+            Array.Empty<Vector3>(),
+        };
+        var barPickRecs = new List<OsmPickInfo>
+        {
+            new() { Src = 4, Start = 0, Count = 6, OsmType = "way", Id = 555,
+                    Category = "barrier" },
+        };
+        var barPicker = new OsmPicker(barPickRecs, barPickSrc);
+        var barHit = barPicker.Pick(new Vector3(12, 3, 13), new Vector3(0, 0, -1),
+            null);
+        Check("пикер: забор выбирается", barHit?.Id == 555 ? 1 : 0, 1, 0.1);
+
+        // --- вода: незамкнутый way natural=water замыкается и строится ---
+        // Плоский рельеф 500×500 м (25×25 шагов по 20 м, 26×26 узлов).
+        var gridW = new TerrainData
+        {
+            W = 26, H = 26, StepX = 20f, StepZ = 20f,
+            Heights = new float[26 * 26], MinH = 0f, MaxH = 0f,
+            Raw = new float[26 * 26], RawW = 26, RawH = 26,
+        };
+        var frameW = new OsmGeoFrame
+        {
+            West = 37.0, North = 55.008,
+            Scale = Math.Cos(55.0 * Math.PI / 180.0),
+        };
+        var waterOsm = new OsmData
+        {
+            Ways = new()
+            {
+                new OsmWay
+                {
+                    Id = 1,
+                    Tags = new() { ["natural"] = "water" },
+                    Geometry = new[]
+                    {
+                        new[] { 55.0065, 37.001 }, new[] { 55.0065, 37.003 },
+                        new[] { 55.0055, 37.003 }, new[] { 55.0055, 37.001 },
+                        // последняя точка НЕ равна первой — тест замыкания
+                    },
+                },
+            },
+        };
+        var waterRes = OsmMeshBuilder.Build(waterOsm, gridW, frameW);
+        Check("вода: незамкнутый way строится", waterRes.WaterCount, 1, 0.1);
+
+        // --- вода выше ландшафта: уровень воды > уровня landuse ---
+        Check("слои: вода выше landuse",
+            OsmMeshBuilder.WaterLiftLevel > OsmMeshBuilder.LanduseLiftLevel
+                ? 1 : 0, 1, 0.1);
 
         return fails;
     }

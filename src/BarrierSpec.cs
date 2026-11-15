@@ -98,6 +98,7 @@ internal static class BarrierSpec
                 {
                     Color c = FenceTypeColor(ft);
                     if (c != default) sp.Color = c;
+                    else NotImplementedLog.Note("fence_type", ft);
                 }
                 break;
             case "wall":
@@ -146,6 +147,7 @@ internal static class BarrierSpec
         {
             Color c = MaterialColor(mat);
             if (c != default) sp.Color = c;
+            else NotImplementedLog.Note("barrier:material", mat);
         }
 
         if (tags.TryGetValue("height", out string hRaw) &&

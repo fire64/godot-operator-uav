@@ -41,6 +41,7 @@ public static class OsmMeshBuilder
         public ArrayMesh Barriers;
         public int BuildingCount, RoadCount, WaterCount, LanduseCount, BarrierCount;
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
+        public int WaterSkipped;
         public int Bridges, PartialsClipped, PartialsDropped, TriFallbacks;
         public int Vertices;
         /// <summary>Записи объектов для отладочного выделения (GOR_PICK=1).</summary>
@@ -50,9 +51,17 @@ public static class OsmMeshBuilder
             $"ландшафт:{LanduseCount} барьеры:{BarrierCount} | мультиполигонов:{MultipolygonCount} " +
             $"мостов:{Bridges} тоннелей-пропущено:{TunnelsSkipped} " +
             $"обрезано частичных:{PartialsClipped} отброшено:{PartialsDropped} " +
-            $"разомкнутых колец:{OpenRingsSkipped} фолбэков-трианг:{TriFallbacks}, " +
+            $"разомкнутых колец:{OpenRingsSkipped} вода-скипнуто:{WaterSkipped} " +
+            $"фолбэков-трианг:{TriFallbacks}, " +
             $"вершин OSM-мешей:{Vertices}";
     }
+
+    /// <summary>
+    /// Уровни слоёв над рельефом: вода выше ландшафта, чтобы пруды внутри
+    /// парков/лесов не прятались под landuse-полигоном (баг Москвы).
+    /// </summary>
+    public const float WaterLiftLevel = 0.55f;
+    public const float LanduseLiftLevel = 0.45f;
 
     /// <summary>Собирать записи объектов для пикера (ставит Main до Build).</summary>
     public static bool CollectPicks;
@@ -202,7 +211,9 @@ public static class OsmMeshBuilder
                 GD.Print($"[bld] ways {wayIdx}/{osm.Ways.Count} " +
                          $"t={swBuild.ElapsedMilliseconds} мс");
             if (w.Tags == null || w.Geometry is not { Length: >= 2 }) continue;
-
+            NotImplementedLog.Begin($"way {w.Id}");
+            try
+            {
             bool bPart = w.Tags.ContainsKey("building:part") ||
                 relPartIds.Contains(w.Id);
             if ((w.Tags.ContainsKey("building") &&
@@ -264,8 +275,25 @@ public static class OsmMeshBuilder
             }
             else if (IsWaterArea(w.Tags))
             {
-                var ring = PolygonToWorld(w.Geometry, frame, extent, res, out _);
-                if (ring == null) continue;
+                // Одиночный way-водоём иногда приходит незамкнутым —
+                // замыкаем (полигон воды обязан быть циклом).
+                var geo = w.Geometry;
+                if (geo.Length >= 3 && (geo[0][0] != geo[^1][0] ||
+                                        geo[0][1] != geo[^1][1]))
+                {
+                    var closedGeo = new double[geo.Length + 1][];
+                    Array.Copy(geo, closedGeo, geo.Length);
+                    closedGeo[^1] = geo[0];
+                    geo = closedGeo;
+                }
+                var ring = PolygonToWorld(geo, frame, extent, res, out _);
+                if (ring == null)
+                {
+                    res.WaterSkipped++;
+                    NotImplementedLog.Skip(
+                        $"вода: кольцо не построено ({geo.Length} точек)");
+                    continue;
+                }
                 int s = wAcc.VertCount;
                 BuildWaterArea(ring, null, grid, wAcc, res);
                 Record(res, wAcc, s, 2, "way", w.Id, w.Tags, "water");
@@ -274,7 +302,11 @@ public static class OsmMeshBuilder
             {
                 // Линейные барьеры (v0.9): заборы, стены, изгороди.
                 var spec = BarrierSpec.Parse(w.Tags);
-                if (spec.Kind == BarrierSpec.Kind.Unknown) continue;
+                if (spec.Kind == BarrierSpec.Kind.Unknown)
+                {
+                    NotImplementedLog.Skip($"барьер '{bar}': тип не поддержан");
+                    continue;
+                }
                 var pts = new List<double[]>(w.Geometry);
                 if (pts.Count > 3 && pts[0][0] == pts[^1][0] &&
                     pts[0][1] == pts[^1][1])
@@ -294,6 +326,8 @@ public static class OsmMeshBuilder
                 BuildAreaPolygon(ring, null, grid, col, lAcc, res);
                 Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
             }
+            }
+            finally { NotImplementedLog.End(); }
         }
 
         // --- отношения-мультиполигоны ---
@@ -324,7 +358,12 @@ public static class OsmMeshBuilder
                 if (mem.Role == "inner") innerWays.Add(mw);
                 else outerWays.Add(mw); // outer или без роли
             }
-            if (outerWays.Count == 0) continue;
+            if (outerWays.Count == 0)
+            {
+                NotImplementedLog.Skip($"{(isBuilding ? "здание" : isWater ? "вода" : "landuse")}: " +
+                    $"relation без outer-членов (members {rel.Members?.Count ?? 0})");
+                continue;
+            }
 
             var outerRings = StitchRings(outerWays, frame, extent, res);
             var innerRings = StitchRings(innerWays, frame, extent, res);
@@ -597,6 +636,9 @@ public static class OsmMeshBuilder
             else if (chain.Count >= 2)
             {
                 res.OpenRingsSkipped++;
+                NotImplementedLog.Skip(
+                    $"полигон: незамкнутое кольцо ({chain.Count} точек, " +
+                    $"кусков {pieces.Count(p => p.Used)})");
             }
         }
 
@@ -2065,7 +2107,7 @@ public static class OsmMeshBuilder
             foreach (var h in holes)
                 foreach (var p in h)
                     y = Math.Min(y, grid.SampleClamped((float)p.X, (float)p.Z));
-        y += 0.3f;
+        y += WaterLiftLevel;  // выше landuse: парки поверх прудов воду прятали
 
         var tris = PolyMath.Triangulate(outer, holes, out var verts);
         if (tris.Count == 0 || TriangulationIsBad(outer, holes, tris, verts, "wat"))
@@ -2142,7 +2184,7 @@ public static class OsmMeshBuilder
         double area = Math.Abs(PolyMath.Shoelace(outer)) / 2.0;
         if (area < 50.0) return;
 
-        const float lift = 0.7f;
+        const float lift = LanduseLiftLevel;   // ниже воды: иначе закрывала пруды
 
         List<P2> Dense(List<P2> ring)
         {
