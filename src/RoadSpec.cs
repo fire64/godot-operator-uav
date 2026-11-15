@@ -23,6 +23,7 @@ internal static class RoadSpec
         public float FullWidth = 6f;      // ширина проезда, м
         public float Lift = 0.3f;         // подъём над рельефом
         public Color SurfaceColor = new(0.36f, 0.36f, 0.38f);
+        public string SurfaceKey = "asphalt";  // текстура materials/roadsurface/
         public int Lanes;                 // полос всего (обе стороны), 0 — нет тега
         public bool OneWay;
         public bool Markings;
@@ -69,6 +70,19 @@ internal static class RoadSpec
     private const float DefaultLift = 0.25f;
 
     // --- покрытия: surface → цвет -------------------------------------------
+    /// <summary>Покрытие дороги → имя текстуры materials/roadsurface/.</summary>
+    public static string SurfaceTextureKey(string s) => s switch
+    {
+        "asphalt" or "chipseal" or "paved" => "asphalt",
+        "concrete" or "concrete:plates" or "concrete:lanes" => "concrete",
+        "paving_stones" or "bricks" or "brick" or "tiles" or "stone" or
+            "granite" or "grass_paver" => "paving",
+        "cobblestone" or "unhewn_cobblestone" or "sett" => "cobblestone",
+        "gravel" or "fine_gravel" or "pebblestone" or "compacted" => "gravel",
+        "ground" or "dirt" or "earth" or "sand" or "mud" => "dirt",
+        _ => "asphalt",
+    };
+
     private static readonly Dictionary<string, Color> Surface = new()
     {
         ["asphalt"] = new(0.23f, 0.23f, 0.26f),
@@ -149,6 +163,11 @@ internal static class RoadSpec
             (w: DefaultW, c: DefaultCol, lift: DefaultLift));
         sp.Lift = def.lift;
         sp.SurfaceColor = def.c;
+        // Дефолтная фактура по классу: грунтовки/тропы — не асфальт.
+        sp.SurfaceKey = hw == "track" || hw == "bridleway" ? "gravel"
+            : hw == "footway" || hw == "path" ? "dirt"
+            : hw == "steps" ? "paving"
+            : "asphalt";
         sp.FullWidth = def.w;
 
         // --- ширина проезда ---
@@ -182,7 +201,11 @@ internal static class RoadSpec
             int pipe = key.IndexOf('|');
             if (pipe > 0) key = key[..pipe].Trim();
             else if (colon > 0 && !Surface.ContainsKey(key)) key = key[..colon].Trim();
-            if (Surface.TryGetValue(key, out Color sc)) sp.SurfaceColor = sc;
+            if (Surface.TryGetValue(key, out Color sc))
+            {
+                sp.SurfaceColor = sc;
+                sp.SurfaceKey = SurfaceTextureKey(key);
+            }
             else NotImplementedLog.Note("road:surface", key);
         }
 

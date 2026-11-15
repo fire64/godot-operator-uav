@@ -21,6 +21,7 @@ internal static class BarrierSpec
     public sealed class Spec
     {
         public Kind Kind = Kind.Unknown;
+        public string MatKey;                  // текстура materials/barriersurface/
         public float Height = 1.7f;
         public float Thickness = 0.06f;
         public Color Color = new(0.45f, 0.30f, 0.18f);
@@ -93,6 +94,7 @@ internal static class BarrierSpec
                 sp.Height = 1.7f;
                 sp.Thickness = 0.06f;
                 sp.Color = Wood;
+                sp.MatKey = "wood";
                 sp.Posts = true;
                 if (tags.TryGetValue("fence_type", out string ft))
                 {
@@ -104,38 +106,47 @@ internal static class BarrierSpec
             case "wall":
                 sp.Kind = Kind.Solid; sp.Height = 2.0f; sp.Thickness = 0.3f;
                 sp.Color = Brick;
+                sp.MatKey = "brick";
                 break;
             case "city_wall":
                 sp.Kind = Kind.Solid; sp.Height = 3.0f; sp.Thickness = 0.5f;
                 sp.Color = Stone;
+                sp.MatKey = "stone";
                 break;
             case "hedge":
                 sp.Kind = Kind.Hedge; sp.Height = 1.5f; sp.Thickness = 0.8f;
                 sp.Color = Green;
+                sp.MatKey = "hedge";
                 break;
             case "retaining_wall":
                 sp.Kind = Kind.Solid; sp.Height = 1.5f; sp.Thickness = 0.4f;
                 sp.Color = Concrete;
+                sp.MatKey = "concrete";
                 break;
             case "guard_rail":
                 sp.Kind = Kind.Rail; sp.Height = 0.75f; sp.Thickness = 0.1f;
                 sp.Color = Steel;
+                sp.MatKey = "metal";
                 break;
             case "jersey_barrier":
                 sp.Kind = Kind.Solid; sp.Height = 0.8f; sp.Thickness = 0.4f;
                 sp.Color = Concrete;
+                sp.MatKey = "concrete";
                 break;
             case "chain" or "handrail":
                 sp.Kind = Kind.Rail; sp.Height = 1.0f; sp.Thickness = 0.05f;
                 sp.Color = DarkMetal;
+                sp.MatKey = "metal";
                 break;
             case "cable_barrier":
                 sp.Kind = Kind.Rail; sp.Height = 0.7f; sp.Thickness = 0.05f;
                 sp.Color = Steel;
+                sp.MatKey = "metal";
                 break;
             case "log":
                 sp.Kind = Kind.Solid; sp.Height = 0.4f; sp.Thickness = 0.25f;
                 sp.Color = Wood;
+                sp.MatKey = "wood";
                 break;
             default:
                 // gate/bollard/stile — узловые; ditch/kerb — не объёмные;
@@ -148,6 +159,15 @@ internal static class BarrierSpec
             Color c = MaterialColor(mat);
             if (c != default) sp.Color = c;
             else NotImplementedLog.Note("barrier:material", mat);
+            sp.MatKey = mat switch
+            {
+                "wood" => "wood",
+                "brick" => "brick",
+                "stone" => "stone",
+                "concrete" => "concrete",
+                "metal" or "steel" or "plastic" or "glass" => "metal",
+                _ => null,
+            };
         }
 
         if (tags.TryGetValue("height", out string hRaw) &&

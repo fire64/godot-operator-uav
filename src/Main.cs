@@ -285,26 +285,26 @@ public partial class Main : Node3D
                 Scale = Math.Cos(_centerLat * Math.PI / 180.0),
             };
             osmMeshes = OsmMeshBuilder.Build(osm, grid, frame);
-            AddOsmNode(osmMeshes.Buildings, "osm_buildings");
-            AddOsmNode(osmMeshes.Roads, "osm_roads");
+            AddOsmNode(osmMeshes.Buildings, "osm_buildings", true);
+            AddOsmNode(osmMeshes.Roads, "osm_roads", true);
             if (osmMeshes.Barriers != null)
-                AddOsmNode(osmMeshes.Barriers, "osm_barriers");
+                AddOsmNode(osmMeshes.Barriers, "osm_barriers", true);
             AddOsmNode(osmMeshes.Water, "osm_water");
             AddOsmNode(osmMeshes.Landuse, "osm_landuse");
             GD.Print($"[8] OSM-меши: {osmMeshes.Summary} " +
                      $"за {sw.ElapsedMilliseconds - t0} мс");
             if (_pick && _fly)
             {
-                _pickSources.Add(VertArray(osmMeshes.Buildings));
-                _pickSources.Add(VertArray(osmMeshes.Roads));
+                _pickSources.Add(VertArray(osmMeshes.BuildingsPick));
+                _pickSources.Add(VertArray(osmMeshes.RoadsPick));
                 _pickSources.Add(VertArray(osmMeshes.Water));
                 _pickSources.Add(VertArray(osmMeshes.Landuse));
-                _pickSources.Add(VertArray(osmMeshes.Barriers));
-                _pickNormals.Add(NormalArray(osmMeshes.Buildings));
-                _pickNormals.Add(NormalArray(osmMeshes.Roads));
+                _pickSources.Add(VertArray(osmMeshes.BarriersPick));
+                _pickNormals.Add(NormalArray(osmMeshes.BuildingsPick));
+                _pickNormals.Add(NormalArray(osmMeshes.RoadsPick));
                 _pickNormals.Add(NormalArray(osmMeshes.Water));
                 _pickNormals.Add(NormalArray(osmMeshes.Landuse));
-                _pickNormals.Add(NormalArray(osmMeshes.Barriers));
+                _pickNormals.Add(NormalArray(osmMeshes.BarriersPick));
                 _picks.AddRange(osmMeshes.Pickables);
             }
         }
@@ -452,7 +452,7 @@ public partial class Main : Node3D
             {
                 var barMesh = OsmMeshBuilder.BuildDemoBarriers(
                     grid, center.X, center.Z);
-                AddOsmNode(barMesh, "demo_barriers");
+                AddOsmNode(barMesh, "demo_barriers", true);
                 float gy = grid.SampleClamped(center.X, center.Z);
                 var target = new Vector3(center.X, gy + 2f, center.Z);
                 var views = new (string n, Vector3 pos)[]
@@ -478,7 +478,7 @@ public partial class Main : Node3D
             {
                 var roadsMesh = OsmMeshBuilder.BuildDemoRoads(
                     grid, center.X, center.Z);
-                AddOsmNode(roadsMesh, "demo_roads");
+                AddOsmNode(roadsMesh, "demo_roads", true);
                 float gy = grid.SampleClamped(center.X, center.Z);
                 var target = new Vector3(center.X, gy + 2f, center.Z);
                 // Дорожка №3 (sidewalk=both, i=2 → z = center −24) и №8
@@ -522,7 +522,7 @@ public partial class Main : Node3D
             {
                 var demoMesh = OsmMeshBuilder.BuildDemoBuildings(
                     grid, center.X, center.Z);
-                AddOsmNode(demoMesh, "demo_roofs");
+                AddOsmNode(demoMesh, "demo_roofs", true);
                 float gy = grid.SampleClamped(center.X, center.Z);
                 var target = new Vector3(center.X, gy + 6f, center.Z);
                 var views = new (string n, Vector3 pos)[]
@@ -1546,6 +1546,28 @@ public partial class Main : Node3D
         Check("nilog: скип с контекстом",
             File.ReadAllText(niTmp).Contains("way 777") ? 1 : 0, 1, 0.1);
 
+        // --- материалы: мапы тегов на текстуры ---
+        Check("wall:material stone → stone",
+            BuildingSpec.WallTextureKey("stone") == "stone" ? 1 : 0, 1, 0.1);
+        Check("roof:material slate → slate",
+            BuildingSpec.RoofTextureKey("slate") == "slate" ? 1 : 0, 1, 0.1);
+        Check("surface concrete:plates → concrete",
+            RoadSpec.SurfaceTextureKey("concrete:plates") == "concrete"
+                ? 1 : 0, 1, 0.1);
+        Check("roof shape flat → bitumen",
+            BuildingSpec.RoofDefaultTexKey(BuildingSpec.RoofShape.Flat) ==
+            "bitumen" ? 1 : 0, 1, 0.1);
+        var specT = BuildingSpec.Parse(new()
+        {
+            ["building"] = "yes",
+            ["building:material"] = "brick",
+            ["roof:material"] = "slate",
+        }, new Godot.Color(0.8f, 0.8f, 0.8f));
+        Check("spec: wall mat key brick",
+            specT.WallMatKey == "brick" ? 1 : 0, 1, 0.1);
+        Check("spec: roof mat key slate",
+            specT.RoofMatKey == "slate" ? 1 : 0, 1, 0.1);
+
         // --- пикер: барьеры выбираются (Src=4 — пятый источник) ---
         var barrierVerts = new Vector3[]
         {
@@ -1606,18 +1628,78 @@ public partial class Main : Node3D
             OsmMeshBuilder.WaterLiftLevel > OsmMeshBuilder.LanduseLiftLevel
                 ? 1 : 0, 1, 0.1);
 
+        // --- купол и пирамида на 8-угольной ротонде (раньше требовался
+        //     строго 4-угольник и крыша молча становилась плоской) ---
+        double MaxYOf(OsmData od)
+        {
+            var r = OsmMeshBuilder.Build(od, gridW, frameW);
+            float m = float.MinValue;
+            var va = VertArray(r.BuildingsPick);
+            foreach (var v in va) m = Math.Max(m, v.Y);
+            return m;
+        }
+        var rot = new List<double[]>();
+        for (int i = 0; i <= 8; i++)
+        {
+            double a = i / 8.0 * 2 * Math.PI;
+            rot.Add(new[] { 55.0060 + 0.0018 * Math.Sin(a),
+                            37.0020 + 0.0026 * Math.Cos(a) });
+        }
+        var rotOsm = new OsmData
+        {
+            Ways = new()
+            {
+                new OsmWay
+                {
+                    Id = 1,
+                    Tags = new()
+                    {
+                        ["building"] = "yes",
+                        ["height"] = "20",
+                        ["roof:shape"] = "dome",
+                    },
+                    Geometry = rot.ToArray(),
+                },
+            },
+        };
+        // topY = 20 - 1 = 19; купол должен подняться заметно выше конька стен.
+        Check("купол: 8-угольник не плоский", MaxYOf(rotOsm) > 20.0 ? 1 : 0,
+            1, 0.1);
+        var rotOsm2 = new OsmData
+        {
+            Ways = new()
+            {
+                new OsmWay
+                {
+                    Id = 2,
+                    Tags = new()
+                    {
+                        ["building"] = "yes",
+                        ["height"] = "20",
+                        ["roof:shape"] = "pyramid",
+                    },
+                    Geometry = rot.ToArray(),
+                },
+            },
+        };
+        Check("пирамида: 8-угольник не плоский", MaxYOf(rotOsm2) > 20.0 ? 1 : 0,
+            1, 0.1);
+
         return fails;
     }
 
     /// <summary>Добавляет OSM-меш (здания/дороги/вода) с материалом вершинных цветов.</summary>
-    private void AddOsmNode(ArrayMesh mesh, string name)
+    private void AddOsmNode(ArrayMesh mesh, string name, bool textured = false)
     {
         if (mesh == null) return;
+        // textured: у поверхностей свои материалы (текстуры triplanar +
+        // vertex color из OSM); override убираем, иначе перекроет их.
+        bool overrideMat = !textured || _unshaded;
         var node = new MeshInstance3D
         {
             Name = name,
             Mesh = mesh,
-            MaterialOverride = new StandardMaterial3D
+            MaterialOverride = overrideMat ? new StandardMaterial3D
             {
                 VertexColorUseAsAlbedo = true,
                 Roughness = 1.0f,
@@ -1626,7 +1708,7 @@ public partial class Main : Node3D
                     ? BaseMaterial3D.ShadingModeEnum.Unshaded
                     : BaseMaterial3D.ShadingModeEnum.PerPixel,
                 CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-            },
+            } : null,
         };
         AddChild(node);
         GD.Print($"[8] узел {name}: {mesh.GetSurfaceCount()} поверхность, " +

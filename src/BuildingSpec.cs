@@ -35,14 +35,15 @@ internal static class BuildingSpec
         public Color? RoofColor;           // null → Darkened(Wall, 0.28)
         public RoofShape Shape = RoofShape.Flat;
         public bool ShapeExplicit;         // roof:shape задан тегом
-        public float? RoofHeight;          // высота крыши над topY, м
+        public float? RoofHeight;
+    public string WallMatKey = "plaster";   // текстура стен res://materials/buildingwall/
+    public string RoofMatKey = "tile";      // текстура крыши buildingroof/          // высота крыши над topY, м
         public float? RoofAngle;           // угол ската, градусы
         public float? RoofDirection;       // азимут, ° (0=N, по часовой)
         public int RoofOrientation;        // 0 — не задано, 1 along, 2 across
     }
 
     public const float LevelsPerMeter = 3.2f;
-    private const float MaxHeight = 120f;
 
     private static readonly HashSet<string> HouseLike = new()
     {
@@ -259,7 +260,8 @@ internal static class BuildingSpec
             if (hv != null) h = hv;
             else if (lvb != null) h = lvb * LevelsPerMeter;
         }
-        if (h != null) sp.Height = Math.Min(h.Value, MaxHeight);
+        // Ограничение максимальной высоты снято (высотки реальных OSM-тегов).
+        if (h != null) sp.Height = h.Value;
 
         // --- высота начала строения (м) ---
         float? mh = Num(tags, "min_height");
@@ -288,13 +290,17 @@ internal static class BuildingSpec
             {
                 string key = mat.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
                 if (WallMaterial.TryGetValue(key, out Color mc))
+                {
                     sp.WallColor = mc;
+                    sp.WallMatKey = WallTextureKey(key);
+                }
                 else
                     NotImplementedLog.Note("wall:material", mat);
             }
         }
 
         // --- цвет и материал крыши ---
+        bool roofMatExplicit = false;
         string roofColRaw = FirstTag(tags, "roof:colour", "building:roof:colour");
         if (roofColRaw != null)
         {
@@ -308,7 +314,11 @@ internal static class BuildingSpec
             {
                 string key = rmat.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
                 if (RoofMaterial.TryGetValue(key, out Color mc))
+                {
                     sp.RoofColor = mc;
+                    sp.RoofMatKey = RoofTextureKey(key);
+                    roofMatExplicit = true;
+                }
                 else
                     NotImplementedLog.Note("roof:material", rmat);
             }
@@ -348,8 +358,48 @@ internal static class BuildingSpec
             : orient.Trim().ToLowerInvariant() == "across" ? 2
             : orient.Trim().ToLowerInvariant() == "along" ? 1 : 0;
 
+        // Дефолт текстуры крыши — по итоговой форме (flat → рубероид,
+        // купола → фальц); roof:material, если задан, уже применился выше.
+        if (!roofMatExplicit)
+            sp.RoofMatKey = RoofDefaultTexKey(sp.Shape);
+
         return sp;
     }
+
+    /// <summary>Материал стен → имя текстуры materials/buildingwall/.</summary>
+    public static string WallTextureKey(string mat) => mat switch
+    {
+        "brick" or "bricks" => "brick",
+        "concrete" or "cement_block" or "block" or "reinf_concrete" => "concrete",
+        "wood" or "timber" or "wood_panel" => "wood",
+        "stone" => "stone",
+        "metal" or "steel" or "aluminium" or "aluminum" => "metal",
+        "glass" => "glass",
+        "panel" => "concrete",
+        _ => "plaster",
+    };
+
+    /// <summary>Материал крыши → имя текстуры materials/buildingroof/.</summary>
+    public static string RoofTextureKey(string mat) => mat switch
+    {
+        "roof_tiles" or "tiles" => "tile",
+        "metal" or "metal_sheet" or "copper" or "plastic" or "glass" =>
+            "metal_seam",
+        "concrete" => "concrete",
+        "tar_paper" or "asphalt" or "bitumen" or "grass" or "wood" or
+            "thatch" => "bitumen",
+        "slate" or "eternit" => "slate",
+        "shingles" => "shingle",
+        _ => "tile",
+    };
+
+    /// <summary>Дефолтная текстура крыши по форме roof:shape.</summary>
+    public static string RoofDefaultTexKey(RoofShape s) => s switch
+    {
+        RoofShape.Flat => "bitumen",
+        RoofShape.Dome or RoofShape.Onion or RoofShape.Round => "metal_seam",
+        _ => "tile",
+    };
 
     public static RoofShape ShapeFromTag(string raw)
     {

@@ -39,6 +39,8 @@ public static class OsmMeshBuilder
         public ArrayMesh Water;
         public ArrayMesh Landuse;
         public ArrayMesh Barriers;
+        // Единые vertex-color буферы — источники отладочного пикера.
+        public ArrayMesh BuildingsPick, RoadsPick, BarriersPick;
         public int BuildingCount, RoadCount, WaterCount, LanduseCount, BarrierCount;
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
@@ -62,6 +64,60 @@ public static class OsmMeshBuilder
     /// </summary>
     public const float WaterLiftLevel = 0.55f;
     public const float LanduseLiftLevel = 0.45f;
+
+    // ------------------------------------------------------------------
+    // Текстурированные поверхности: материал каждого surface — .tres из
+    // res://materials/<категория>/<ключ>.tres; нет файла → фолбэк на
+    // vertex-color материал. Цвет OSM сохраняется (умножается на текстуру).
+    // ------------------------------------------------------------------
+    private static readonly Dictionary<string, Material> MatCache = new();
+    private static StandardMaterial3D _fallbackMat;
+
+    private static Material FallbackMat()
+    {
+        if (_fallbackMat == null)
+            _fallbackMat = new StandardMaterial3D
+            {
+                VertexColorUseAsAlbedo = true,
+                Roughness = 1.0f,
+                Metallic = 0.0f,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            };
+        return _fallbackMat;
+    }
+
+    private static Material LoadSurfaceMat(string matPath)
+    {
+        if (MatCache.TryGetValue(matPath, out Material m)) return m;
+        string path = "res://materials/" + matPath + ".tres";
+        if (ResourceLoader.Exists(path))
+            m = GD.Load<Material>(path);
+        if (m == null) m = FallbackMat();   // headless/без импорта текстур
+        MatCache[matPath] = m;
+        return m;
+    }
+
+    /// <summary>Меш с поверхностью на каждый материал (текстуры triplanar).
+    /// Вершины дублируют главный буфер Acc — порядок пикера не трогаем.</summary>
+    private static ArrayMesh CommitTextured(Acc acc)
+    {
+        var bufs = acc.MatBuffers();
+        if (bufs.Count == 0) return null;
+        var mesh = new ArrayMesh();
+        foreach (var kv in bufs)
+        {
+            if (kv.Value.V.Count == 0 || kv.Key == "_plain") continue;
+            var arrays = new Godot.Collections.Array();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = kv.Value.V.ToArray();
+            arrays[(int)Mesh.ArrayType.Normal] = kv.Value.N.ToArray();
+            arrays[(int)Mesh.ArrayType.Color] = kv.Value.C.ToArray();
+            int idx = mesh.GetSurfaceCount();
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            mesh.SurfaceSetMaterial(idx, LoadSurfaceMat(kv.Key));
+        }
+        return mesh.GetSurfaceCount() > 0 ? mesh : null;
+    }
 
     /// <summary>Собирать записи объектов для пикера (ставит Main до Build).</summary>
     public static bool CollectPicks;
@@ -118,12 +174,51 @@ public static class OsmMeshBuilder
         public readonly List<Color> C = new();
         public int VertCount => V.Count;
 
+        // --- per-material буферы (текстурированные поверхности) ---
+        private string _matKey = "_plain";
+        private readonly Dictionary<string, List<Vector3>> _matV = new();
+        private readonly Dictionary<string, List<Vector3>> _matN = new();
+        private readonly Dictionary<string, List<Color>> _matC = new();
+
+        /// <summary>Ключ материала последующих треугольников — путь текстуры
+        /// от res://materials/ (например "buildingwall/brick"); null → без
+        /// материала (чистый vertex color).</summary>
+        public void SetMaterial(string key)
+        {
+            _matKey = string.IsNullOrEmpty(key) ? "_plain" : key;
+            if (!_matV.ContainsKey(_matKey))
+            {
+                _matV[_matKey] = new List<Vector3>();
+                _matN[_matKey] = new List<Vector3>();
+                _matC[_matKey] = new List<Color>();
+            }
+        }
+
+        /// <summary>Буферы по материалам — для CommitTextured.</summary>
+        public Dictionary<string, (List<Vector3> V, List<Vector3> N,
+            List<Color> C)> MatBuffers()
+        {
+            var d = new Dictionary<string, (List<Vector3>, List<Vector3>,
+                List<Color>)>();
+            foreach (var kv in _matV)
+                d[kv.Key] = (kv.Value, _matN[kv.Key], _matC[kv.Key]);
+            return d;
+        }
+
         public void Tri(Vector3 a, Vector3 na, Vector3 b, Vector3 nb,
             Vector3 c, Vector3 nc, Color col)
         {
             V.Add(a); N.Add(na); C.Add(col);
             V.Add(b); N.Add(nb); C.Add(col);
             V.Add(c); N.Add(nc); C.Add(col);
+            if (_matV.TryGetValue(_matKey, out var mv))
+            {
+                mv.Add(a); mv.Add(b); mv.Add(c);
+                _matN[_matKey].Add(na); _matN[_matKey].Add(nb);
+                _matN[_matKey].Add(nc);
+                _matC[_matKey].Add(col); _matC[_matKey].Add(col);
+                _matC[_matKey].Add(col);
+            }
         }
 
         /// <summary>Горизонтальная грань «вверх» с исправлением winding.</summary>
@@ -234,6 +329,7 @@ public static class OsmMeshBuilder
                 var st = new RibbonStyle(rspec.FullWidth / 2f,
                     rspec.SurfaceColor, rspec.Lift);
                 int s = rAcc.VertCount;
+                rAcc.SetMaterial("roadsurface/" + rspec.SurfaceKey);
                 foreach (var run in runs)
                 {
                     BuildRibbonRun(run, st, grid, rAcc, res, true, bridge);
@@ -241,6 +337,7 @@ public static class OsmMeshBuilder
                     {
                         // Тротуары по sidewalk / sidewalk:both|left|right.
                         float half = rspec.FullWidth / 2f;
+                        rAcc.SetMaterial("roadsurface/concrete");
                         if (rspec.SidewalkLeft)
                             BuildSidewalkRun(run, 1, half, rspec.SwLeftWidth,
                                 rspec.Lift, grid, rAcc);
@@ -248,6 +345,7 @@ public static class OsmMeshBuilder
                             BuildSidewalkRun(run, -1, half, rspec.SwRightWidth,
                                 rspec.Lift, grid, rAcc);
                         // Разметка по lane_markings / lanes (v0.8).
+                        rAcc.SetMaterial(null);   // разметка — чистый цвет
                         if (rspec.Markings)
                             BuildRoadMarkings(run, rspec, grid, rAcc);
                     }
@@ -313,6 +411,8 @@ public static class OsmMeshBuilder
                     pts.Add(pts[0]); // замкнутый контур — замыкаем
                 var runs = ClipToWorldRuns(pts.ToArray(), frame, extent);
                 int s = barAcc.VertCount;
+                barAcc.SetMaterial(spec.MatKey == null
+                    ? null : "barriersurface/" + spec.MatKey);
                 foreach (var run in runs)
                     BuildBarrierRun(run, spec, grid, barAcc);
                 res.BarrierCount++;
@@ -422,11 +522,14 @@ public static class OsmMeshBuilder
             if (anyBuilt) res.MultipolygonCount++;
         }
 
-        res.Buildings = bAcc.Commit();
-        res.Roads = rAcc.Commit();
+        res.BuildingsPick = bAcc.Commit();   // единый буфер для пикера
+        res.RoadsPick = rAcc.Commit();
+        res.BarriersPick = barAcc.Commit();
+        res.Buildings = CommitTextured(bAcc) ?? res.BuildingsPick;
+        res.Roads = CommitTextured(rAcc) ?? res.RoadsPick;
         res.Water = wAcc.Commit();
         res.Landuse = lAcc.Commit();
-        res.Barriers = barAcc.Commit();
+        res.Barriers = CommitTextured(barAcc) ?? res.BarriersPick;
         res.Vertices = bAcc.VertCount + rAcc.VertCount + wAcc.VertCount +
             lAcc.VertCount + barAcc.VertCount;
         return res;
@@ -893,6 +996,7 @@ public static class OsmMeshBuilder
         var center = new P2(cx, cz);
 
         // Стены: внешнее кольцо — наружу, дырки — внутрь дырки (от полигона).
+        acc.SetMaterial("buildingwall/" + spec.WallMatKey);
         AddRingWalls(outer, wallBottom, topY, center, spec.WallColor, acc, hole: false);
         if (holes != null)
             foreach (var h in holes)
@@ -903,7 +1007,16 @@ public static class OsmMeshBuilder
         // дырок (сложные контуры → плоская крыша, ухищрения не масштабируем).
         bool quad = (holes == null || holes.Count == 0) && outer.Count == 4 &&
             area >= 40 && IsConvexQuad(outer);
-        if (quad && spec.Shape != BuildingSpec.RoofShape.Flat)
+        // Купола и пирамиды ставятся и на многоугольные ротонды (N >= 4):
+        // раньше требовался строго 4-угольник и купол молча падал в плоскую.
+        bool domeLike = spec.Shape is BuildingSpec.RoofShape.Dome
+            or BuildingSpec.RoofShape.Pyramid;
+        bool roofable = domeLike
+            ? (holes == null || holes.Count == 0) && outer.Count >= 4 &&
+              area >= 30 && IsConvexPoly(outer)
+            : quad;
+        acc.SetMaterial("buildingroof/" + spec.RoofMatKey); // крыша (и плоская)
+        if (roofable && spec.Shape != BuildingSpec.RoofShape.Flat)
         {
             if (System.Environment.GetEnvironmentVariable("GOR_TEST_ROOFS") == "1")
                 GD.Print($"[bld] shape={spec.Shape} topY={topY:F1} " +
@@ -1011,6 +1124,20 @@ public static class OsmMeshBuilder
     /// <summary>Выпуклый ли четырёхугольник (в мировых координатах):
     /// все четыре поворота одного знака. Невыпуклые/вырожденные не получают
     /// шатровых крыш — конёк/вершина вышли бы за контур.</summary>
+    /// <summary>Выпуклый ли N-угольник (все повороты одного знака).</summary>
+    private static bool IsConvexPoly(List<P2> pts)
+    {
+        int pos = 0, neg = 0, n = pts.Count;
+        for (int i = 0; i < n; i++)
+        {
+            P2 a = pts[i], b = pts[(i + 1) % n], c = pts[(i + 2) % n];
+            double cr = (b.X - a.X) * (c.Z - a.Z) - (b.Z - a.Z) * (c.X - a.X);
+            if (cr > 1e-9) pos++;
+            else if (cr < -1e-9) neg++;
+        }
+        return neg == 0 || pos == 0;
+    }
+
     private static bool IsConvexQuad(List<P2> pts)
     {
         int pos = 0, neg = 0;
@@ -1255,8 +1382,12 @@ public static class OsmMeshBuilder
         AddWallTri(P(L3), P(L), H(L3), wallCol, acc);
     }
 
-    /// <summary>Купол: 8-гранная двухъярусная полусфера над центром
-    /// (углы + середины сторон — база, среднее кольцо, вершина).</summary>
+    /// <summary>
+    /// Купол: гладкая полусфера, «натянутая» на контур основания (любой
+    /// выпуклый N-угольник). Периметр пересемплируется в 16 базовых точек,
+    /// кольца сжимаются к центру по cos(θ) и поднимаются по sin(θ) —
+    /// прежняя 8-гранная схема с «талией» морщинила вытянутые основания.
+    /// </summary>
     private static void BuildDomeRoof(List<P2> pts, float topY,
         BuildingSpec.Spec spec, Color roofCol, Acc acc)
     {
@@ -1274,32 +1405,63 @@ public static class OsmMeshBuilder
 
         float domeH = BuildingSpec.ResolveRoofHeight(spec,
             BuildingSpec.RoofShape.Dome, spec.Height, (float)rad);
-        float midY = topY + domeH * 0.55f;
-        var apex = new Vector3((float)cx, topY + domeH, (float)cz);
         var c2 = new Vector2((float)cx, (float)cz);
 
-        // База: 8 точек (4 угла + 4 середины сторон), сжата к центру на 0.75.
-        var base8 = new Vector3[8];
-        var mid8 = new Vector3[8];
-        for (int i = 0; i < 4; i++)
+        // Равномерное пересемплирование контура: 16 точек по периметру.
+        const int Base = 16;
+        int n = pts.Count;
+        double[] cum = new double[n + 1];
+        for (int i = 0; i < n; i++)
+            cum[i + 1] = cum[i] + Len(i, (i + 1) % n, pts);
+        double perim = cum[n];
+        if (perim < 1e-6) return;
+
+        var ring = new Vector2[Base];
+        int seg = 0;
+        for (int k = 0; k < Base; k++)
         {
-            var corner = new Vector2((float)pts[i].X, (float)pts[i].Z);
-            var edge = Mid(i, (i + 1) % 4, pts);
-            var b0 = corner; var b1 = edge;
-            base8[i * 2] = new Vector3(b0.X, topY, b0.Y);
-            base8[i * 2 + 1] = new Vector3(b1.X, topY, b1.Y);
-            var m0 = c2 + (b0 - c2) * 0.72f;
-            var m1 = c2 + (b1 - c2) * 0.72f;
-            mid8[i * 2] = new Vector3(m0.X, midY, m0.Y);
-            mid8[i * 2 + 1] = new Vector3(m1.X, midY, m1.Y);
+            double target = k / (double)Base * perim;
+            while (seg < n - 1 && cum[seg + 1] < target) seg++;
+            double segLen = cum[seg + 1] - cum[seg];
+            double t = segLen > 1e-9 ? (target - cum[seg]) / segLen : 0;
+            var a = new Vector2((float)pts[seg].X, (float)pts[seg].Z);
+            var b = new Vector2((float)pts[(seg + 1) % n].X,
+                (float)pts[(seg + 1) % n].Z);
+            ring[k] = a + (b - a) * (float)t;
         }
 
-        for (int i = 0; i < 8; i++)
+        // Кольца полусферы: θ от 0 (база на контуре) до π/2 (вершина).
+        const int Rings = 5;
+        var prev = new Vector3[Base];
+        for (int i = 0; i < Base; i++)
+            prev[i] = new Vector3(ring[i].X, topY, ring[i].Y);
+        for (int j = 1; j <= Rings; j++)
         {
-            int j = (i + 1) % 8;
-            acc.TriUpN(base8[i], base8[j], mid8[i], roofCol);
-            acc.TriUpN(base8[j], mid8[j], mid8[i], roofCol);
-            acc.TriUpN(mid8[i], mid8[j], apex, roofCol);
+            double th = Math.PI / 2.0 * j / Rings;
+            float scale = (float)Math.Cos(th);
+            float y = topY + domeH * (float)Math.Sin(th);
+            var cur = new Vector3[Base];
+            for (int i = 0; i < Base; i++)
+            {
+                var p2 = c2 + (ring[i] - c2) * scale;
+                cur[i] = new Vector3(p2.X, y, p2.Y);
+            }
+            for (int i = 0; i < Base; i++)
+            {
+                int i2 = (i + 1) % Base;
+                if (j < Rings)
+                {
+                    acc.TriUpN(prev[i], prev[i2], cur[i], roofCol);
+                    acc.TriUpN(prev[i2], cur[i2], cur[i], roofCol);
+                }
+                else
+                {
+                    // Верхнее кольцо сходится к вершине купола.
+                    var apex = new Vector3(c2.X, topY + domeH, c2.Y);
+                    acc.TriUpN(prev[i], prev[i2], apex, roofCol);
+                }
+            }
+            prev = cur;
         }
     }
 
