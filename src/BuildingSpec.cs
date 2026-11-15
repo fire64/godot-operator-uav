@@ -269,7 +269,9 @@ internal static class BuildingSpec
             if (mlv != null) mh = mlv * LevelsPerMeter;
         }
         if (mh != null && mh.Value > 0.1f)
-            sp.MinHeight = Math.Clamp(mh.Value, 0f, sp.Height - 1f);
+            // Без height у части здания дефолт высоты < 1 м — не валиден
+            // как max для clamp, обнуляем min_height.
+            sp.MinHeight = Math.Clamp(mh.Value, 0f, Math.Max(sp.Height - 1f, 0f));
 
         // --- цвет и материал стен ---
         string wallColRaw = FirstTag(tags, "building:colour", "building:facade:colour", "colour");

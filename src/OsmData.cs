@@ -436,7 +436,10 @@ public static class OsmLoader
         OsmBBox b, int timeoutSec, OsmApiAccum acc)
     {
         const double maxArea = 0.25;   // лимит /map, кв. градусов
-        const double minArea = 0.0008; // ниже — не дробим, честно сдаёмся
+        // Плотный центр Москвы: ~30-40k узлов на км² — кусок в 5 км²
+        // (0.0008 кв.град) уже превышает лимит /map в 50k узлов, поэтому
+        // дробим глубже (0.00012 ≈ 0.7 км², ~25k узлов в худшем случае).
+        const double minArea = 0.00012;
 
         int code = 0;
         string xml = null;

@@ -193,8 +193,14 @@ public static class OsmMeshBuilder
                 }
         }
 
+        var swBuild = System.Diagnostics.Stopwatch.StartNew();
+        int wayIdx = 0;
         foreach (OsmWay w in osm.Ways)
         {
+            wayIdx++;
+            if (wayIdx % 20000 == 0)
+                GD.Print($"[bld] ways {wayIdx}/{osm.Ways.Count} " +
+                         $"t={swBuild.ElapsedMilliseconds} мс");
             if (w.Tags == null || w.Geometry is not { Length: >= 2 }) continue;
 
             bool bPart = w.Tags.ContainsKey("building:part") ||
@@ -291,8 +297,13 @@ public static class OsmMeshBuilder
         }
 
         // --- отношения-мультиполигоны ---
+        int relIdx = 0;
         foreach (OsmRelation rel in osm.Relations)
         {
+            relIdx++;
+            if (relIdx % 2000 == 0)
+                GD.Print($"[bld] rels {relIdx}/{osm.Relations.Count} " +
+                         $"t={swBuild.ElapsedMilliseconds} мс");
             if (rel.Tags == null) continue;
             if (rel.Tags.TryGetValue("type", out string rtB) && rtB == "building")
                 continue; // parts отрендерены в way-цикле выше
@@ -831,7 +842,10 @@ public static class OsmMeshBuilder
         float height = spec.Height;
         float topY = baseY + height;
         // Высота начала строения: min_height / building:min_level / min_level.
-        float wallBottom = baseY + Math.Clamp(spec.MinHeight, 0f, height - 1f);
+        // У навесов/мусорных контуров height < 1 — clamp снизу не валиден.
+        float wallBottom = height > 1f
+            ? baseY + Math.Clamp(spec.MinHeight, 0f, height - 1f)
+            : baseY;
 
         var roofCol = spec.RoofColor ?? spec.WallColor.Darkened(0.28f);
         var center = new P2(cx, cz);

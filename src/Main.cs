@@ -59,6 +59,7 @@ public partial class Main : Node3D
     // Живой HUD в режиме полёта: ссылка на данные, заполненные пайплайном.
     private TerrainData _gridRef;
     private float _extentRef;
+    private DirectionalLight3D _sunRef;   // для адаптивной дистанции теней
     private double _westRef, _eastRef, _northRef, _southRef;
     private string _shotDirRef;
 
@@ -384,6 +385,16 @@ public partial class Main : Node3D
 
             _gridRef = grid;
             _extentRef = extent;
+            // Far зависит от размера сцены: при 60 км на 2.8 км-сцене
+            // точность z-буфера даёт зигзаги z-fighting на кромках
+            // фасадов/крыш — сужаем пирамиду видимости.
+            _camera.Far = Math.Max(extent * 2.5f, 9000f);
+            // Пила теней на кромках фасадов — shadow map растянут на 8 км;
+            // сжимаем дистанцию под размер сцены: плотность текселей
+            // теней на близких зданиях растёт в несколько раз.
+            if (_sunRef != null)
+                _sunRef.DirectionalShadowMaxDistance =
+                    Math.Max(2000f, extent * 1.2f);
             _westRef = west;
             _eastRef = east;
             _northRef = north;
@@ -569,14 +580,31 @@ public partial class Main : Node3D
                 ("stage1_pose3_topdown",  new Vector3(0f, 0.85f * extent, 0f), true),
                 ("stage2_pose4_close",    new Vector3(-0.10f * extent, 0.09f * extent, 0.14f * extent), false),
             };
+            // Низкие виды (GOR_LOW_VIEWS=1): фасады видно крупно — улица,
+            // ближний и средний планы вместо орбитальных высот.
+            // GOR_LOW_ONLY=1 — ТОЛЬКО низкие (для тяжёлых городов: кадры
+            // сохраняются по мере готовности, стандартные не тратят время).
+            var lowPoses = new (string name, Vector3 offset, bool topDown)[]
+            {
+                ("low_close",    new Vector3(-260f, 45f, -330f), false),
+                ("low_street",   new Vector3(-130f, 32f, -170f), false),
+                ("low_overview", new Vector3(-1300f, 240f, -1700f), false),
+                ("low_mid",      new Vector3(-650f, 130f, -850f), false),
+            };
+            if (EnvS("GOR_LOW_ONLY", "0") == "1")
+                poses = lowPoses;
+            else if (EnvS("GOR_LOW_VIEWS", "0") == "1")
+                poses = poses.Concat(lowPoses).ToArray();
 
             foreach ((string name, Vector3 offset, bool topDown) in poses)
             {
                 Vector3 pos = center + offset;
-                // Не даём камере уйти под землю.
+                // Не даём камере уйти под землю; низким видам (low_*) —
+                // меньший отступ, иначе фасады не разглядеть.
                 float ground = grid.SampleClamped(pos.X, pos.Z);
-                if (pos.Y < ground + 250f)
-                    pos.Y = ground + 250f;
+                float floorY = name.StartsWith("low_") ? 12f : 250f;
+                if (pos.Y < ground + floorY)
+                    pos.Y = ground + floorY;
 
                 if (topDown)
                 {
@@ -636,8 +664,12 @@ public partial class Main : Node3D
             LightColor = new Color(1.0f, 0.96f, 0.88f),
             ShadowEnabled = _shadows,
             DirectionalShadowMaxDistance = 8000,
+            // Shadow acne на плоских крышах при дальних сплитах.
+            ShadowBias = 0.12f,
+            ShadowNormalBias = 3.0f,
         };
         AddChild(sun);
+        _sunRef = sun;
 
         _camera = new FreeFlyCamera { FlyEnabled = _fly, Fov = 70f, Near = 1f, Far = 60000f, Current = true };
         AddChild(_camera);
