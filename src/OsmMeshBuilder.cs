@@ -42,6 +42,7 @@ public static class OsmMeshBuilder
         // Единые vertex-color буферы — источники отладочного пикера.
         public ArrayMesh BuildingsPick, RoadsPick, BarriersPick;
         public int BuildingCount, RoadCount, WaterCount, LanduseCount, BarrierCount;
+        public int RailwayCount, ParkingCount, SeaCount;
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
         public int Bridges, PartialsClipped, PartialsDropped, TriFallbacks;
@@ -54,7 +55,8 @@ public static class OsmMeshBuilder
             $"мостов:{Bridges} тоннелей-пропущено:{TunnelsSkipped} " +
             $"обрезано частичных:{PartialsClipped} отброшено:{PartialsDropped} " +
             $"разомкнутых колец:{OpenRingsSkipped} вода-скипнуто:{WaterSkipped} " +
-            $"фолбэков-трианг:{TriFallbacks}, " +
+            $"фолбэков-трианг:{TriFallbacks} жд:{RailwayCount} " +
+            $"парковок:{ParkingCount} море:{SeaCount}, " +
             $"вершин OSM-мешей:{Vertices}";
     }
 
@@ -299,6 +301,7 @@ public static class OsmMeshBuilder
 
         var swBuild = System.Diagnostics.Stopwatch.StartNew();
         int wayIdx = 0;
+        var coastWays = new List<OsmWay>();   // море строим после цикла (Ф1.2)
         foreach (OsmWay w in osm.Ways)
         {
             wayIdx++;
@@ -371,6 +374,83 @@ public static class OsmMeshBuilder
                     Record(res, wAcc, s, 2, "way", w.Id, w.Tags, "water");
                 }
             }
+            else if (w.Tags.TryGetValue("natural", out string natC) &&
+                     natC == "coastline")
+            {
+                coastWays.Add(w);
+            }
+            else if (w.Tags.TryGetValue("railway", out string rw))
+            {
+                // ЖД-слой (Ф1.1): балласт + две нити рельсов; платформы и
+                // поворотный круг — плоские полигоны бетона.
+                var rsp = RailwaySpec.Parse(w.Tags);
+                if (rsp.Kind == RailwaySpec.Kind.Unknown)
+                {
+                    NotImplementedLog.Skip($"жд '{rw}': тип не поддержан");
+                }
+                else if (rsp.Kind == RailwaySpec.Kind.Platform ||
+                         rsp.Kind == RailwaySpec.Kind.Turntable)
+                {
+                    var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+                        frame, extent, res, out _);
+                    if (ring != null)
+                    {
+                        int s = rAcc.VertCount;
+                        rAcc.SetMaterial("roadsurface/concrete");
+                        BuildFlatArea(ring, grid, rAcc,
+                            rsp.Kind == RailwaySpec.Kind.Platform
+                                ? PlatformColor : TurntableColor,
+                            MinTerrainY(ring, grid) + 0.60f, res, false);
+                        rAcc.SetMaterial(null);
+                        Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "railway");
+                        res.RailwayCount++;
+                    }
+                }
+                else
+                {
+                    var runs = ClipToWorldRuns(w.Geometry, frame, extent);
+                    int s = rAcc.VertCount;
+                    rAcc.SetMaterial(rsp.Kind == RailwaySpec.Kind.Disused
+                        ? "roadsurface/dirt" : "roadsurface/gravel");
+                    foreach (var run in runs)
+                        BuildRailwayRun(run, rsp, grid, rAcc);
+                    Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "railway");
+                    res.RailwayCount++;
+                }
+            }
+            else if (w.Tags.TryGetValue("leisure", out string leP) &&
+                     leP == "swimming_pool")
+            {
+                // Бассейн — вода над landuse (Ф1.3).
+                var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+                    frame, extent, res, out _);
+                if (ring != null)
+                {
+                    int s = wAcc.VertCount;
+                    BuildFlatArea(ring, grid, wAcc, WaterAreaColor,
+                        MinTerrainY(ring, grid) + WaterLiftLevel, res, true);
+                    Record(res, wAcc, s, 2, "way", w.Id, w.Tags, "water");
+                }
+            }
+            else if (w.Tags.TryGetValue("amenity", out string amP) &&
+                     amP == "parking" &&
+                     w.Tags.GetValueOrDefault("location", "") != "underground")
+            {
+                // Парковка (Ф1.3): асфальт + разметка мест.
+                var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+                    frame, extent, res, out _);
+                if (ring != null)
+                {
+                    int s = rAcc.VertCount;
+                    rAcc.SetMaterial("roadsurface/asphalt");
+                    BuildFlatArea(ring, grid, rAcc, ParkingColor,
+                        MinTerrainY(ring, grid) + 0.50f, res, false);
+                    rAcc.SetMaterial(null);
+                    BuildParkingMarkings(ring, grid, rAcc);
+                    Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "parking");
+                    res.ParkingCount++;
+                }
+            }
             else if (IsWaterArea(w.Tags))
             {
                 // Одиночный way-водоём иногда приходит незамкнутым —
@@ -426,6 +506,59 @@ public static class OsmMeshBuilder
                 BuildAreaPolygon(ring, null, grid, col, lAcc, res);
                 Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
             }
+            }
+            finally { NotImplementedLog.End(); }
+        }
+
+        // --- море по coastline (Ф1.2) ---
+        if (coastWays.Count > 0)
+            BuildSea(coastWays, frame, extent, grid, wAcc, res);
+
+        // --- точечные барьеры (Ф1.4): gate/lift_gate/bollard/cycle_barrier/block ---
+        var ownerWay = new Dictionary<long, OsmWay>();
+        foreach (OsmWay w in osm.Ways)
+            if (w.NodeIds != null)
+                foreach (long id in w.NodeIds)
+                    ownerWay.TryAdd(id, w);
+        int nodeIdx = 0;
+        foreach (OsmNode n in osm.Nodes)
+        {
+            nodeIdx++;
+            if (nodeIdx % 20000 == 0)
+                GD.Print($"[bld] nodes {nodeIdx}/{osm.Nodes.Count} " +
+                         $"t={swBuild.ElapsedMilliseconds} мс");
+            if (n.Tags == null ||
+                !n.Tags.TryGetValue("barrier", out string nb)) continue;
+            if (nb != "gate" && nb != "lift_gate" && nb != "bollard" &&
+                nb != "cycle_barrier" && nb != "block") continue;
+            var (nx, nz) = frame.ToWorld(n.Lat, n.Lon);
+            // Ориентация: у дороги — створ поперёк, у забора — вдоль линии.
+            Vector2 lineDir = Vector2.Right;
+            bool acrossWay = false;
+            if (ownerWay.TryGetValue(n.Id, out OsmWay ow) &&
+                ow.Geometry is { Length: >= 2 })
+            {
+                acrossWay = ow.Tags != null && ow.Tags.ContainsKey("highway");
+                int idx = ow.NodeIds != null
+                    ? Array.IndexOf(ow.NodeIds, n.Id) : -1;
+                if (idx < 0) idx = 0;
+                idx = Math.Min(idx, ow.Geometry.Length - 1);
+                int i0 = Math.Max(idx - 1, 0);
+                int i1 = Math.Min(idx + 1, ow.Geometry.Length - 1);
+                var (x0, z0) = frame.ToWorld(ow.Geometry[i0][0], ow.Geometry[i0][1]);
+                var (x1, z1) = frame.ToWorld(ow.Geometry[i1][0], ow.Geometry[i1][1]);
+                var d = new Vector2((float)(x1 - x0), (float)(z1 - z0));
+                if (d.LengthSquared() > 1e-8f) lineDir = d.Normalized();
+            }
+            NotImplementedLog.Begin($"node {n.Id}");
+            try
+            {
+                int sN = barAcc.VertCount;
+                barAcc.SetMaterial("barriersurface/metal");
+                EmitPointBarrier(nb, (float)nx, (float)nz, lineDir,
+                    acrossWay, grid, barAcc);
+                Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "barrier");
+                res.BarrierCount++;
             }
             finally { NotImplementedLog.End(); }
         }
@@ -2319,9 +2452,8 @@ public static class OsmMeshBuilder
         string v = null;
         if (tags.TryGetValue("landuse", out string lu)) v = lu;
         else if (tags.TryGetValue("natural", out string na)) v = na;
-        else if (tags.TryGetValue("leisure", out string le) &&
-                 (le == "park" || le == "village_green" || le == "golf_course"))
-            v = le;
+        else if (tags.TryGetValue("leisure", out string le))
+            v = le;   // v0.13: все leisure (garden/pitch/playground/track/…)
         if (v == null) return false;
 
         col = v switch
@@ -2340,6 +2472,20 @@ public static class OsmMeshBuilder
             "wetland" or "marsh" => new Color(0.35f, 0.45f, 0.35f),
             "glacier" or "snow" => new Color(0.86f, 0.89f, 0.93f),
             "mud" => new Color(0.42f, 0.37f, 0.30f),
+            // v0.13 (Ф1.3): объекты отдыха и спорта Ейска.
+            "garden" => new Color(0.40f, 0.52f, 0.25f),
+            "flowerbed" => new Color(0.62f, 0.28f, 0.30f),
+            "recreation_ground" => new Color(0.45f, 0.60f, 0.28f),
+            "brownfield" => new Color(0.46f, 0.42f, 0.36f),
+            "military" => new Color(0.52f, 0.52f, 0.48f),
+            "pitch" => PitchColor(tags),
+            "playground" => new Color(0.66f, 0.50f, 0.32f),
+            "track" => new Color(0.70f, 0.42f, 0.30f),
+            "stadium" => new Color(0.44f, 0.50f, 0.34f),
+            "bleachers" or "bandstand" or "fitness_station" or
+            "fitness_centre" or "sports_centre" or "outdoor_seating" or
+            "water_park" or "beach_resort" or "resort" =>
+                new Color(0.58f, 0.55f, 0.50f),
             _ => default, // застройку (residential/...) и неизвестное не красим
         };
         return col != default;
@@ -2400,5 +2546,541 @@ public static class OsmMeshBuilder
         }
 
         res.LanduseCount++;
+    }
+
+    // ------------------------------------------------------------------
+    // Фаза 1 (v0.13): ЖД, море, парковки, точечные барьеры.
+    // ------------------------------------------------------------------
+
+    private static readonly Color BallastColor = new(0.46f, 0.44f, 0.41f);
+    private static readonly Color DisusedBallastColor = new(0.42f, 0.46f, 0.34f);
+    private static readonly Color PlatformColor = new(0.62f, 0.62f, 0.60f);
+    private static readonly Color TurntableColor = new(0.38f, 0.39f, 0.41f);
+    private static readonly Color SeaColor = new(0.07f, 0.17f, 0.34f);
+    private static readonly Color ParkingColor = new(0.30f, 0.30f, 0.33f);
+    private static readonly Color ParkingLineColor = new(0.85f, 0.85f, 0.82f);
+    private const float SeaLevelY = 0.15f;
+
+    private static readonly Color GateMetal = new(0.42f, 0.43f, 0.46f);
+    private static readonly Color LiftGateColor = new(0.72f, 0.26f, 0.20f);
+    private static readonly Color BollardColor = new(0.50f, 0.50f, 0.52f);
+    private static readonly Color BlockColor = new(0.65f, 0.63f, 0.60f);
+
+    /// <summary>Цвет спортплощадки по sport=*.</summary>
+    private static Color PitchColor(Dictionary<string, string> tags)
+    {
+        return tags.GetValueOrDefault("sport", "multi") switch
+        {
+            "soccer" or "football" => new Color(0.30f, 0.52f, 0.20f),
+            "basketball" => new Color(0.66f, 0.42f, 0.28f),
+            "tennis" or "volleyball" => new Color(0.72f, 0.55f, 0.35f),
+            "running" or "athletics" => new Color(0.72f, 0.42f, 0.30f),
+            "shooting" or "chess" => new Color(0.55f, 0.55f, 0.52f),
+            _ => new Color(0.34f, 0.50f, 0.24f),
+        };
+    }
+
+    private static double[][] EnsureClosed(double[][] geo)
+    {
+        if (geo.Length >= 3 && (geo[0][0] != geo[^1][0] ||
+                                geo[0][1] != geo[^1][1]))
+        {
+            var closed = new double[geo.Length + 1][];
+            Array.Copy(geo, closed, geo.Length);
+            closed[^1] = geo[0];
+            return closed;
+        }
+        return geo;
+    }
+
+    private static float MinTerrainY(List<P2> ring, TerrainData grid)
+    {
+        float y = float.MaxValue;
+        foreach (var p in ring)
+            y = Math.Min(y, grid.SampleClamped((float)p.X, (float)p.Z));
+        return y == float.MaxValue ? 0f : y;
+    }
+
+    /// <summary>Плоский полигон на заданной абсолютной высоте: бассейны,
+    /// платформы, парковки, море. asWater — счётчик воды.</summary>
+    private static void BuildFlatArea(List<P2> ring, TerrainData grid,
+        Acc acc, Color col, float y, Result res, bool asWater)
+    {
+        if (ring.Count < 3) return;
+        var tris = PolyMath.Triangulate(ring, null, out var verts);
+        if (tris.Count == 0 || TriangulationIsBad(ring, null, tris, verts, "flat"))
+        {
+            res.TriFallbacks++;
+            FanFallback(ring, y, col, acc);
+        }
+        else
+        {
+            EmitFlatTris(tris, verts, y, col, acc);
+        }
+        if (asWater) res.WaterCount++;
+    }
+
+    /// <summary>Лента без счётчиков Result — балласт и нити рельсов.</summary>
+    private static void BuildRailBand(IList<Vector3> pts, float halfW,
+        Color col, float lift, TerrainData grid, Acc acc)
+    {
+        int m = pts.Count;
+        if (m < 2) return;
+        var left = new Vector3[m];
+        var right = new Vector3[m];
+        for (int i = 0; i < m; i++)
+        {
+            Vector3 prev = pts[Math.Max(i - 1, 0)];
+            Vector3 next = pts[Math.Min(i + 1, m - 1)];
+            var dir = next - prev;
+            if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X) * halfW;
+            Vector3 p = pts[i];
+            left[i] = new Vector3(p.X + perp.X,
+                grid.SampleClamped(p.X + perp.X, p.Z + perp.Z) + lift,
+                p.Z + perp.Z);
+            right[i] = new Vector3(p.X - perp.X,
+                grid.SampleClamped(p.X - perp.X, p.Z - perp.Z) + lift,
+                p.Z - perp.Z);
+        }
+        for (int i = 0; i < m - 1; i++)
+        {
+            acc.TriUp(left[i], left[i + 1], right[i + 1], col);
+            acc.TriUp(left[i], right[i + 1], right[i], col);
+        }
+    }
+
+    /// <summary>ЖД-участок: балласт + две нити рельсов по колее.</summary>
+    private static void BuildRailwayRun(List<Vector3> pts, RailwaySpec.Spec sp,
+        TerrainData grid, Acc acc)
+    {
+        int m = pts.Count;
+        if (m < 2) return;
+        float ballastLift = sp.Kind == RailwaySpec.Kind.Disused
+            ? 0.40f : sp.Lift;
+        var ballastCol = sp.Kind == RailwaySpec.Kind.Disused
+            ? DisusedBallastColor : BallastColor;
+        BuildRailBand(pts, sp.BallastHalf, ballastCol, ballastLift, grid, acc);
+        if (sp.Kind == RailwaySpec.Kind.Disused) return;   // рельсы сняты
+        float half = sp.Gauge / 2f;
+        for (int side = -1; side <= 1; side += 2)
+        {
+            var rail = new Vector3[m];
+            for (int i = 0; i < m; i++)
+            {
+                Vector3 prev = pts[Math.Max(i - 1, 0)];
+                Vector3 next = pts[Math.Min(i + 1, m - 1)];
+                var dir = next - prev;
+                if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+                dir = dir.Normalized();
+                var perp = new Vector3(-dir.Z, 0, dir.X) * (side * half);
+                rail[i] = pts[i] + perp;
+            }
+            BuildRailBand(rail, sp.RailWidth / 2f, RailwaySpec.Spec.RailColor,
+                sp.Lift + sp.RailRise, grid, acc);
+        }
+    }
+
+    // --- море (Ф1.2) --------------------------------------------------
+
+    private sealed class CoastPiece
+    {
+        public List<P2> Pts;
+        public long FirstId, LastId;
+        public bool Used;
+    }
+
+    private static List<P2> DedupeAdjacent(List<P2> pts)
+    {
+        var outp = new List<P2>(pts.Count);
+        foreach (var p in pts)
+            if (outp.Count == 0 ||
+                Math.Abs(p.X - outp[^1].X) > ClosedEps ||
+                Math.Abs(p.Z - outp[^1].Z) > ClosedEps)
+                outp.Add(p);
+        if (outp.Count > 2 &&
+            Math.Abs(outp[0].X - outp[^1].X) < ClosedEps &&
+            Math.Abs(outp[0].Z - outp[^1].Z) < ClosedEps)
+            outp.RemoveAt(outp.Count - 1);
+        return outp;
+    }
+
+    private static P2? SnapToBorder(P2 p, float extent)
+    {
+        const float m = 80f;
+        if (p.X < m) return new P2(0, Math.Clamp(p.Z, 0, extent));
+        if (p.X > extent - m) return new P2(extent, Math.Clamp(p.Z, 0, extent));
+        if (p.Z < m) return new P2(Math.Clamp(p.X, 0, extent), 0);
+        if (p.Z > extent - m) return new P2(Math.Clamp(p.X, 0, extent), extent);
+        return null;
+    }
+
+    private static P2 CornerAt(int k, float e) => k switch
+    {
+        1 => new P2(e, 0),
+        2 => new P2(e, e),
+        3 => new P2(0, e),
+        _ => new P2(0, 0),
+    };
+
+    /// <summary>Позиция точки на рамке bbox: t∈[0,4) против часовой
+    /// (север → восток → юг → запад в экранных координатах).</summary>
+    private static double BorderParam(P2 p, float e)
+    {
+        if (Math.Abs(p.Z) < 1e-6) return p.X / e;
+        if (Math.Abs(p.X - e) < 1e-6) return 1 + p.Z / e;
+        if (Math.Abs(p.Z - e) < 1e-6) return 2 + (e - p.X) / e;
+        return 3 + (e - p.Z) / e;
+    }
+
+    /// <summary>Путь по рамке bbox от from до to: dir=+1 — в порядке
+    /// возрастания t, dir=-1 — убывания (с углами по пути).</summary>
+    private static List<P2> BorderPath(P2 from, P2 to, float e, int dir)
+    {
+        double tf = BorderParam(from, e), tt = BorderParam(to, e);
+        double total = dir > 0 ? (tt - tf + 4) % 4 : (tf - tt + 4) % 4;
+        var list = new List<P2> { from };
+        for (int k = 1; k <= 4; k++)
+        {
+            int cIdx = dir > 0
+                ? (int)Math.Floor(tf) + k
+                : (int)Math.Ceiling(tf) - k;
+            double dist = dir > 0
+                ? (cIdx - tf + 4) % 4
+                : (tf - cIdx + 4) % 4;
+            if (dist > total + 1e-9 || dist < 1e-9)
+            {
+                if (dist > total + 1e-9) break;
+                continue;
+            }
+            list.Add(CornerAt(((cIdx % 4) + 4) % 4, e));
+        }
+        list.Add(to);
+        return list;
+    }
+
+    /// <summary>Минимальная высота рельефа под дугой-кандидатом: дуга
+    /// вдавливается внутрь bbox и замеряется terrain в трёх точках. Море —
+    /// там, где рельеф ниже уровня воды. Не зависит от конвенции
+    /// направления coastline (в данных PGS она не соблюдается).</summary>
+    private static double SeaArcTerrain(List<P2> arc, float e,
+        TerrainData grid)
+    {
+        double best = double.MaxValue;
+        foreach (double frac in new[] { 0.25, 0.5, 0.75 })
+        {
+            int idx = (int)Math.Clamp((int)(arc.Count * frac), 0,
+                arc.Count - 1);
+            var m = arc[idx];
+            double dx = e / 2 - m.X, dz = e / 2 - m.Z;
+            double len = Math.Sqrt(dx * dx + dz * dz);
+            if (len < 1e-9) continue;
+            var pt = new P2(m.X + dx / len * 30, m.Z + dz / len * 30);
+            best = Math.Min(best,
+                grid.SampleClamped((float)pt.X, (float)pt.Z));
+        }
+        return best;
+    }
+
+    /// <summary>Море (Ф1.2): цепочки coastline замыкаются на рамку bbox со
+    /// стороны моря; замкнутые кольца — лагуны. Уровень плоский 0.15 м,
+    /// между кольцами ступень 2 см против z-fight на общих дугах.</summary>
+    private static void BuildSea(List<OsmWay> coastWays, OsmGeoFrame frame,
+        float extent, TerrainData grid, Acc acc, Result res)
+    {
+        var pieces = new List<CoastPiece>();
+        foreach (var w in coastWays)
+        {
+            if (w.Geometry is not { Length: >= 2 }) continue;
+            var pts = new List<P2>();
+            foreach (var p in w.Geometry)
+            {
+                var (x, z) = frame.ToWorld(p[0], p[1]);
+                if (pts.Count == 0 ||
+                    Math.Abs(x - pts[^1].X) > ClosedEps ||
+                    Math.Abs(z - pts[^1].Z) > ClosedEps)
+                    pts.Add(new P2(x, z));
+            }
+            if (pts.Count < 2) continue;
+            pieces.Add(new CoastPiece
+            {
+                Pts = pts,
+                FirstId = w.NodeIds is { Length: >= 2 } ? w.NodeIds[0] : 0,
+                LastId = w.NodeIds is { Length: >= 2 } ? w.NodeIds[^1] : 0,
+            });
+        }
+
+        var closedRings = new List<List<P2>>();
+        var openChains = new List<List<P2>>();
+        foreach (var start in pieces)
+        {
+            if (start.Used) continue;
+            start.Used = true;
+            var chain = new List<P2>(start.Pts);
+            long endId = start.LastId;
+            long startId = start.FirstId;
+            var startPos = chain[0];
+            bool extended = true, closed = false;
+            while (extended && !closed)
+            {
+                extended = false;
+                foreach (var q in pieces)
+                {
+                    if (q.Used) continue;
+                    if (EndsMatch(endId, chain[^1], q.FirstId, q.Pts[0]))
+                    {
+                        chain.AddRange(q.Pts);
+                        endId = q.LastId; q.Used = true; extended = true;
+                    }
+                    else if (EndsMatch(endId, chain[^1], q.LastId, q.Pts[^1]))
+                    {
+                        chain.AddRange(q.Pts.AsEnumerable().Reverse().Skip(1));
+                        endId = q.FirstId; q.Used = true; extended = true;
+                    }
+                }
+                if (chain.Count > 2 &&
+                    ((startId != 0 && endId == startId) ||
+                     (startId == 0 &&
+                      Math.Abs(chain[^1].X - startPos.X) < ClosedEps &&
+                      Math.Abs(chain[^1].Z - startPos.Z) < ClosedEps)))
+                    closed = true;
+            }
+            var clean = DedupeAdjacent(chain);
+            if (closed) closedRings.Add(clean);
+            else if (clean.Count >= 2) openChains.Add(clean);
+        }
+
+        foreach (var ring in closedRings)
+        {
+            if (ring.Count < 3) continue;
+            BuildSeaArea(ring, grid, acc, res);
+        }
+
+        int ringIdx = 0;
+        foreach (var chain in openChains)
+        {
+            var aB = SnapToBorder(chain[0], extent);
+            var bB = SnapToBorder(chain[^1], extent);
+            List<P2> ring;
+            if (aB == null || bB == null)
+            {
+                // Цепочка не доходит до рамки — замыкаем хордой.
+                ring = new List<P2>(chain) { chain[0] };
+            }
+            else
+            {
+                var arc1 = BorderPath(bB.Value, aB.Value, extent, +1);
+                var arc2 = BorderPath(bB.Value, aB.Value, extent, -1);
+                // Морская сторона — та, где под вдавленной дугой рельеф
+                // ниже уровня воды; при равенстве — более короткая дуга.
+                double t1 = SeaArcTerrain(arc1, extent, grid);
+                double t2 = SeaArcTerrain(arc2, extent, grid);
+                var arc = t1 < t2 - 0.3 ? arc1
+                    : t2 < t1 - 0.3 ? arc2
+                    : (arc1.Count <= arc2.Count ? arc1 : arc2);
+                ring = new List<P2>(chain);
+                ring.AddRange(arc);
+            }
+            ring = DedupeAdjacent(ring);
+            if (ring.Count < 3) continue;
+            BuildSeaArea(ring, grid, acc, res, ringIdx++);
+        }
+    }
+
+    /// <summary>Морская поверхность (Ф1.2): контур на высоте
+    /// max(рельеф, 0) + 0.15 м — над дном залива плоско, над лиманом
+    /// следует его рельефу, пляжи (landuse +0.45) остаются выше.
+    /// Ступень 2 см между кольцами против z-fight на общих дугах.</summary>
+    private static void BuildSeaArea(List<P2> ring, TerrainData grid,
+        Acc acc, Result res, int ringIdx = 0)
+    {
+        if (ring.Count < 3) return;
+        float lift = SeaLevelY + ringIdx * 0.02f;
+        var tris = PolyMath.Triangulate(ring, null, out var verts);
+        float SeaY(int i)
+        {
+            var v = verts[i];
+            return Math.Max(grid.SampleClamped((float)v.X, (float)v.Z),
+                0f) + lift;
+        }
+        if (tris.Count == 0 || TriangulationIsBad(ring, null, tris, verts, "sea"))
+        {
+            res.TriFallbacks++;
+            for (int k = 1; k + 1 < verts.Count; k++)
+            {
+                acc.TriUp(
+                    new Vector3((float)verts[0].X, SeaY(0), (float)verts[0].Z),
+                    new Vector3((float)verts[k].X, SeaY(k), (float)verts[k].Z),
+                    new Vector3((float)verts[k + 1].X, SeaY(k + 1),
+                        (float)verts[k + 1].Z), SeaColor);
+            }
+        }
+        else
+        {
+            for (int t = 0; t + 2 < tris.Count; t += 3)
+            {
+                int a = tris[t], b = tris[t + 1], c = tris[t + 2];
+                acc.TriUp(
+                    new Vector3((float)verts[a].X, SeaY(a), (float)verts[a].Z),
+                    new Vector3((float)verts[b].X, SeaY(b), (float)verts[b].Z),
+                    new Vector3((float)verts[c].X, SeaY(c), (float)verts[c].Z),
+                    SeaColor);
+            }
+        }
+        res.SeaCount++;
+    }
+
+    // --- парковки (Ф1.3) ----------------------------------------------
+
+    private static void BuildParkingMarkings(List<P2> ring, TerrainData grid,
+        Acc acc)
+    {
+        float minX = float.MaxValue, maxX = float.MinValue;
+        float minZ = float.MaxValue, maxZ = float.MinValue;
+        foreach (var p in ring)
+        {
+            minX = Math.Min(minX, (float)p.X);
+            maxX = Math.Max(maxX, (float)p.X);
+            minZ = Math.Min(minZ, (float)p.Z);
+            maxZ = Math.Max(maxZ, (float)p.Z);
+        }
+        float w = maxX - minX, h = maxZ - minZ;
+        if (w < 4 || h < 4) return;
+        const float lift = 0.62f;   // асфальт 0.50 + разметка 0.12
+        const float bayLen = 5f;
+        const float bayWidth = 2.7f;
+        bool alongX = w >= h;
+        int stripes = 0;
+        if (alongX)
+        {
+            bool twoRows = h >= 11f;
+            for (float x = minX + 1.5f;
+                 x <= maxX - 1.5f && stripes < 60; x += bayWidth)
+            {
+                EmitMarkQuad(acc, grid, x - 0.06f, minZ + 0.3f,
+                    x + 0.06f, minZ + 0.3f + bayLen, lift, ParkingLineColor);
+                stripes++;
+                if (twoRows)
+                {
+                    EmitMarkQuad(acc, grid, x - 0.06f, maxZ - 0.3f - bayLen,
+                        x + 0.06f, maxZ - 0.3f, lift, ParkingLineColor);
+                }
+            }
+        }
+        else
+        {
+            bool twoRows = w >= 11f;
+            for (float z = minZ + 1.5f;
+                 z <= maxZ - 1.5f && stripes < 60; z += bayWidth)
+            {
+                EmitMarkQuad(acc, grid, minX + 0.3f, z - 0.06f,
+                    minX + 0.3f + bayLen, z + 0.06f, lift, ParkingLineColor);
+                stripes++;
+                if (twoRows)
+                {
+                    EmitMarkQuad(acc, grid, maxX - 0.3f - bayLen, z - 0.06f,
+                        maxX - 0.3f, z + 0.06f, lift, ParkingLineColor);
+                }
+            }
+        }
+    }
+
+    private static void EmitMarkQuad(Acc acc, TerrainData grid,
+        float x0, float z0, float x1, float z1, float lift, Color col)
+    {
+        var a = new Vector3(x0, grid.SampleClamped(x0, z0) + lift, z0);
+        var b = new Vector3(x1, grid.SampleClamped(x1, z0) + lift, z0);
+        var c = new Vector3(x1, grid.SampleClamped(x1, z1) + lift, z1);
+        var d = new Vector3(x0, grid.SampleClamped(x0, z1) + lift, z1);
+        acc.TriUp(a, b, c, col);
+        acc.TriUp(a, c, d, col);
+    }
+
+    // --- точечные барьеры (Ф1.4) --------------------------------------
+
+    /// <summary>Вертикальный брус со сторонами вдоль along (в плоскости
+    /// x,z), высота y0..y1 над рельефом.</summary>
+    private static void EmitBar(TerrainData grid, Acc acc, float cx,
+        float cz, Vector2 along, float halfLen, float halfThick,
+        float y0, float y1, Color col)
+    {
+        var perp = new Vector2(along.Y, -along.X);
+        float gy = grid.SampleClamped(cx, cz);
+        Vector3 Corner(float sa, float sp, float dy) => new(
+            cx + along.X * sa * halfLen + perp.X * sp * halfThick,
+            gy + dy,
+            cz + along.Y * sa * halfLen + perp.Y * sp * halfThick);
+        var b0 = Corner(-1, -1, y0);
+        var b1 = Corner(-1, 1, y0);
+        var b2 = Corner(1, 1, y0);
+        var b3 = Corner(1, -1, y0);
+        var t0 = Corner(-1, -1, y1);
+        var t1 = Corner(-1, 1, y1);
+        var t2 = Corner(1, 1, y1);
+        var t3 = Corner(1, -1, y1);
+        acc.Tri(b0, Vector3.Up, b1, Vector3.Up, t1, Vector3.Up, col);
+        acc.Tri(b0, Vector3.Up, t1, Vector3.Up, t0, Vector3.Up, col);
+        acc.Tri(b1, Vector3.Up, b2, Vector3.Up, t2, Vector3.Up, col);
+        acc.Tri(b1, Vector3.Up, t2, Vector3.Up, t1, Vector3.Up, col);
+        acc.Tri(b2, Vector3.Up, b3, Vector3.Up, t3, Vector3.Up, col);
+        acc.Tri(b2, Vector3.Up, t3, Vector3.Up, t2, Vector3.Up, col);
+        acc.Tri(b3, Vector3.Up, b0, Vector3.Up, t0, Vector3.Up, col);
+        acc.Tri(b3, Vector3.Up, t0, Vector3.Up, t3, Vector3.Up, col);
+        acc.TriUp(t0, t1, t2, col);
+        acc.TriUp(t0, t2, t3, col);
+    }
+
+    private static void EmitPost(TerrainData grid, Acc acc, float px,
+        float pz, float y1, Color col)
+    {
+        EmitBar(grid, acc, px, pz, Vector2.Right, 0.07f, 0.07f, 0f, y1, col);
+    }
+
+    /// <summary>Точечный барьер: gate/lift_gate/bollard/cycle_barrier/block.
+    /// acrossWay=true — створ поперёк дороги, иначе вдоль линии забора.</summary>
+    private static void EmitPointBarrier(string kind, float cx, float cz,
+        Vector2 lineDir, bool acrossWay, TerrainData grid, Acc acc)
+    {
+        var across = new Vector2(-lineDir.Y, lineDir.X);
+        var bar = acrossWay ? across : lineDir;
+        switch (kind)
+        {
+            case "gate":
+                EmitPost(grid, acc, cx + bar.X * 1.5f, cz + bar.Y * 1.5f,
+                    1.2f, GateMetal);
+                EmitPost(grid, acc, cx - bar.X * 1.5f, cz - bar.Y * 1.5f,
+                    1.2f, GateMetal);
+                EmitBar(grid, acc, cx, cz, bar, 1.5f, 0.045f,
+                    0.55f, 0.72f, GateMetal);
+                EmitBar(grid, acc, cx, cz, bar, 1.5f, 0.045f,
+                    1.0f, 1.15f, GateMetal);
+                break;
+            case "lift_gate":
+                EmitPost(grid, acc, cx + bar.X * 2.2f, cz + bar.Y * 2.2f,
+                    1.0f, GateMetal);
+                EmitPost(grid, acc, cx - bar.X * 2.2f, cz - bar.Y * 2.2f,
+                    1.0f, GateMetal);
+                EmitBar(grid, acc, cx, cz, bar, 2.2f, 0.05f,
+                    0.75f, 0.92f, LiftGateColor);
+                break;
+            case "bollard":
+                EmitPost(grid, acc, cx, cz, 0.85f, BollardColor);
+                break;
+            case "cycle_barrier":
+                EmitPost(grid, acc, cx + bar.X * 1.3f, cz + bar.Y * 1.3f,
+                    0.95f, GateMetal);
+                EmitPost(grid, acc, cx - bar.X * 1.3f, cz - bar.Y * 1.3f,
+                    0.95f, GateMetal);
+                EmitBar(grid, acc, cx, cz, bar, 1.3f, 0.04f,
+                    0.35f, 0.45f, GateMetal);
+                EmitBar(grid, acc, cx, cz, bar, 1.3f, 0.04f,
+                    0.80f, 0.90f, GateMetal);
+                break;
+            case "block":
+                EmitBar(grid, acc, cx, cz, bar, 0.6f, 0.45f,
+                    0f, 0.8f, BlockColor);
+                break;
+        }
     }
 }

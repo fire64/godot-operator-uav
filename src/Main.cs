@@ -1450,9 +1450,13 @@ public partial class Main : Node3D
                 ["barrier"] = "fence",
                 ["fence_type"] = "paling",
             }).Color == new Color(0.45f, 0.30f, 0.18f) ? 1 : 0, 1, 0.1);
-        Check("barrier=gate → Unknown (узловой)",
-            BarrierSpec.Parse(new() { ["barrier"] = "gate" }).Kind ==
-            BarrierSpec.Kind.Unknown ? 1 : 0, 1, 0.1);
+        // v0.13: линейные ворота — тонкая металлическая полотнина 1.15 м
+        // (узловые gate рендерит EmitPointBarrier).
+        var gw = BarrierSpec.Parse(new() { ["barrier"] = "gate" });
+        Check("barrier=gate → Solid 1.15 м, металл",
+            (gw.Kind == BarrierSpec.Kind.Solid &&
+             Math.Abs(gw.Height - 1.15) < 0.01 &&
+             gw.MatKey == "metal") ? 1 : 0, 1, 0.1);
         Check("barrier=ditch → Unknown (канава)",
             BarrierSpec.Parse(new() { ["barrier"] = "ditch" }).Kind ==
             BarrierSpec.Kind.Unknown ? 1 : 0, 1, 0.1);

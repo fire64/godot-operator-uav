@@ -148,6 +148,16 @@ internal static class BarrierSpec
                 sp.Color = Wood;
                 sp.MatKey = "wood";
                 break;
+            case "gate":
+                // Линейные ворота: тонкая металлическая полотнина со столбами
+                // (узловые gate рендерит EmitPointBarrier).
+                sp.Kind = Kind.Solid; sp.Height = 1.15f; sp.Thickness = 0.08f;
+                sp.Color = DarkMetal; sp.MatKey = "metal"; sp.Posts = true;
+                break;
+            case "lift_gate":
+                sp.Kind = Kind.Rail; sp.Height = 0.95f; sp.Thickness = 0.06f;
+                sp.Color = DarkMetal; sp.MatKey = "metal";
+                break;
             default:
                 // gate/bollard/stile — узловые; ditch/kerb — не объёмные;
                 // tank_trap/tyres — нестандартная геометрия.
