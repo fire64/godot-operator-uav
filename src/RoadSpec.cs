@@ -35,7 +35,7 @@ internal static class RoadSpec
 
     /// <summary>Штрих разметки: 3 м штрих / 6 м пробел (период 9 м).</summary>
     public const float DashLen = 3f, GapLen = 6f;
-    public const float MarkingHalfWidth = 0.06f;
+    public const float MarkingHalfWidth = 0.10f;   // полоса 20 см (ГОСТ)
     public static readonly Color MarkingColor = new(0.80f, 0.80f, 0.78f);
     public static readonly Color SidewalkColor = new(0.58f, 0.58f, 0.57f);
 

@@ -23,8 +23,10 @@ namespace GodotOsmRender;
 public partial class Main : Node3D
 {
     // --- Параметры Этапа 1 (переопределяются переменными окружения GOR_*) ---
-    private readonly double _centerLat = EnvD("GOR_CENTER_LAT", 49.78);   // Алтай
-    private readonly double _centerLon = EnvD("GOR_CENTER_LON", 86.65);
+    // Основной полигон разработки: центр Ейска (вода, порт, парки,
+    // много разнообразных объектов OSM).
+    private readonly double _centerLat = EnvD("GOR_CENTER_LAT", 46.737291);
+    private readonly double _centerLon = EnvD("GOR_CENTER_LON", 38.288904);
     private readonly int _terrainZoom = EnvI("GOR_TERRAIN_ZOOM", 13);
     private readonly int _terrainRadius = EnvI("GOR_TERRAIN_RADIUS", 1);  // 3x3 тайла
     private readonly int _satelliteZoom = EnvI("GOR_SATELLITE_ZOOM", 15);
@@ -291,6 +293,9 @@ public partial class Main : Node3D
                 AddOsmNode(osmMeshes.Barriers, "osm_barriers", true);
             AddOsmNode(osmMeshes.Water, "osm_water");
             AddOsmNode(osmMeshes.Landuse, "osm_landuse");
+            // notimplemented.txt пишем сразу после билда: свободный полёт
+            // (GOR_FLY=1) завершается раньше «хвоста» RunAsync.
+            WriteNotImplementedLog();
             GD.Print($"[8] OSM-меши: {osmMeshes.Summary} " +
                      $"за {sw.ElapsedMilliseconds - t0} мс");
             if (_pick && _fly)
@@ -626,17 +631,7 @@ public partial class Main : Node3D
                 await CaptureTo(Path.Combine(shotDir, name + ".png"));
             }
 
-            string niPath = Path.Combine(shotDir, "notimplemented.txt");
-            int ni = NotImplementedLog.WriteTo(niPath);
-            GD.Print($"[nilog] notimplemented.txt: {ni} записей -> {niPath}");
-            // Дубль в корне проекта — виден без поиска по каталогу скриншотов.
-            try
-            {
-                string niRoot = ProjectSettings.GlobalizePath("res://notimplemented.txt");
-                NotImplementedLog.WriteTo(niRoot);
-                GD.Print($"[nilog] дубль -> {niRoot}");
-            }
-            catch { /* res:// недоступен в экспорте — есть копия в shotDir */ }
+            WriteNotImplementedLog();
             SetStatus($"Готово. Скриншоты: {shotDir}");
             GD.Print($"=== Этап 2 завершён за {sw.ElapsedMilliseconds} мс ===");
             await WaitFrames(2);
@@ -685,7 +680,9 @@ public partial class Main : Node3D
         AddChild(sun);
         _sunRef = sun;
 
-        _camera = new FreeFlyCamera { FlyEnabled = _fly, Fov = 70f, Near = 1f, Far = 60000f, Current = true };
+        // Near 0.5: глубина z-буфера — ~12 см на 1 км (было 24+); разметка,
+        // приподнятая на 0.12 м, больше не проваливается под полотно.
+        _camera = new FreeFlyCamera { FlyEnabled = _fly, Fov = 70f, Near = 0.5f, Far = 30000f, Current = true };
         AddChild(_camera);
 
         var hud = _hud = new CanvasLayer();
@@ -1689,6 +1686,28 @@ public partial class Main : Node3D
     }
 
     /// <summary>Добавляет OSM-меш (здания/дороги/вода) с материалом вершинных цветов.</summary>
+    /// <summary>Отчёт по нераспознанным тегам: каталог скриншотов + дубль
+    /// в корне проекта (res://), чтобы файл был виден без поиска.</summary>
+    private void WriteNotImplementedLog()
+    {
+        try
+        {
+            string sd = SysEnv("GOR_SHOT_DIR",
+                ProjectSettings.GlobalizePath("res://screenshots"));
+            string niPath = Path.Combine(sd, "notimplemented.txt");
+            int ni = NotImplementedLog.WriteTo(niPath);
+            GD.Print($"[nilog] notimplemented.txt: {ni} записей -> {niPath}");
+        }
+        catch { /* каталог скриншотов недоступен */ }
+        try
+        {
+            string niRoot = ProjectSettings.GlobalizePath("res://notimplemented.txt");
+            NotImplementedLog.WriteTo(niRoot);
+            GD.Print($"[nilog] дубль -> {niRoot}");
+        }
+        catch { /* res:// недоступен в экспорте — есть копия в shotDir */ }
+    }
+
     private void AddOsmNode(ArrayMesh mesh, string name, bool textured = false)
     {
         if (mesh == null) return;

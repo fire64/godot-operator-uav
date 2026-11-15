@@ -2020,7 +2020,9 @@ public static class OsmMeshBuilder
             dir = dir.Normalized();
             var perp = new Vector3(-dir.Z, 0, dir.X);
             Vector3 p = pts[i] + perp * offset;
-            p.Y = grid.SampleClamped(p.X, p.Z) + lift + 0.03f;
+            // 0.12 м над полотном: при near/far дальней камеры z-разрешение
+            // ~12 см на 1 км — линии в 3 см з-файтились и пропадали издалека.
+            p.Y = grid.SampleClamped(p.X, p.Z) + lift + 0.12f;
             c[i] = p;
         }
         return c;
