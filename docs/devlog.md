@@ -395,3 +395,45 @@ angle/direction/orientation) — согласно спецификации OSM.
 - Горно-Алтайск: барьеры:34 (33 fence + 1 wall, 10 замкнутых), +58k
   вершин, 290 мс; изолированный рендер забора (way 163700689): контур
   со столбами по рельефу.
+
+## 2026-11-15 — Этап 10: Simple 3D buildings — 6 новых форм крыш + building:part (v0.10) ✅
+
+### Запрос
+Прочитать статью wiki.openstreetmap.org «RU:Простые 3D здания», сравнить с
+рендером и добавить недостающее.
+
+### Инвентаризация (что уже было — v0.7)
+height/min_height/building:levels/building:min_level/roof:height/roof:levels/
+roof:angle, цвета building:colour/roof:colour + материалы, roof:orientation/
+roof:direction, формы flat/gabled/hipped/pyramidal/skillion/dome.
+Отсутствовало: half-hipped, gambrel, mansard, round, onion, saltbox,
+building:part=* и отношение type=building (outline/part).
+
+### Реализация
+- BuildingSpec: enum +12 значений... добавлены 6 форм с умолчаниями высоты
+  (HalfHipped как Hip, Gambrel h·0.24, Mansard h·0.20, Round span·0.30,
+  Onion span·0.45, Saltbox как Gable); ShapeFromTag: round/onion выведены
+  из Dome-арм'а в собственные формы (по вики — отдельные значения).
+- Билдеры крыш: полувальм (конёк укорочен на 0.3·торца, ушки к вершине
+  фронтона), гамбрел (перегиб 45%/50%, торец: стенка до перегиба + торец
+  верхнего ската), мансарда (полка 35%/40% + пологий верх), полуцилиндр
+  (6×6 сегментов, торцы веером), луковица (3 кольца + шпиль), saltbox
+  (конёк смещён на 25% ширины, наклонные фронтоны).
+- building:part: ways с building:part=* и member-ways type=building
+  (role=part) рендерятся как здания; outline скипается (правило вики:
+  «контур при наличии частей не берётся в расчёт»).
+- Демо GOR_TEST_ROOFS: 15 форм.
+
+### Найдено и исправлено при верификации
+- Первая вставка форм в ShapeFromTag попала ПОСЛЕ арма с
+  gambrel/mansard/saltbox → Gable (CS8510 unreachable); плюс «half-hipped»
+  не матчился (дефис нормализуется в подчёркивание). Переставлено.
+- Старые самотесты v0.7 проверяли round → Dome; по вики round — отдельная
+  форма, проверки обновлены (round → Round, onion → Onion).
+
+### Верификация
+- GOR_SELFTEST 110/110 (+16).
+- Демо: 15 домов, все формы различимы (скриншоты, фолбэков 0).
+- Город Горно-Алтайск: счётчики идентичны v0.9 (зданий 11284, 851193
+  вершин, 300 мс) — регрессии нет; изолированный рендер gabled-дома
+  (way 87104342) корректен.

@@ -21,7 +21,11 @@ using System.Globalization;
 /// </summary>
 internal static class BuildingSpec
 {
-    public enum RoofShape { Flat, Gable, Hip, Pyramid, Skillion, Dome }
+    public enum RoofShape
+    {
+        Flat, Gable, Hip, Pyramid, Skillion, Dome,
+        HalfHipped, Gambrel, Mansard, Round, Onion, Saltbox,
+    }
 
     public sealed class Spec
     {
@@ -336,9 +340,14 @@ internal static class BuildingSpec
         string s = raw.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
         return s switch
         {
-            "gabled" or "gabled2" or "gambrel" or "mansard" or "saltbox"
-                or "double_saltbox" or "quadruple_saltbox" or "sawtooth"
-                or "many" or "mixed" => RoofShape.Gable,
+            "gabled" or "gabled2" or "double_saltbox" or "quadruple_saltbox"
+                or "sawtooth" or "many" or "mixed" => RoofShape.Gable,
+            "half_hipped" or "halfhipped" => RoofShape.HalfHipped,
+            "gambrel" => RoofShape.Gambrel,
+            "mansard" or "gambrel_high" => RoofShape.Mansard,
+            "round" or "cylindrical" or "half_cylinder" => RoofShape.Round,
+            "onion" => RoofShape.Onion,
+            "saltbox" or "catslide" => RoofShape.Saltbox,
             "hipped" or "hipped2" => RoofShape.Hip,
             "pyramidal" or "pyramid" => RoofShape.Pyramid,
             "skillion" or "flat_slope" or "shed" => RoofShape.Skillion,
@@ -359,6 +368,12 @@ internal static class BuildingSpec
             RoofShape.Pyramid => Math.Clamp(span * 0.30f, 1.5f, 4f),
             RoofShape.Skillion => Math.Clamp(span * 0.12f, 0.8f, 2.5f),
             RoofShape.Dome => Math.Clamp(span * 0.32f, 1.5f, 5f),
+            RoofShape.HalfHipped => Math.Clamp(buildingH * 0.18f, 1.0f, 2.2f),
+            RoofShape.Gambrel => Math.Clamp(buildingH * 0.24f, 1.4f, 3.0f),
+            RoofShape.Mansard => Math.Clamp(buildingH * 0.20f, 1.2f, 2.6f),
+            RoofShape.Round => Math.Clamp(span * 0.30f, 1.5f, 4f),
+            RoofShape.Onion => Math.Clamp(span * 0.45f, 2.0f, 6f),
+            RoofShape.Saltbox => Math.Clamp(buildingH * 0.22f, 1.2f, 2.6f),
             _ => 0f,
         };
     }

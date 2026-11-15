@@ -68,6 +68,9 @@ OsmMeshBuilder.Build(osm, grid, frame)
           lanes: центральная штриховая (3/6 м), делители полос (lanes≥3),
           крайние сплошные у major-классов, oneway — без центральной;
           мосты — без разметки/тротуаров (палуба по хорде)
+  крыши v0.10: 12 форм roof:shape (6 новых: half-hipped/gambrel/
+          mansard/round/onion/saltbox); building:part и relation
+          type=building — outline скипается, parts с их высотами
   барьеры (v0.9): линейные barrier=* — src/BarrierSpec.cs: две
           вертикальные грани ±толщина/2 + крышка по рельефу; высота
           height → тип; цвет material → fence_type → тип; столбы заборов

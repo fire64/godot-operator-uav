@@ -1165,9 +1165,12 @@ public partial class Main : Node3D
         Check("roof:shape=hipped → Hip",
             BuildingSpec.Parse(new() { ["roof:shape"] = "hipped" }, def).Shape ==
                 BuildingSpec.RoofShape.Hip ? 1 : 0, 1, 0.1);
-        Check("roof:shape=round → Dome",
+        Check("roof:shape=round → Round (v0.10: полуцилиндр)",
             BuildingSpec.Parse(new() { ["roof:shape"] = "round" }, def).Shape ==
-                BuildingSpec.RoofShape.Dome ? 1 : 0, 1, 0.1);
+                BuildingSpec.RoofShape.Round ? 1 : 0, 1, 0.1);
+        Check("roof:shape=onion → Onion (v0.10)",
+            BuildingSpec.Parse(new() { ["roof:shape"] = "onion" }, def).Shape ==
+                BuildingSpec.RoofShape.Onion ? 1 : 0, 1, 0.1);
         Check("неизвестная форма → Flat",
             BuildingSpec.Parse(new() { ["roof:shape"] = "квантовая" }, def).Shape ==
                 BuildingSpec.RoofShape.Flat ? 1 : 0, 1, 0.1);
@@ -1419,6 +1422,67 @@ public partial class Main : Node3D
             BarrierSpec.Kind.Rail ? 1 : 0, 1, 0.1);
         Check("material без цвета → умолчание",
             BarrierSpec.MaterialColor("неизвестный") == default ? 1 : 0, 1, 0.1);
+
+        // 13) Simple 3D buildings v0.10: новые формы крыш и building:part.
+        Check("roof:shape=half-hipped",
+            BuildingSpec.ShapeFromTag("half-hipped") ==
+            BuildingSpec.RoofShape.HalfHipped ? 1 : 0, 1, 0.1);
+        Check("roof:shape=gambrel",
+            BuildingSpec.ShapeFromTag("gambrel") ==
+            BuildingSpec.RoofShape.Gambrel ? 1 : 0, 1, 0.1);
+        Check("roof:shape=mansard",
+            BuildingSpec.ShapeFromTag("mansard") ==
+            BuildingSpec.RoofShape.Mansard ? 1 : 0, 1, 0.1);
+        Check("roof:shape=round",
+            BuildingSpec.ShapeFromTag("round") ==
+            BuildingSpec.RoofShape.Round ? 1 : 0, 1, 0.1);
+        Check("roof:shape=onion",
+            BuildingSpec.ShapeFromTag("onion") ==
+            BuildingSpec.RoofShape.Onion ? 1 : 0, 1, 0.1);
+        Check("roof:shape=saltbox",
+            BuildingSpec.ShapeFromTag("saltbox") ==
+            BuildingSpec.RoofShape.Saltbox ? 1 : 0, 1, 0.1);
+        Check("roof:shape=gabled остался Gable",
+            BuildingSpec.ShapeFromTag("gabled") ==
+            BuildingSpec.RoofShape.Gable ? 1 : 0, 1, 0.1);
+        Check("half_hipped высота: 6·0.18=1.08",
+            BuildingSpec.DefaultRoofHeight(
+                BuildingSpec.RoofShape.HalfHipped, 6, 4), 1.08, 0.01);
+        Check("gambrel высота: clamp(1.44)=1.44",
+            BuildingSpec.DefaultRoofHeight(
+                BuildingSpec.RoofShape.Gambrel, 6, 4), 1.44, 0.01);
+        Check("mansard высота: 1.2",
+            BuildingSpec.DefaultRoofHeight(
+                BuildingSpec.RoofShape.Mansard, 6, 4), 1.2, 0.01);
+        Check("round высота: clamp(1.2→1.5)",
+            BuildingSpec.DefaultRoofHeight(
+                BuildingSpec.RoofShape.Round, 6, 4), 1.5, 0.01);
+        Check("onion высота: clamp(1.8→2.0)",
+            BuildingSpec.DefaultRoofHeight(
+                BuildingSpec.RoofShape.Onion, 6, 4), 2.0, 0.01);
+        Check("saltbox высота: 1.32",
+            BuildingSpec.DefaultRoofHeight(
+                BuildingSpec.RoofShape.Saltbox, 6, 4), 1.32, 0.01);
+        Check("onion roof:height=6 → 6",
+            BuildingSpec.ResolveRoofHeight(new BuildingSpec.Spec
+            {
+                Shape = BuildingSpec.RoofShape.Onion,
+                Height = 8,
+                RoofHeight = 6f,
+            }, BuildingSpec.RoofShape.Onion, 8, 4), 6, 0.01);
+        Check("building:part height=12 → 12",
+            BuildingSpec.Parse(new()
+            {
+                ["building:part"] = "yes",
+                ["height"] = "12",
+            }, new Godot.Color(0.8f, 0.8f, 0.8f)).Height, 12, 0.01);
+        Check("building:part roof:shape=onion",
+            BuildingSpec.Parse(new()
+            {
+                ["building:part"] = "yes",
+                ["roof:shape"] = "onion",
+            }, new Godot.Color(0.8f, 0.8f, 0.8f)).Shape ==
+            BuildingSpec.RoofShape.Onion ? 1 : 0, 1, 0.1);
 
         return fails;
     }
