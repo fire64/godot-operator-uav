@@ -944,20 +944,32 @@ public static class OsmMeshBuilder
             var spec = RoadSpec.Parse(tags, tags["highway"]);
             var st = new RibbonStyle(spec.FullWidth / 2f, spec.SurfaceColor,
                 spec.Lift);
+            if (System.Environment.GetEnvironmentVariable("GOR_DIAG_ROADS") == "1")
+            {
+                float g0 = grid.SampleClamped(run[0].X, run[0].Z);
+                GD.Print($"[diag] road {k}: surf={spec.SurfaceKey} " +
+                    $"col={spec.SurfaceColor} lift={spec.Lift:F2} " +
+                    $"runY={run[0].Y:F2} grid={g0:F2}");
+            }
+            acc.SetMaterial("roadsurface/" + spec.SurfaceKey);
             BuildRibbonRun(run, st, grid, acc, res, true, false);
+            acc.SetMaterial("roadsurface/concrete");
             if (spec.SidewalkLeft)
                 BuildSidewalkRun(run, 1, spec.FullWidth / 2f, spec.SwLeftWidth,
                     spec.Lift, grid, acc);
             if (spec.SidewalkRight)
                 BuildSidewalkRun(run, -1, spec.FullWidth / 2f, spec.SwRightWidth,
                     spec.Lift, grid, acc);
+            acc.SetMaterial(null);   // разметка — чистый цвет
             if (spec.Markings)
                 BuildRoadMarkings(run, spec, grid, acc);
             k++;
         }
         GD.Print($"[demo] дорог-демо: {res.RoadCount}, " +
                  $"вершин: {acc.VertCount}");
-        return acc.Commit();
+        // Текстурированный меш: у лент свои материалы (asphalt/concrete/…),
+        // пик-буфер остаётся vertex-color.
+        return CommitTextured(acc) ?? acc.Commit();
     }
 
     private static void BuildBuilding(Dictionary<string, string> tags, List<P2> outer,
