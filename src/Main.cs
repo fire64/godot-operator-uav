@@ -285,6 +285,8 @@ public partial class Main : Node3D
             osmMeshes = OsmMeshBuilder.Build(osm, grid, frame);
             AddOsmNode(osmMeshes.Buildings, "osm_buildings");
             AddOsmNode(osmMeshes.Roads, "osm_roads");
+            if (osmMeshes.Barriers != null)
+                AddOsmNode(osmMeshes.Barriers, "osm_barriers");
             AddOsmNode(osmMeshes.Water, "osm_water");
             AddOsmNode(osmMeshes.Landuse, "osm_landuse");
             GD.Print($"[8] OSM-меши: {osmMeshes.Summary} " +
@@ -430,6 +432,33 @@ public partial class Main : Node3D
         }
         else
         {
+            // Демо-сцена барьеров (GOR_TEST_BARRIERS=1): заборы/стены/
+            // изгороди разных типов и материалов.
+            if (EnvS("GOR_TEST_BARRIERS", "0") == "1")
+            {
+                var barMesh = OsmMeshBuilder.BuildDemoBarriers(
+                    grid, center.X, center.Z);
+                AddOsmNode(barMesh, "demo_barriers");
+                float gy = grid.SampleClamped(center.X, center.Z);
+                var target = new Vector3(center.X, gy + 2f, center.Z);
+                var views = new (string n, Vector3 pos)[]
+                {
+                    ("top", target + new Vector3(0f, 55f, 35f)),
+                    ("oblique", target + new Vector3(45f, 14f, 45f)),
+                };
+                foreach (var (n, pos) in views)
+                {
+                    _camera.Position = pos;
+                    _camera.LookAt(target, Vector3.Up);
+                    await WaitFrames(3);
+                    await CaptureTo(Path.Combine(shotDir, $"demo_barriers_{n}.png"));
+                }
+                SetStatus("Демо-барьеры готовы");
+                await WaitFrames(2);
+                GetTree().Quit(0);
+                return;
+            }
+
             // Демо-сцена дорог (GOR_TEST_ROADS=1): разметка/покрытия/тротуары.
             if (EnvS("GOR_TEST_ROADS", "0") == "1")
             {
@@ -506,9 +535,11 @@ public partial class Main : Node3D
             // Изолированный рендер одного объекта: облёт вокруг его AABB
             // (здание или дорога — что осталось после GOR_ONE_BUILDING).
             if (EnvS("GOR_ONE_BUILDING", "").Length > 0 &&
-                (osmMeshes?.Buildings != null || osmMeshes?.Roads != null))
+                (osmMeshes?.Buildings != null || osmMeshes?.Roads != null ||
+                 osmMeshes?.Barriers != null))
             {
-                var srcNode = osmMeshes.Buildings ?? osmMeshes.Roads;
+                var srcNode = osmMeshes.Buildings ?? osmMeshes.Roads ??
+                    osmMeshes.Barriers;
                 var bb = srcNode.GetAabb();
                 Vector3 c = bb.GetCenter();
                 float r = Math.Max(Math.Max(bb.Size.X, bb.Size.Z), 10f);
@@ -1304,6 +1335,90 @@ public partial class Main : Node3D
         Check("штрихи: 30 м = 4 штриха", OsmMeshBuilder.DashWindowsIn(0, 30), 4, 0.1);
         Check("штрихи: окно [9,12] = 1", OsmMeshBuilder.DashWindowsIn(9, 12), 1, 0.1);
         Check("штрихи: пробел [4,8] = 0", OsmMeshBuilder.DashWindowsIn(4, 8), 0, 0.1);
+
+        // 12) Барьеры по спецификации OSM (v0.9): barrier=*, material,
+        //     fence_type, height.
+        var bf = BarrierSpec.Parse(new() { ["barrier"] = "fence" });
+        Check("fence: сплошной, 1.7 м",
+            (bf.Kind == BarrierSpec.Kind.Solid &&
+             Math.Abs(bf.Height - 1.7) < 0.01 && bf.Posts) ? 1 : 0, 1, 0.1);
+        Check("fence height=2.5 → 2.5",
+            BarrierSpec.Parse(new()
+            {
+                ["barrier"] = "fence",
+                ["height"] = "2.5",
+            }).Height, 2.5, 0.01);
+        Check("height=50 → зажим 10",
+            BarrierSpec.Parse(new()
+            {
+                ["barrier"] = "wall",
+                ["height"] = "50",
+            }).Height, 10, 0.01);
+        Check("height=0.05 → игнор (мусор)",
+            BarrierSpec.Parse(new()
+            {
+                ["barrier"] = "fence",
+                ["height"] = "0.05",
+            }).Height, 1.7, 0.01);
+        var bw = BarrierSpec.Parse(new() { ["barrier"] = "wall" });
+        Check("wall: 2.0/0.3, кирпичный",
+            (Math.Abs(bw.Height - 2.0) < 0.01 &&
+             Math.Abs(bw.Thickness - 0.3) < 0.01 &&
+             bw.Color == new Color(0.55f, 0.32f, 0.22f)) ? 1 : 0, 1, 0.1);
+        var bcw = BarrierSpec.Parse(new() { ["barrier"] = "city_wall" });
+        Check("city_wall: 3.0/0.5, камень",
+            (Math.Abs(bcw.Height - 3.0) < 0.01 &&
+             Math.Abs(bcw.Thickness - 0.5) < 0.01 &&
+             bcw.Color == new Color(0.52f, 0.52f, 0.50f)) ? 1 : 0, 1, 0.1);
+        var bh = BarrierSpec.Parse(new() { ["barrier"] = "hedge" });
+        Check("hedge: изгородь, зелёный",
+            (bh.Kind == BarrierSpec.Kind.Hedge &&
+             bh.Color == new Color(0.25f, 0.42f, 0.18f)) ? 1 : 0, 1, 0.1);
+        Check("fence material=metal → сталь",
+            BarrierSpec.Parse(new()
+            {
+                ["barrier"] = "fence",
+                ["material"] = "metal",
+            }).Color == new Color(0.55f, 0.56f, 0.58f) ? 1 : 0, 1, 0.1);
+        Check("fence material=wood → дерево",
+            BarrierSpec.Parse(new()
+            {
+                ["barrier"] = "fence",
+                ["material"] = "wood",
+            }).Color == new Color(0.45f, 0.30f, 0.18f) ? 1 : 0, 1, 0.1);
+        Check("fence_type=chain_link → сталь",
+            BarrierSpec.Parse(new()
+            {
+                ["barrier"] = "fence",
+                ["fence_type"] = "chain_link",
+            }).Color == new Color(0.55f, 0.56f, 0.58f) ? 1 : 0, 1, 0.1);
+        Check("fence_type=concrete → бетон",
+            BarrierSpec.Parse(new()
+            {
+                ["barrier"] = "fence",
+                ["fence_type"] = "concrete",
+            }).Color == new Color(0.55f, 0.55f, 0.54f) ? 1 : 0, 1, 0.1);
+        Check("fence_type=paling → штакетник",
+            BarrierSpec.Parse(new()
+            {
+                ["barrier"] = "fence",
+                ["fence_type"] = "paling",
+            }).Color == new Color(0.45f, 0.30f, 0.18f) ? 1 : 0, 1, 0.1);
+        Check("barrier=gate → Unknown (узловой)",
+            BarrierSpec.Parse(new() { ["barrier"] = "gate" }).Kind ==
+            BarrierSpec.Kind.Unknown ? 1 : 0, 1, 0.1);
+        Check("barrier=ditch → Unknown (канава)",
+            BarrierSpec.Parse(new() { ["barrier"] = "ditch" }).Kind ==
+            BarrierSpec.Kind.Unknown ? 1 : 0, 1, 0.1);
+        var brw = BarrierSpec.Parse(new() { ["barrier"] = "retaining_wall" });
+        Check("retaining_wall: 1.5, бетон",
+            (Math.Abs(brw.Height - 1.5) < 0.01 &&
+             brw.Color == new Color(0.55f, 0.55f, 0.54f)) ? 1 : 0, 1, 0.1);
+        Check("guard_rail: Rail, 0.75",
+            BarrierSpec.Parse(new() { ["barrier"] = "guard_rail" }).Kind ==
+            BarrierSpec.Kind.Rail ? 1 : 0, 1, 0.1);
+        Check("material без цвета → умолчание",
+            BarrierSpec.MaterialColor("неизвестный") == default ? 1 : 0, 1, 0.1);
 
         return fails;
     }

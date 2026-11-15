@@ -38,7 +38,8 @@ public static class OsmMeshBuilder
         public ArrayMesh Roads;
         public ArrayMesh Water;
         public ArrayMesh Landuse;
-        public int BuildingCount, RoadCount, WaterCount, LanduseCount;
+        public ArrayMesh Barriers;
+        public int BuildingCount, RoadCount, WaterCount, LanduseCount, BarrierCount;
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int Bridges, PartialsClipped, PartialsDropped, TriFallbacks;
         public int Vertices;
@@ -46,7 +47,7 @@ public static class OsmMeshBuilder
         public List<OsmPickInfo> Pickables = new();
         public string Summary =>
             $"зданий:{BuildingCount} дорог:{RoadCount} вода:{WaterCount} " +
-            $"ландшафт:{LanduseCount} | мультиполигонов:{MultipolygonCount} " +
+            $"ландшафт:{LanduseCount} барьеры:{BarrierCount} | мультиполигонов:{MultipolygonCount} " +
             $"мостов:{Bridges} тоннелей-пропущено:{TunnelsSkipped} " +
             $"обрезано частичных:{PartialsClipped} отброшено:{PartialsDropped} " +
             $"разомкнутых колец:{OpenRingsSkipped} фолбэков-трианг:{TriFallbacks}, " +
@@ -166,6 +167,7 @@ public static class OsmMeshBuilder
         var res = new Result();
         var bAcc = new Acc();
         var rAcc = new Acc();
+        var barAcc = new Acc();
         var wAcc = new Acc();
         var lAcc = new Acc();
         float extent = grid.StepX * (grid.W - 1);
@@ -241,6 +243,22 @@ public static class OsmMeshBuilder
                 int s = wAcc.VertCount;
                 BuildWaterArea(ring, null, grid, wAcc, res);
                 Record(res, wAcc, s, 2, "way", w.Id, w.Tags, "water");
+            }
+            else if (w.Tags.TryGetValue("barrier", out string bar))
+            {
+                // Линейные барьеры (v0.9): заборы, стены, изгороди.
+                var spec = BarrierSpec.Parse(w.Tags);
+                if (spec.Kind == BarrierSpec.Kind.Unknown) continue;
+                var pts = new List<double[]>(w.Geometry);
+                if (pts.Count > 3 && pts[0][0] == pts[^1][0] &&
+                    pts[0][1] == pts[^1][1])
+                    pts.Add(pts[0]); // замкнутый контур — замыкаем
+                var runs = ClipToWorldRuns(pts.ToArray(), frame, extent);
+                int s = barAcc.VertCount;
+                foreach (var run in runs)
+                    BuildBarrierRun(run, spec, grid, barAcc);
+                res.BarrierCount++;
+                Record(res, barAcc, s, 4, "way", w.Id, w.Tags, "barrier");
             }
             else if (LanduseStyle(w.Tags, out Color col))
             {
@@ -336,7 +354,9 @@ public static class OsmMeshBuilder
         res.Roads = rAcc.Commit();
         res.Water = wAcc.Commit();
         res.Landuse = lAcc.Commit();
-        res.Vertices = bAcc.VertCount + rAcc.VertCount + wAcc.VertCount + lAcc.VertCount;
+        res.Barriers = barAcc.Commit();
+        res.Vertices = bAcc.VertCount + rAcc.VertCount + wAcc.VertCount +
+            lAcc.VertCount + barAcc.VertCount;
         return res;
     }
 
@@ -651,6 +671,53 @@ public static class OsmMeshBuilder
         }
         GD.Print($"[demo] зданий-демо: {res.BuildingCount}, " +
                  $"фолбэков: {res.TriFallbacks}");
+        return acc.Commit();
+    }
+
+    /// <summary>Демо-сцена барьеров (GOR_TEST_BARRIERS=1): параллельные
+    /// участки заборов/стен/изгородей с разными материалами и высотами.</summary>
+    public static ArrayMesh BuildDemoBarriers(TerrainData grid, float cx, float cz)
+    {
+        var acc = new Acc();
+        var res = new Result();
+        var demos = new (string tags, int len)[]
+        {
+            ("barrier|fence", 70),
+            ("barrier|fence,material|metal", 70),
+            ("barrier|fence,fence_type|chain_link,height|2.2", 70),
+            ("barrier|fence,fence_type|concrete,height|2.5", 70),
+            ("barrier|wall,material|brick,height|2.4", 70),
+            ("barrier|city_wall,height|4", 70),
+            ("barrier|hedge,height|1.8", 70),
+            ("barrier|retaining_wall,height|2", 70),
+            ("barrier|guard_rail", 70),
+            ("barrier|fence,height|1.2,material|wood", 70),
+        };
+
+        int k = 0;
+        foreach (var (tagsRaw, len) in demos)
+        {
+            var tags = new Dictionary<string, string>();
+            foreach (string kv in tagsRaw.Split(','))
+            {
+                string[] pr = kv.Split('|');
+                tags[pr[0]] = pr[1];
+            }
+            float z = cz + (k - (demos.Length - 1) / 2.0f) * 9f;
+            var run = new List<Vector3>();
+            for (int i = 0; i <= 14; i++)
+            {
+                float x = cx - len / 2 + len * i / 14f;
+                float zz = z + (float)Math.Sin(i / 14.0 * Math.PI) * 1.5f;
+                run.Add(new Vector3(x, grid.SampleClamped(x, zz), zz));
+            }
+            var spec = BarrierSpec.Parse(tags);
+            if (spec.Kind != BarrierSpec.Kind.Unknown)
+                BuildBarrierRun(run, spec, grid, acc);
+            k++;
+        }
+        GD.Print($"[demo] барьеров-демо: {res.BarrierCount}, " +
+                 $"вершин: {acc.VertCount}");
         return acc.Commit();
     }
 
@@ -1471,6 +1538,96 @@ public static class OsmMeshBuilder
             var b = new Vector3(inner[i + 1].X, grid.SampleClamped(inner[i + 1].X, inner[i + 1].Z) + lift, inner[i + 1].Z);
             acc.Tri(a, Vector3.Up, b, Vector3.Up, inner[i + 1], Vector3.Up, RoadSpec.SidewalkColor.Darkened(0.15f));
             acc.Tri(a, Vector3.Up, inner[i + 1], Vector3.Up, inner[i], Vector3.Up, RoadSpec.SidewalkColor.Darkened(0.15f));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Барьеры (v0.9): вертикальные полотна/стены/изгороди по рельефу.
+    // ------------------------------------------------------------------
+
+    /// <summary>Барьер: две вертикальные стенки (±толщина/2) + верхняя
+    /// крышка; высота от рельефа; для заборов — столбы через PostSpacing.</summary>
+    private static void BuildBarrierRun(List<Vector3> pts, BarrierSpec.Spec spec,
+        TerrainData grid, Acc acc)
+    {
+        int m = pts.Count;
+        if (m < 2 || spec.Kind == BarrierSpec.Kind.Unknown) return;
+        float half = spec.Thickness / 2f;
+        float h = spec.Height;
+        var bl = new Vector3[m];   // основание, сторона +half
+        var tl = new Vector3[m];   // верх, сторона +half
+        var br = new Vector3[m];   // основание, сторона −half
+        var tr = new Vector3[m];   // верх, сторона −half
+        for (int i = 0; i < m; i++)
+        {
+            Vector3 prev = pts[Math.Max(i - 1, 0)];
+            Vector3 next = pts[Math.Min(i + 1, m - 1)];
+            var dir = next - prev;
+            if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X) * half;
+            Vector3 p = pts[i];
+            float yl = grid.SampleClamped(p.X + perp.X, p.Z + perp.Z);
+            float yr = grid.SampleClamped(p.X - perp.X, p.Z - perp.Z);
+            bl[i] = new Vector3(p.X + perp.X, yl, p.Z + perp.Z);
+            tl[i] = new Vector3(p.X + perp.X, yl + h, p.Z + perp.Z);
+            br[i] = new Vector3(p.X - perp.X, yr, p.Z - perp.Z);
+            tr[i] = new Vector3(p.X - perp.X, yr + h, p.Z - perp.Z);
+        }
+        Color cap = spec.Color.Lightened(0.10f);
+        for (int i = 0; i < m - 1; i++)
+        {
+            // Две вертикальные грани + крышка (CullMode выключен).
+            acc.Tri(bl[i], Vector3.Up, bl[i + 1], Vector3.Up,
+                tl[i + 1], Vector3.Up, spec.Color);
+            acc.Tri(bl[i], Vector3.Up, tl[i + 1], Vector3.Up,
+                tl[i], Vector3.Up, spec.Color);
+            acc.Tri(br[i], Vector3.Up, br[i + 1], Vector3.Up,
+                tr[i + 1], Vector3.Up, spec.Color);
+            acc.Tri(br[i], Vector3.Up, tr[i + 1], Vector3.Up,
+                tr[i], Vector3.Up, spec.Color);
+            acc.Tri(tl[i], Vector3.Up, tl[i + 1], Vector3.Up,
+                tr[i + 1], Vector3.Up, cap);
+            acc.Tri(tl[i], Vector3.Up, tr[i + 1], Vector3.Up,
+                tr[i], Vector3.Up, cap);
+        }
+
+        if (spec.Posts)
+        {
+            // Столбы по накопленной длине, чуть выше полотна.
+            double cum = 0, nextPost = 0;
+            for (int i = 0; i + 1 < m; i++)
+            {
+                double seg = new Vector2(pts[i + 1].X, pts[i + 1].Z)
+                    .DistanceTo(new Vector2(pts[i].X, pts[i].Z));
+                while (nextPost <= cum + seg)
+                {
+                    double t = seg > 1e-6 ? (nextPost - cum) / seg : 0;
+                    var pp = Lerp(pts[i], pts[i + 1], (float)t);
+                    EmitPost(pp, grid, spec, acc);
+                    nextPost += BarrierSpec.PostSpacing;
+                }
+                cum += seg;
+            }
+            EmitPost(pts[^1], grid, spec, acc);
+        }
+    }
+
+    private static void EmitPost(Vector3 p, TerrainData grid,
+        BarrierSpec.Spec spec, Acc acc)
+    {
+        float s = BarrierSpec.PostSide / 2f;
+        float baseY = grid.SampleClamped(p.X, p.Z);
+        float topY = baseY + spec.Height + BarrierSpec.PostExtra;
+        var col = spec.Color.Darkened(0.2f);
+        foreach (var (dx, dz) in new[] { (s, 0f), (-s, 0f), (0f, s), (0f, -s) })
+        {
+            var a = new Vector3(p.X + dx, baseY, p.Z + dz);
+            var b = new Vector3(p.X + dx, topY, p.Z + dz);
+            var c = new Vector3(p.X - dx, topY, p.Z - dz);
+            var d = new Vector3(p.X - dx, baseY, p.Z - dz);
+            acc.Tri(a, Vector3.Up, b, Vector3.Up, c, Vector3.Up, col);
+            acc.Tri(a, Vector3.Up, c, Vector3.Up, d, Vector3.Up, col);
         }
     }
 
