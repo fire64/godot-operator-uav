@@ -430,6 +430,49 @@ public partial class Main : Node3D
         }
         else
         {
+            // Демо-сцена дорог (GOR_TEST_ROADS=1): разметка/покрытия/тротуары.
+            if (EnvS("GOR_TEST_ROADS", "0") == "1")
+            {
+                var roadsMesh = OsmMeshBuilder.BuildDemoRoads(
+                    grid, center.X, center.Z);
+                AddOsmNode(roadsMesh, "demo_roads");
+                float gy = grid.SampleClamped(center.X, center.Z);
+                var target = new Vector3(center.X, gy + 2f, center.Z);
+                // Дорожка №3 (sidewalk=both, i=2 → z = center −24) и №8
+                // (asphalt со штриховой, i=7 → z = center +56); длина 110 м.
+                var views = new (string n, Vector3 pos, Vector3 tgt)[]
+                {
+                    ("top", target + new Vector3(0f, 150f, 25f), target),
+                    ("oblique", target + new Vector3(110f, 45f, 130f), target),
+                    ("drive_sw", new Vector3(center.X - 70f, gy + 5f,
+                        center.Z - 27f), new Vector3(center.X + 55f, gy,
+                        center.Z - 24f)),
+                    ("drive_dash", new Vector3(center.X - 70f, gy + 5f,
+                        center.Z + 53f), new Vector3(center.X + 55f, gy,
+                        center.Z + 56f)),
+                };
+                foreach (var (n, pos, tgt) in views)
+                {
+                    // «drive_*»: высота по рельефу в точке камеры и цели
+                    // (демо-ряд пересекает склон — фиксированная высота уходит
+                    // под дорогу).
+                    Vector3 p = pos, t = tgt;
+                    if (n.StartsWith("drive_"))
+                    {
+                        p.Y = grid.SampleClamped(p.X, p.Z) + 4.5f;
+                        t.Y = grid.SampleClamped(t.X, t.Z) + 0.5f;
+                    }
+                    _camera.Position = p;
+                    _camera.LookAt(t, Vector3.Up);
+                    await WaitFrames(3);
+                    await CaptureTo(Path.Combine(shotDir, $"demo_roads_{n}.png"));
+                }
+                SetStatus("Демо-дороги готовы");
+                await WaitFrames(2);
+                GetTree().Quit(0);
+                return;
+            }
+
             // Демо-сцена крыш (GOR_TEST_ROOFS=1): ряд зданий со всеми формами
             // roof:shape и разными цветами/материалами/min_height.
             if (EnvS("GOR_TEST_ROOFS", "0") == "1")
@@ -460,11 +503,13 @@ public partial class Main : Node3D
                 return;
             }
 
-            // Изолированный рендер одного здания: облёт вокруг его AABB.
+            // Изолированный рендер одного объекта: облёт вокруг его AABB
+            // (здание или дорога — что осталось после GOR_ONE_BUILDING).
             if (EnvS("GOR_ONE_BUILDING", "").Length > 0 &&
-                osmMeshes?.Buildings != null)
+                (osmMeshes?.Buildings != null || osmMeshes?.Roads != null))
             {
-                var bb = osmMeshes.Buildings.GetAabb();
+                var srcNode = osmMeshes.Buildings ?? osmMeshes.Roads;
+                var bb = srcNode.GetAabb();
                 Vector3 c = bb.GetCenter();
                 float r = Math.Max(Math.Max(bb.Size.X, bb.Size.Z), 10f);
                 var angles = new (string n, Vector3 dir)[]
@@ -1135,6 +1180,130 @@ public partial class Main : Node3D
         Check("пустые теги → Flat, 5 м",
             (BuildingSpec.Parse(new(), def).Shape == BuildingSpec.RoofShape.Flat &&
              Math.Abs(BuildingSpec.Parse(new(), def).Height - 5) < 0.01) ? 1 : 0, 1, 0.1);
+
+        // 11) Теги дорог по спецификации OSM (v0.8): ширина, полосы,
+        //     покрытие, тротуары, разметка.
+        Check("width=8 → полная ширина",
+            RoadSpec.Parse(new()
+            {
+                ["highway"] = "primary",
+                ["width"] = "8",
+            }, "primary").FullWidth, 8, 0.05);
+        Check("width=\"8 m\" → 8",
+            RoadSpec.Parse(new()
+            {
+                ["highway"] = "residential",
+                ["width"] = "8 m",
+            }, "residential").FullWidth, 8, 0.05);
+        Check("motorway без тегов → 12 м",
+            RoadSpec.Parse(new() { ["highway"] = "motorway" }, "motorway").FullWidth,
+            12, 0.05);
+        Check("motorway: разметка по умолчанию",
+            RoadSpec.Parse(new() { ["highway"] = "motorway" }, "motorway").Markings
+                ? 1 : 0, 1, 0.1);
+        var rsLanes = RoadSpec.Parse(new()
+        {
+            ["highway"] = "residential",
+            ["lanes"] = "3",
+        }, "residential");
+        Check("lanes=3 → 3·3.5+1 = 11.5 м", rsLanes.FullWidth, 11.5, 0.05);
+        Check("lanes=3 → Lanes=3", rsLanes.Lanes, 3, 0.1);
+        var rsPrim = RoadSpec.Parse(new() { ["highway"] = "primary" }, "primary");
+        Check("primary: центральная штриховая",
+            rsPrim.Lines.Any(x => x.Offset == 0 && x.Dashed) ? 1 : 0, 1, 0.1);
+        Check("primary: две крайние сплошные",
+            rsPrim.Lines.Count(x => !x.Dashed), 2, 0.1);
+        var rs4l = RoadSpec.Parse(new()
+        {
+            ["highway"] = "primary",
+            ["lanes"] = "4",
+        }, "primary");
+        Check("lanes=4: два штриховых делителя",
+            rs4l.Lines.Count(x => x.Dashed && x.Offset != 0), 2, 0.1);
+        Check("lanes=4: делитель на 3.6 м",
+            rs4l.Lines.Where(x => x.Offset > 1).Min(x => x.Offset), 3.6, 0.15);
+        Check("lane_markings=no → нет разметки",
+            RoadSpec.Parse(new()
+            {
+                ["highway"] = "residential",
+                ["lane_markings"] = "no",
+            }, "residential").Markings ? 1 : 0, 0, 0.1);
+        Check("lane_markings=yes на service → есть",
+            RoadSpec.Parse(new()
+            {
+                ["highway"] = "service",
+                ["lane_markings"] = "yes",
+            }, "service").Markings ? 1 : 0, 1, 0.1);
+        Check("footway: без разметки",
+            RoadSpec.Parse(new() { ["highway"] = "footway" }, "footway").Markings
+                ? 1 : 0, 0, 0.1);
+        var rsOne = RoadSpec.Parse(new()
+        {
+            ["highway"] = "secondary",
+            ["oneway"] = "yes",
+            ["lanes"] = "3",
+        }, "secondary");
+        Check("oneway: без центральной линии",
+            rsOne.Lines.Any(x => x.Offset == 0) ? 1 : 0, 0, 0.1);
+        Check("oneway lanes=3: два делителя",
+            rsOne.Lines.Count(x => x.Dashed), 2, 0.1);
+        CheckTag("surface=asphalt → цвет",
+            RoadSpec.Parse(new()
+            {
+                ["highway"] = "residential",
+                ["surface"] = "asphalt",
+            }, "residential").SurfaceColor, new Color(0.23f, 0.23f, 0.26f));
+        CheckTag("track surface=gravel → цвет",
+            RoadSpec.Parse(new()
+            {
+                ["highway"] = "track",
+                ["surface"] = "gravel",
+            }, "track").SurfaceColor, new Color(0.55f, 0.48f, 0.38f));
+        CheckTag("surface=cobblestone → цвет",
+            RoadSpec.Parse(new()
+            {
+                ["highway"] = "service",
+                ["surface"] = "cobblestone",
+            }, "service").SurfaceColor, new Color(0.42f, 0.40f, 0.38f));
+        CheckTag("неизвестный surface → цвет класса",
+            RoadSpec.Parse(new()
+            {
+                ["highway"] = "residential",
+                ["surface"] = "ёжик",
+            }, "residential").SurfaceColor, new Color(0.38f, 0.38f, 0.40f));
+        var rsSwB = RoadSpec.Parse(new()
+        {
+            ["highway"] = "residential",
+            ["sidewalk"] = "both",
+        }, "residential");
+        Check("sidewalk=both → обе стороны",
+            rsSwB.SidewalkLeft && rsSwB.SidewalkRight ? 1 : 0, 1, 0.1);
+        var rsSwL = RoadSpec.Parse(new()
+        {
+            ["highway"] = "residential",
+            ["sidewalk"] = "left",
+        }, "residential");
+        Check("sidewalk=left → только лево",
+            rsSwL.SidewalkLeft && !rsSwL.SidewalkRight ? 1 : 0, 1, 0.1);
+        var rsSwR = RoadSpec.Parse(new()
+        {
+            ["highway"] = "residential",
+            ["sidewalk:right"] = "yes",
+            ["sidewalk:right:width"] = "2.5",
+        }, "residential");
+        Check("sidewalk:right → только право",
+            !rsSwR.SidewalkLeft && rsSwR.SidewalkRight ? 1 : 0, 1, 0.1);
+        Check("sidewalk:right:width=2.5", rsSwR.SwRightWidth, 2.5, 0.05);
+        var rsSwSep = RoadSpec.Parse(new()
+        {
+            ["highway"] = "residential",
+            ["sidewalk"] = "separate",
+        }, "residential");
+        Check("sidewalk=separate → без тротуаров",
+            rsSwSep.SidewalkLeft || rsSwSep.SidewalkRight ? 1 : 0, 0, 0.1);
+        Check("штрихи: 30 м = 4 штриха", OsmMeshBuilder.DashWindowsIn(0, 30), 4, 0.1);
+        Check("штрихи: окно [9,12] = 1", OsmMeshBuilder.DashWindowsIn(9, 12), 1, 0.1);
+        Check("штрихи: пробел [4,8] = 0", OsmMeshBuilder.DashWindowsIn(4, 8), 0, 0.1);
 
         return fails;
     }

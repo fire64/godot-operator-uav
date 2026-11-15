@@ -191,9 +191,28 @@ public static class OsmMeshBuilder
                 if (IsTunnel(w.Tags)) { res.TunnelsSkipped++; continue; }
                 bool bridge = IsBridge(w.Tags);
                 var runs = ClipToWorldRuns(w.Geometry, frame, extent);
+                var rspec = RoadSpec.Parse(w.Tags, hw);
+                var st = new RibbonStyle(rspec.FullWidth / 2f,
+                    rspec.SurfaceColor, rspec.Lift);
                 int s = rAcc.VertCount;
                 foreach (var run in runs)
-                    BuildRibbonRun(run, RoadStyle(hw), grid, rAcc, res, true, bridge);
+                {
+                    BuildRibbonRun(run, st, grid, rAcc, res, true, bridge);
+                    if (!bridge)
+                    {
+                        // Тротуары по sidewalk / sidewalk:both|left|right.
+                        float half = rspec.FullWidth / 2f;
+                        if (rspec.SidewalkLeft)
+                            BuildSidewalkRun(run, 1, half, rspec.SwLeftWidth,
+                                rspec.Lift, grid, rAcc);
+                        if (rspec.SidewalkRight)
+                            BuildSidewalkRun(run, -1, half, rspec.SwRightWidth,
+                                rspec.Lift, grid, rAcc);
+                        // Разметка по lane_markings / lanes (v0.8).
+                        if (rspec.Markings)
+                            BuildRoadMarkings(run, rspec, grid, rAcc);
+                    }
+                }
                 Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "road");
             }
             else if (w.Tags.TryGetValue("waterway", out string ww))
@@ -632,6 +651,61 @@ public static class OsmMeshBuilder
         }
         GD.Print($"[demo] зданий-демо: {res.BuildingCount}, " +
                  $"фолбэков: {res.TriFallbacks}");
+        return acc.Commit();
+    }
+
+    /// <summary>Демо-сцена дорог (GOR_TEST_ROADS=1): параллельные тестовые
+    /// участки с разной разметкой/покрытием/тротуарами для визуальной
+    /// проверки разбора тегов v0.8.</summary>
+    public static ArrayMesh BuildDemoRoads(TerrainData grid, float cx, float cz)
+    {
+        var acc = new Acc();
+        var res = new Result();
+        var demos = new (string tags, int len)[]
+        {
+            ("highway|primary,lanes|4,surface|concrete", 110),
+            ("highway|motorway,lanes|4", 110),
+            ("highway|residential,lanes|3,lane_markings|yes,sidewalk|both", 110),
+            ("highway|secondary,oneway|yes,lanes|3,lane_markings|yes", 110),
+            ("highway|residential,sidewalk|left,surface|paving_stones", 110),
+            ("highway|track,surface|ground", 110),
+            ("highway|service,surface|cobblestone", 110),
+            ("highway|residential,surface|asphalt", 110),
+        };
+
+        int k = 0;
+        foreach (var (tagsRaw, len) in demos)
+        {
+            var tags = new Dictionary<string, string>();
+            foreach (string kv in tagsRaw.Split(','))
+            {
+                string[] pr = kv.Split('|');
+                tags[pr[0]] = pr[1];
+            }
+            float z = cz + (k - (demos.Length - 1) / 2.0f) * 16f;
+            var run = new List<Vector3>();
+            for (int i = 0; i <= 26; i++)
+            {
+                float x = cx - len / 2 + len * i / 26f;
+                float zz = z + (float)Math.Sin(i / 26.0 * Math.PI) * 2.5f;
+                run.Add(new Vector3(x, grid.SampleClamped(x, zz), zz));
+            }
+            var spec = RoadSpec.Parse(tags, tags["highway"]);
+            var st = new RibbonStyle(spec.FullWidth / 2f, spec.SurfaceColor,
+                spec.Lift);
+            BuildRibbonRun(run, st, grid, acc, res, true, false);
+            if (spec.SidewalkLeft)
+                BuildSidewalkRun(run, 1, spec.FullWidth / 2f, spec.SwLeftWidth,
+                    spec.Lift, grid, acc);
+            if (spec.SidewalkRight)
+                BuildSidewalkRun(run, -1, spec.FullWidth / 2f, spec.SwRightWidth,
+                    spec.Lift, grid, acc);
+            if (spec.Markings)
+                BuildRoadMarkings(run, spec, grid, acc);
+            k++;
+        }
+        GD.Print($"[demo] дорог-демо: {res.RoadCount}, " +
+                 $"вершин: {acc.VertCount}");
         return acc.Commit();
     }
 
@@ -1237,6 +1311,167 @@ public static class OsmMeshBuilder
 
         if (isRoad) res.RoadCount++;
         else res.WaterCount++;
+    }
+
+    // ------------------------------------------------------------------
+    // Разметка и тротуары (v0.8): RoadSpec — теги lane_markings/lanes/
+    // width/surface/sidewalk. Мосты пропускаются (палуба по хорде).
+    // ------------------------------------------------------------------
+
+    /// <summary>Точки линии разметки: смещение offset от оси (+влево),
+    /// высота — рельеф + подъём дороги + 0.03 (чуть над покрытием).</summary>
+    private static Vector3[] MarkingCenterline(List<Vector3> pts, float offset,
+        TerrainData grid, float lift)
+    {
+        int m = pts.Count;
+        var c = new Vector3[m];
+        for (int i = 0; i < m; i++)
+        {
+            Vector3 prev = pts[Math.Max(i - 1, 0)];
+            Vector3 next = pts[Math.Min(i + 1, m - 1)];
+            var dir = next - prev;
+            if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X);
+            Vector3 p = pts[i] + perp * offset;
+            p.Y = grid.SampleClamped(p.X, p.Z) + lift + 0.03f;
+            c[i] = p;
+        }
+        return c;
+    }
+
+    /// <summary>Сплошная линия: лента 0.12 м вдоль centerline.</summary>
+    private static void EmitSolidLine(Vector3[] c, Color col, Acc acc)
+    {
+        for (int i = 0; i + 1 < c.Length; i++)
+        {
+            var a = c[i];
+            var b = c[i + 1];
+            var dir = b - a;
+            if (dir.LengthSquared() < 1e-8f) continue;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X) *
+                RoadSpec.MarkingHalfWidth;
+            acc.TriUpN(a - perp, b - perp, b + perp, col);
+            acc.TriUpN(a - perp, b + perp, a + perp, col);
+        }
+    }
+
+    /// <summary>Число штрихов на отрезке [s0, s1] накопленной длины
+    /// (период DashLen+GapLen) — чистая функция, покрывается selftest.</summary>
+    internal static int DashWindowsIn(double s0, double s1)
+    {
+        float period = RoadSpec.DashLen + RoadSpec.GapLen;
+        int count = 0;
+        long k = (long)Math.Floor(s0 / period);
+        while (k * period < s1)
+        {
+            double a0 = Math.Max(s0, k * period);
+            double a1 = Math.Min(s1, k * period + RoadSpec.DashLen);
+            if (a1 - a0 > 0.05) count++;
+            k++;
+        }
+        return count;
+    }
+
+    /// <summary>Штриховая линия: окна «штрих» по накопленной длине,
+    /// период DashLen+GapLen.</summary>
+    private static int EmitDashedLine(Vector3[] c, double[] cum, Color col, Acc acc)
+    {
+        float period = RoadSpec.DashLen + RoadSpec.GapLen;
+        int emitted = 0;
+        for (int i = 0; i + 1 < c.Length; i++)
+        {
+            double s0 = cum[i], s1 = cum[i + 1];
+            double len = s1 - s0;
+            if (len < 1e-6f) continue;
+            var dir = c[i + 1] - c[i];
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X) * RoadSpec.MarkingHalfWidth;
+
+            long k = (long)Math.Floor(s0 / period);
+            while (k * period < s1)
+            {
+                double w0 = k * period, w1 = w0 + RoadSpec.DashLen;
+                double a0 = Math.Max(s0, w0), a1 = Math.Min(s1, w1);
+                if (a1 - a0 > 0.05)
+                {
+                    double t0 = (a0 - s0) / len, t1 = (a1 - s0) / len;
+                    var pa = Lerp(c[i], c[i + 1], (float)t0);
+                    var pb = Lerp(c[i], c[i + 1], (float)t1);
+                    acc.TriUpN(pa - perp, pb - perp, pb + perp, col);
+                    acc.TriUpN(pa - perp, pb + perp, pa + perp, col);
+                    emitted++;
+                }
+                k++;
+            }
+        }
+        return emitted;
+    }
+
+    private static Vector3 Lerp(Vector3 a, Vector3 b, float t) =>
+        new(a.X + (b.X - a.X) * t, a.Y + (b.Y - a.Y) * t, a.Z + (b.Z - a.Z) * t);
+
+    /// <summary>Кумулятивная длина по осевым точкам дороги.</summary>
+    private static double[] CumulativeLength(List<Vector3> pts)
+    {
+        var cum = new double[pts.Count];
+        for (int i = 1; i < pts.Count; i++)
+            cum[i] = cum[i - 1] +
+                new Vector2(pts[i].X, pts[i].Z)
+                    .DistanceTo(new Vector2(pts[i - 1].X, pts[i - 1].Z));
+        return cum;
+    }
+
+    /// <summary>Разметка дороги: все линии спека (мосты пропускаются).</summary>
+    private static void BuildRoadMarkings(List<Vector3> run, RoadSpec.Spec spec,
+        TerrainData grid, Acc acc)
+    {
+        var cum = CumulativeLength(run);
+        foreach (var (offset, dashed) in spec.Lines)
+        {
+            var c = MarkingCenterline(run, offset, grid, spec.Lift);
+            if (dashed) EmitDashedLine(c, cum, RoadSpec.MarkingColor, acc);
+            else EmitSolidLine(c, RoadSpec.MarkingColor, acc);
+        }
+    }
+
+    /// <summary>Тротуар: полоса вдоль дороги на стороне side (+1 лево,
+    /// −1 право) от кромки проезда (halfRoad) наружу шириной width;
+    /// приподнята на 0.12 м, с бордюром-ступенькой у проезда.</summary>
+    private static void BuildSidewalkRun(List<Vector3> pts, int side,
+        float halfRoad, float width, float lift, TerrainData grid, Acc acc)
+    {
+        int m = pts.Count;
+        if (m < 2 || width <= 0.05f) return;
+        float swLift = lift + 0.12f;
+        var inner = new Vector3[m];
+        var outer = new Vector3[m];
+        for (int i = 0; i < m; i++)
+        {
+            Vector3 prev = pts[Math.Max(i - 1, 0)];
+            Vector3 next = pts[Math.Min(i + 1, m - 1)];
+            var dir = next - prev;
+            if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X);
+            Vector3 pin = pts[i] + perp * (side * halfRoad);
+            Vector3 pout = pts[i] + perp * (side * (halfRoad + width));
+            pin.Y = grid.SampleClamped(pin.X, pin.Z) + swLift;
+            pout.Y = grid.SampleClamped(pout.X, pout.Z) + swLift;
+            inner[i] = pin;
+            outer[i] = pout;
+        }
+        for (int i = 0; i < m - 1; i++)
+        {
+            acc.TriUpN(inner[i], inner[i + 1], outer[i + 1], RoadSpec.SidewalkColor);
+            acc.TriUpN(inner[i], outer[i + 1], outer[i], RoadSpec.SidewalkColor);
+            // бордюр: вертикальная ступенька от покрытия к тротуару
+            var a = new Vector3(inner[i].X, grid.SampleClamped(inner[i].X, inner[i].Z) + lift, inner[i].Z);
+            var b = new Vector3(inner[i + 1].X, grid.SampleClamped(inner[i + 1].X, inner[i + 1].Z) + lift, inner[i + 1].Z);
+            acc.Tri(a, Vector3.Up, b, Vector3.Up, inner[i + 1], Vector3.Up, RoadSpec.SidewalkColor.Darkened(0.15f));
+            acc.Tri(a, Vector3.Up, inner[i + 1], Vector3.Up, inner[i], Vector3.Up, RoadSpec.SidewalkColor.Darkened(0.15f));
+        }
     }
 
     // ------------------------------------------------------------------
