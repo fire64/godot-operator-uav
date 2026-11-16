@@ -62,6 +62,14 @@ public partial class Main : Node3D
     private TerrainData _gridRef;
     private float _extentRef;
     private DirectionalLight3D _sunRef;   // для адаптивной дистанции теней
+    private static readonly bool Night =
+        SysEnv("GOR_NIGHT", "") is "1" or "true" or "yes";   // Ф5.3
+    private static readonly string SceneSaveDir =
+        NormSceneDir(SysEnv("GOR_SCENE_SAVE", ""));          // Ф5.2
+    private static readonly string SceneLoadDir =
+        NormSceneDir(SysEnv("GOR_SCENE_LOAD", ""));          // Ф5.2
+    private readonly List<Vector3> _cachedLamps = new();
+    private int _cachedLabels;
     private double _westRef, _eastRef, _northRef, _southRef;
     private string _shotDirRef;
 
@@ -222,9 +230,23 @@ public partial class Main : Node3D
         GD.Print($"[dbg] surface_count={mesh.GetSurfaceCount()} aabb_pos={mesh.GetAabb().Position} " +
                  $"aabb_size={mesh.GetAabb().Size}");
 
+        // --- 6.5 Ф5.2: быстрая загрузка сцены из кеша (GOR_SCENE_LOAD) ---
+        bool sceneLoaded = false;
+        long cachedVerts = 0;
+        if (SceneLoadDir.Length > 0)
+        {
+            t0 = sw.ElapsedMilliseconds;
+            sceneLoaded = LoadSceneCache(SceneLoadDir, out cachedVerts,
+                out _);
+            if (sceneLoaded)
+                GD.Print($"[7] сцена из кеша {SceneLoadDir}: вершин " +
+                    $"{cachedVerts} за {sw.ElapsedMilliseconds - t0} мс " +
+                    "(OSM/билд пропущены)");
+        }
+
         // --- 7. OSM-данные: Overpass (несколько инстансов) -> OSM API, дисковый кэш ---
         OsmData osm = null;
-        if (!_noOsm)
+        if (!_noOsm && !sceneLoaded)
         {
             t0 = sw.ElapsedMilliseconds;
             var osmBbox = new OsmBBox(south, west, north, east);
@@ -287,9 +309,17 @@ public partial class Main : Node3D
                 Scale = Math.Cos(_centerLat * Math.PI / 180.0),
             };
             osmMeshes = OsmMeshBuilder.Build(osm, grid, frame);
-            AddOsmNode(osmMeshes.Buildings, "osm_buildings", true);
-            AddOsmNode(osmMeshes.Roads, "osm_roads", true);
-            if (osmMeshes.Barriers != null)
+            if (osmMeshes.BuildingChunks != null)
+                AddChunkNodes(osmMeshes.BuildingChunks, "osm_buildings");
+            else
+                AddOsmNode(osmMeshes.Buildings, "osm_buildings", true);
+            if (osmMeshes.RoadChunks != null)
+                AddChunkNodes(osmMeshes.RoadChunks, "osm_roads");
+            else
+                AddOsmNode(osmMeshes.Roads, "osm_roads", true);
+            if (osmMeshes.BarrierChunks != null)
+                AddChunkNodes(osmMeshes.BarrierChunks, "osm_barriers");
+            else if (osmMeshes.Barriers != null)
                 AddOsmNode(osmMeshes.Barriers, "osm_barriers", true);
             AddOsmNode(osmMeshes.Water, "osm_water");
             AddOsmNode(osmMeshes.Landuse, "osm_landuse");
@@ -317,7 +347,7 @@ public partial class Main : Node3D
 
         // --- 9. Подписи (Label3D): города/пики из узлов OSM (этап 3) ---
         int labelCount = 0;
-        if (osm != null && !_noLabels)
+        if (osm != null && !sceneLoaded && !_noLabels)
         {
             t0 = sw.ElapsedMilliseconds;
             List<Vector3> labelVerts = _pick && _fly ? new List<Vector3>() : null;
@@ -343,6 +373,18 @@ public partial class Main : Node3D
         float extent = grid.StepX * (grid.W - 1);
         var center = new Vector3(extent / 2f, 0, extent / 2f);
         center.Y = grid.SampleClamped(center.X, center.Z);
+
+        // Ф5.2: сохранение сцены; Ф5.3: ночные источники света у фонарей.
+        if (SceneSaveDir.Length > 0 && osmMeshes != null)
+            SaveSceneCache(SceneSaveDir, osmMeshes);
+        if (Night)
+        {
+            var lampPos = sceneLoaded
+                ? _cachedLamps
+                : osmMeshes?.LampHeads ?? new List<Vector3>();
+            int nl = AddNightLights(lampPos, center);
+            GD.Print($"[9b] ночной режим: источников света {nl}");
+        }
 
         // Диагностика: простой красный плоский меш над центром ландшафта
         if (EnvS("GOR_TESTPLANE", "0") == "1")
@@ -663,10 +705,19 @@ public partial class Main : Node3D
     {
         var skyMat = new ProceduralSkyMaterial
         {
-            SkyTopColor = new Color(0.30f, 0.52f, 0.83f),
-            SkyHorizonColor = new Color(0.74f, 0.82f, 0.90f),
-            GroundBottomColor = new Color(0.52f, 0.58f, 0.64f),
-            GroundHorizonColor = new Color(0.70f, 0.77f, 0.84f),
+            // Ф5.3: ночной режим — тёмное небо, лунный свет.
+            SkyTopColor = Night
+                ? new Color(0.015f, 0.025f, 0.075f)
+                : new Color(0.30f, 0.52f, 0.83f),
+            SkyHorizonColor = Night
+                ? new Color(0.05f, 0.07f, 0.13f)
+                : new Color(0.74f, 0.82f, 0.90f),
+            GroundBottomColor = Night
+                ? new Color(0.02f, 0.025f, 0.04f)
+                : new Color(0.52f, 0.58f, 0.64f),
+            GroundHorizonColor = Night
+                ? new Color(0.05f, 0.065f, 0.115f)
+                : new Color(0.70f, 0.77f, 0.84f),
         };
 
         var env = new Godot.Environment
@@ -674,7 +725,10 @@ public partial class Main : Node3D
             BackgroundMode = Godot.Environment.BGMode.Sky,
             Sky = new Sky { SkyMaterial = skyMat },
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-            AmbientLightEnergy = 0.8f,
+            AmbientLightEnergy = Night ? 0.55f : 0.8f,
+            AmbientLightColor = Night
+                ? new Color(0.45f, 0.55f, 0.75f)
+                : new Color(1f, 1f, 1f),
             TonemapMode = _tonemap == "aces"
                 ? Godot.Environment.ToneMapper.Aces
                 : Godot.Environment.ToneMapper.Linear,
@@ -685,8 +739,10 @@ public partial class Main : Node3D
         var sun = new DirectionalLight3D
         {
             RotationDegrees = new Vector3(-38, 52, 0),
-            LightEnergy = 1.1f,
-            LightColor = new Color(1.0f, 0.96f, 0.88f),
+            LightEnergy = Night ? 0.25f : 1.1f,
+            LightColor = Night
+                ? new Color(0.62f, 0.72f, 0.95f)
+                : new Color(1.0f, 0.96f, 0.88f),
             ShadowEnabled = _shadows,
             DirectionalShadowMaxDistance = 8000,
             // Shadow acne на плоских крышах при дальних сплитах.
@@ -1781,6 +1837,20 @@ public partial class Main : Node3D
             bsMetal.Color.B > 0.3f ? new Color(0, 1, 0)
             : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф5: нормализация пути кеша сцены.
+        CheckTag("NormSceneDir «1» → дефолт",
+            NormSceneDir("1") == "res://.cache/scene"
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        CheckTag("NormSceneDir относительный → res://",
+            NormSceneDir("foo/bar") == "res://foo/bar"
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        CheckTag("NormSceneDir res:// как есть",
+            NormSceneDir("res://x") == "res://x"
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+
         return fails;
     }
 
@@ -1868,6 +1938,292 @@ public partial class Main : Node3D
         AddChild(node);
         GD.Print($"[8] узел {name}: {mesh.GetSurfaceCount()} поверхность, " +
                  $"AABB {mesh.GetAabb().Size}");
+    }
+
+
+    // ------------------------------------------------------------------
+    // Фаза 5 (v0.17): чанки, сериализация сцены, ночной режим.
+    // ------------------------------------------------------------------
+
+    /// <summary>Нормализация пути кеша сцены: «1» → дефолт, относительный
+    /// → res://-относительный, абсолютный — как есть.</summary>
+    internal static string NormSceneDir(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        if (raw is "1" or "true" or "yes") return "res://.cache/scene";
+        if (!raw.StartsWith("res://") && !Path.IsPathRooted(raw))
+            return "res://" + raw.TrimStart('/');
+        return raw;
+    }
+
+    /// <summary>Чанковые узлы (Ф5.1): MeshInstance3D на чанк с
+    /// visibility_range_end — frustum + дистанционное отсечение.</summary>
+    private void AddChunkNodes(List<OsmMeshBuilder.ChunkOut> chunks,
+        string name)
+    {
+        if (chunks == null || chunks.Count == 0) return;
+        foreach (var c in chunks)
+        {
+            var node = new MeshInstance3D
+            {
+                Name = $"{name}_c",
+                Mesh = c.Mesh,
+                VisibilityRangeEnd = c.RangeEnd,
+            };
+            AddChild(node, true); // readable: дубли имён не «@MeshInstance3D@N»
+        }
+        GD.Print($"[8] узел {name}: {chunks.Count} чанков " +
+                 "(frustum + visibility ranges)");
+    }
+
+    /// <summary>Сохранение сцены (Ф5.2): меши узлов osm_*, POI-мультимеши,
+    /// подписи, позиции фонарей → meta.json + .res ресурсы Godot.</summary>
+    private void SaveSceneCache(string dir, OsmMeshBuilder.Result res)
+    {
+        try
+        {
+            string g = ProjectSettings.GlobalizePath(dir);
+            Directory.CreateDirectory(g);
+            int i = 0;
+            var nodes = new List<object>();
+            var plain = new List<string>();
+            foreach (var child in GetChildren())
+            {
+                if (child is MultiMeshInstance3D pm &&
+                    pm.Name.ToString().StartsWith("osm_poi_"))
+                {
+                    string file = $"poi_{i}.res";
+                    var mmCopy = pm.Multimesh.Duplicate(true) as MultiMesh;
+                    if (mmCopy == null ||
+                        ResourceSaver.Save(mmCopy,
+                            $"{dir}/{file}") != Error.Ok)
+                    {
+                        GD.Print($"[7] save {file} ({pm.Name}): " +
+                                 "ошибка ResourceSaver");
+                        continue;
+                    }
+                    nodes.Add(new Dictionary<string, object>
+                    {
+                        ["name"] = pm.Name.ToString(),
+                        ["file"] = file,
+                    });
+                    i++;
+                }
+                else if (child is MeshInstance3D mi &&
+                         mi.Name.ToString().StartsWith("osm_"))
+                {
+                    string file = $"mesh_{i}.res";
+                    // Глубокая копия: материалы чанков шарятся между узлами,
+                    // ResourceSaver «крадёт» путь у подресурса при первом
+                    // сохранении — последующие файлы падают.
+                    var meshCopy = mi.Mesh.Duplicate(true) as ArrayMesh;
+                    if (meshCopy == null ||
+                        ResourceSaver.Save(meshCopy,
+                            $"{dir}/{file}") != Error.Ok)
+                    {
+                        GD.Print($"[7] save {file} ({mi.Name}): " +
+                                 "ошибка ResourceSaver");
+                        continue;
+                    }
+                    var rec = new Dictionary<string, object>
+                    {
+                        ["name"] = mi.Name.ToString(),
+                        ["file"] = file,
+                    };
+                    if (mi.VisibilityRangeEnd > 0)
+                        rec["range_end"] = (double)mi.VisibilityRangeEnd;
+                    if (mi.MaterialOverride != null)
+                        plain.Add(mi.Name.ToString());
+                    nodes.Add(rec);
+                    i++;
+                }
+            }
+            var labelsArr = new List<object>();
+            var labelsNode = GetNodeOrNull<Node3D>("osm_labels");
+            if (labelsNode != null)
+                foreach (var c in labelsNode.GetChildren())
+                    if (c is Label3D lb)
+                        labelsArr.Add(new Dictionary<string, object>
+                        {
+                            ["t"] = lb.Text,
+                            ["x"] = (double)lb.Position.X,
+                            ["y"] = (double)lb.Position.Y,
+                            ["z"] = (double)lb.Position.Z,
+                            ["px"] = (double)lb.PixelSize,
+                        });
+            var lampsArr = res.LampHeads
+                .Select(p => (object)new[]
+                    { (double)p.X, (double)p.Y, (double)p.Z })
+                .ToList();
+            var meta = new Dictionary<string, object>
+            {
+                ["version"] = 1,
+                ["summary"] = res.Summary,
+                ["vertices"] = (long)res.Vertices,
+                ["plain_nodes"] = plain,
+                ["nodes"] = nodes,
+                ["labels"] = labelsArr,
+                ["lamps"] = lampsArr,
+            };
+            File.WriteAllText($"{g}/meta.json",
+                JsonSerializer.Serialize(meta));
+            long bytes = new DirectoryInfo(g).EnumerateFiles()
+                .Sum(f => f.Length);
+            GD.Print($"[7] сцена сохранена: {dir} ({i} ресурсов, " +
+                     $"подписей {labelsArr.Count}, {bytes / 1024} КиБ)");
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[7] кеш сцены: ошибка сохранения — {ex.Message}");
+        }
+    }
+
+    /// <summary>Загрузка сцены из кеша (Ф5.2): меши/POI/подписи/фонари.
+    /// true — сцена восстановлена, шаги OSM/билд/подписи пропускаются.</summary>
+    private bool LoadSceneCache(string dir, out long verts, out string summary)
+    {
+        verts = 0;
+        summary = "";
+        try
+        {
+            string metaPath = ProjectSettings.GlobalizePath($"{dir}/meta.json");
+            if (!File.Exists(metaPath))
+            {
+                GD.Print($"[7] кеш сцены {dir}: meta.json нет — полный билд");
+                return false;
+            }
+            var meta = JsonDocument.Parse(File.ReadAllText(metaPath))
+                .RootElement;
+            verts = meta.GetProperty("vertices").GetInt64();
+            summary = meta.GetProperty("summary").GetString() ?? "";
+            var plainSet = new HashSet<string>(
+                meta.GetProperty("plain_nodes").EnumerateArray()
+                    .Select(j => j.GetString() ?? ""));
+            int meshN = 0, poiN = 0;
+            foreach (var item in meta.GetProperty("nodes").EnumerateArray())
+            {
+                string name = item.GetProperty("name").GetString() ?? "";
+                string path = $"{dir}/{item.GetProperty("file").GetString()}";
+                if (!File.Exists(ProjectSettings.GlobalizePath(path)))
+                    continue;
+                if (name.StartsWith("osm_poi_"))
+                {
+                    var mm = ResourceLoader.Load<MultiMesh>(path);
+                    if (mm == null) continue;
+                    var node = new MultiMeshInstance3D
+                    {
+                        Name = name,
+                        Multimesh = mm,
+                    };
+                    if (_unshaded)
+                        node.MaterialOverride = new StandardMaterial3D
+                        {
+                            VertexColorUseAsAlbedo = true,
+                            ShadingMode = BaseMaterial3D.ShadingModeEnum
+                                .Unshaded,
+                            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                        };
+                    AddChild(node);
+                    poiN++;
+                }
+                else
+                {
+                    var mesh = ResourceLoader.Load<ArrayMesh>(path);
+                    if (mesh == null) continue;
+                    var node = new MeshInstance3D
+                    {
+                        Name = name,
+                        Mesh = mesh,
+                    };
+                    if (item.TryGetProperty("range_end",
+                            out var re) && re.GetDouble() > 0)
+                        node.VisibilityRangeEnd = (float)re.GetDouble();
+                    if (plainSet.Contains(name))
+                        node.MaterialOverride = new StandardMaterial3D
+                        {
+                            VertexColorUseAsAlbedo = true,
+                            Roughness = 1.0f,
+                            Metallic = 0.0f,
+                            ShadingMode = _unshaded
+                                ? BaseMaterial3D.ShadingModeEnum.Unshaded
+                                : BaseMaterial3D.ShadingModeEnum.PerPixel,
+                            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                        };
+                    AddChild(node);
+                    meshN++;
+                }
+            }
+            // Подписи: текст, позиция, pixel size.
+            if (meta.TryGetProperty("labels", out var labels) &&
+                labels.GetArrayLength() > 0)
+            {
+                var parent = new Node3D { Name = "osm_labels" };
+                AddChild(parent);
+                foreach (var l in labels.EnumerateArray())
+                {
+                    parent.AddChild(new Label3D
+                    {
+                        Text = l.GetProperty("t").GetString() ?? "",
+                        Position = new Vector3(
+                            (float)l.GetProperty("x").GetDouble(),
+                            (float)l.GetProperty("y").GetDouble(),
+                            (float)l.GetProperty("z").GetDouble()),
+                        PixelSize = (float)l.GetProperty("px").GetDouble(),
+                        FontSize = 48,
+                        OutlineSize = 12,
+                        Modulate = Colors.White,
+                        OutlineModulate = new Color(0, 0, 0, 0.9f),
+                        Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+                    });
+                }
+                _cachedLabels = labels.GetArrayLength();
+            }
+            // Позиции фонарей для ночного режима.
+            if (meta.TryGetProperty("lamps", out var lamps))
+                foreach (var l in lamps.EnumerateArray())
+                    _cachedLamps.Add(new Vector3(
+                        (float)l[0].GetDouble(),
+                        (float)l[1].GetDouble(),
+                        (float)l[2].GetDouble()));
+            GD.Print($"[7] кеш сцены {dir}: меш-узлов {meshN}, " +
+                     $"POI {poiN}, подписей {_cachedLabels}");
+            return meshN > 0;
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[7] кеш сцены: ошибка загрузки — {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>Ночные источники (Ф5.3): OmniLight у головок фонарей в
+    /// радиусе GOR_NIGHT_RADIUS (450 м) от центра сцены, максимум 150.</summary>
+    private int AddNightLights(List<Vector3> lamps, Vector3 origin)
+    {
+        if (lamps.Count == 0) return 0;
+        float radius = 450f;
+        if (float.TryParse(SysEnv("GOR_NIGHT_RADIUS", "450"),
+                NumberStyles.Any, CultureInfo.InvariantCulture,
+                out float r) && r > 0f)
+            radius = r;
+        var parent = new Node3D { Name = "osm_night_lights" };
+        AddChild(parent);
+        int n = 0;
+        foreach (var p in lamps)
+        {
+            if (p.DistanceTo(origin) > radius) continue;
+            parent.AddChild(new OmniLight3D
+            {
+                Position = p,
+                OmniRange = 25f,
+                OmniAttenuation = 1.1f,
+                LightEnergy = 5.0f,
+                LightColor = new Color(1.0f, 0.84f, 0.55f),
+                ShadowEnabled = false,
+            });
+            if (++n >= 150) break;
+        }
+        return n;
     }
 
     private void SaveHeightmapPreview(TerrainData grid, string path)

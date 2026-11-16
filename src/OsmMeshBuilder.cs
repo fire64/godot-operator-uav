@@ -46,6 +46,8 @@ public static class OsmMeshBuilder
         public int PortCount, TankCount, PowerCount, ServiceCount;
         public int PoiCount, TreeCount;
         public int CanopyCount, PedAreaCount;
+        public List<ChunkOut> BuildingChunks, RoadChunks, BarrierChunks;
+        public List<Vector3> LampHeads = new();   // головки фонарей (Ф5.3)
         public List<PoiGroup> Poi = new();
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
@@ -126,6 +128,90 @@ public static class OsmMeshBuilder
             mesh.SurfaceSetMaterial(idx, LoadSurfaceMat(kv.Key));
         }
         return mesh.GetSurfaceCount() > 0 ? mesh : null;
+    }
+
+    private sealed class ChunkBuf
+    {
+        public string Mat;
+        public List<Vector3> V = new(), N = new();
+        public List<Color> C = new();
+    }
+
+    /// <summary>Чанк сцены (Ф5.1): меш-сегмент с дистанцией отсечения.</summary>
+    public sealed class ChunkOut
+    {
+        public ArrayMesh Mesh;
+        public Vector3 Center;
+        public float RangeEnd;
+    }
+
+    /// <summary>Чанковый коммит (Ф5.1): разбивает текстурированный Acc на
+    /// сетку 8×8 по центроидам треугольников; узел на чанк получает
+    /// frustum-отсечение Godot и visibility-range по дистанции камеры.</summary>
+    private static List<ChunkOut> CommitChunked(Acc acc, float extent)
+    {
+        var bufs = acc.MatBuffers();
+        if (bufs.Count == 0) return null;
+        int grid = 8;
+        float cell = extent / grid;
+        var cells = new Dictionary<(int, int), List<ChunkBuf>>();
+        foreach (var kv in bufs)
+        {
+            if (kv.Key == "_plain") continue;
+            var V = kv.Value.V;
+            var N = kv.Value.N;
+            var C = kv.Value.C;
+            for (int t = 0; t + 2 < V.Count; t += 3)
+            {
+                var cen = (V[t] + V[t + 1] + V[t + 2]) / 3f;
+                int cx = Math.Clamp((int)(cen.X / cell), 0, grid - 1);
+                int cz = Math.Clamp((int)(cen.Z / cell), 0, grid - 1);
+                if (!cells.TryGetValue((cx, cz), out var mats))
+                    cells[(cx, cz)] = mats = new List<ChunkBuf>();
+                var buf = mats.Find(m => m.Mat == kv.Key);
+                if (buf == null)
+                {
+                    buf = new ChunkBuf { Mat = kv.Key };
+                    mats.Add(buf);
+                }
+                for (int k = 0; k < 3; k++)
+                {
+                    buf.V.Add(V[t + k]);
+                    buf.N.Add(N[t + k]);
+                    buf.C.Add(C[t + k]);
+                }
+            }
+        }
+        var sceneCen = new Vector3(extent / 2f, 0, extent / 2f);
+        float diag = cell * 1.4142f;
+        var list = new List<ChunkOut>();
+        foreach (var kv in cells)
+        {
+            var mesh = new ArrayMesh();
+            foreach (var buf in kv.Value)
+            {
+                if (buf.V.Count == 0) continue;
+                var arrays = new Godot.Collections.Array();
+                arrays.Resize((int)Mesh.ArrayType.Max);
+                arrays[(int)Mesh.ArrayType.Vertex] = buf.V.ToArray();
+                arrays[(int)Mesh.ArrayType.Normal] = buf.N.ToArray();
+                arrays[(int)Mesh.ArrayType.Color] = buf.C.ToArray();
+                int idx = mesh.GetSurfaceCount();
+                mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,
+                    arrays);
+                mesh.SurfaceSetMaterial(idx, LoadSurfaceMat(buf.Mat));
+            }
+            if (mesh.GetSurfaceCount() == 0) continue;
+            var center = new Vector3((kv.Key.Item1 + 0.5f) * cell, 0,
+                (kv.Key.Item2 + 0.5f) * cell);
+            list.Add(new ChunkOut
+            {
+                Mesh = mesh,
+                Center = center,
+                RangeEnd = center.DistanceTo(sceneCen) + diag + 250f,
+            });
+        }
+        return list.Count > 0 ? list : null;
     }
 
     /// <summary>Собирать записи объектов для пикера (ставит Main до Build).</summary>
@@ -880,6 +966,13 @@ public static class OsmMeshBuilder
         res.Water = wAcc.Commit();
         res.Landuse = lAcc.Commit();
         res.Barriers = CommitTextured(barAcc) ?? res.BarriersPick;
+        // Ф5.1: крупные категории — чанковый коммит (отсечение чанков).
+        if (bAcc.VertCount > 150000)
+            res.BuildingChunks = CommitChunked(bAcc, extent);
+        if (rAcc.VertCount > 150000)
+            res.RoadChunks = CommitChunked(rAcc, extent);
+        if (barAcc.VertCount > 150000)
+            res.BarrierChunks = CommitChunked(barAcc, extent);
         res.Vertices = bAcc.VertCount + rAcc.VertCount + wAcc.VertCount +
             lAcc.VertCount + barAcc.VertCount;
         return res;
@@ -3859,6 +3952,8 @@ public static class OsmMeshBuilder
                 0.05f, gray);
             EmitBar(grid, barAcc, x + dir.X * 0.9f, z + dir.Y * 0.9f, dir,
                 0.20f, 0.09f, 5.55f, 5.85f, lamp);
+            res.LampHeads.Add(new Vector3(x + dir.X * 0.9f, gy + 5.7f,
+                z + dir.Y * 0.9f));
             res.PoiCount++;
             return;
         }
