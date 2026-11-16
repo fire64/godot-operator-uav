@@ -335,12 +335,12 @@ public partial class Main : Node3D
                 _pickSources.Add(VertArray(osmMeshes.RoadsPick));
                 _pickSources.Add(VertArray(osmMeshes.Water));
                 _pickSources.Add(VertArray(osmMeshes.Landuse));
-                _pickSources.Add(VertArray(osmMeshes.BarriersPick));
-                _pickNormals.Add(NormalArray(osmMeshes.BuildingsPick));
-                _pickNormals.Add(NormalArray(osmMeshes.RoadsPick));
+                _pickSources.Add(VertArray(osmMeshes.Barriers ?? osmMeshes.BarriersPick));
+                _pickNormals.Add(NormalArray(osmMeshes.Buildings ?? osmMeshes.BuildingsPick));
+                _pickNormals.Add(NormalArray(osmMeshes.Roads ?? osmMeshes.RoadsPick));
                 _pickNormals.Add(NormalArray(osmMeshes.Water));
                 _pickNormals.Add(NormalArray(osmMeshes.Landuse));
-                _pickNormals.Add(NormalArray(osmMeshes.BarriersPick));
+                _pickNormals.Add(NormalArray(osmMeshes.Barriers ?? osmMeshes.BarriersPick));
                 _picks.AddRange(osmMeshes.Pickables);
             }
         }
@@ -635,12 +635,18 @@ public partial class Main : Node3D
             // ближний и средний планы вместо орбитальных высот.
             // GOR_LOW_ONLY=1 — ТОЛЬКО низкие (для тяжёлых городов: кадры
             // сохраняются по мере готовности, стандартные не тратят время).
+            // Низкие пресеты захардкожены под сцену 3.4 км (1 z13-тайл);
+            // для больших полигонов масштабируем пропорционально — обзор
+            // остаётся обзором, улица улицей (5.4: 10 км → k≈3).
+            float lowK = extent / 3400f;
+            if (lowK < 1f) lowK = 1f;
             var lowPoses = new (string name, Vector3 offset, bool topDown)[]
             {
-                ("low_close",    new Vector3(-260f, 45f, -330f), false),
-                ("low_street",   new Vector3(-130f, 32f, -170f), false),
-                ("low_overview", new Vector3(-1300f, 240f, -1700f), false),
-                ("low_mid",      new Vector3(-650f, 130f, -850f), false),
+                ("low_close",    new Vector3(-260f, 45f, -330f) * lowK, false),
+                ("low_street",   new Vector3(-130f, 32f, -170f) * lowK, false),
+                ("low_overview", new Vector3(-1300f * lowK,
+                    240f * lowK * 3f, -1700f * lowK), false), // круче обзор
+                ("low_mid",      new Vector3(-650f, 130f, -850f) * lowK, false),
             };
             if (EnvS("GOR_LOW_ONLY", "0") == "1")
                 poses = lowPoses;
@@ -662,6 +668,8 @@ public partial class Main : Node3D
                         out float sz))
                     poseShift = new Vector3(sx, 0, sz);
             }
+            // GOR_SHOTS=0 — построить сцену и выйти (для кеша сцены Ф5.2).
+            if (EnvS("GOR_SHOTS", "1") != "0")
             foreach ((string name, Vector3 offset, bool topDown) in poses)
             {
                 Vector3 pos = center + offset + poseShift;

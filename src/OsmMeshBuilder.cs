@@ -961,18 +961,19 @@ public static class OsmMeshBuilder
         res.BuildingsPick = bAcc.Commit();   // единый буфер для пикера
         res.RoadsPick = rAcc.Commit();
         res.BarriersPick = barAcc.Commit();
-        res.Buildings = CommitTextured(bAcc) ?? res.BuildingsPick;
-        res.Roads = CommitTextured(rAcc) ?? res.RoadsPick;
+        // Ф5.1: крупные категории — чанковый коммит (отсечение чанков);
+        // Ф5.4: чанковая категория НЕ дублирует единый меш (пик памяти).
+        bool chunkB = bAcc.VertCount > 150000;
+        bool chunkR = rAcc.VertCount > 150000;
+        bool chunkBar = barAcc.VertCount > 150000;
+        if (chunkB) res.BuildingChunks = CommitChunked(bAcc, extent);
+        if (chunkR) res.RoadChunks = CommitChunked(rAcc, extent);
+        if (chunkBar) res.BarrierChunks = CommitChunked(barAcc, extent);
+        res.Buildings = chunkB ? null : (CommitTextured(bAcc) ?? res.BuildingsPick);
+        res.Roads = chunkR ? null : (CommitTextured(rAcc) ?? res.RoadsPick);
         res.Water = wAcc.Commit();
         res.Landuse = lAcc.Commit();
-        res.Barriers = CommitTextured(barAcc) ?? res.BarriersPick;
-        // Ф5.1: крупные категории — чанковый коммит (отсечение чанков).
-        if (bAcc.VertCount > 150000)
-            res.BuildingChunks = CommitChunked(bAcc, extent);
-        if (rAcc.VertCount > 150000)
-            res.RoadChunks = CommitChunked(rAcc, extent);
-        if (barAcc.VertCount > 150000)
-            res.BarrierChunks = CommitChunked(barAcc, extent);
+        res.Barriers = chunkBar ? null : (CommitTextured(barAcc) ?? res.BarriersPick);
         res.Vertices = bAcc.VertCount + rAcc.VertCount + wAcc.VertCount +
             lAcc.VertCount + barAcc.VertCount;
         return res;
