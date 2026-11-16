@@ -31,6 +31,8 @@ internal static class RoadSpec
         public float SwLeftWidth = 1.6f, SwRightWidth = 1.6f;
         /// <summary>Линии разметки: смещение от центра (+влево) и штрих/сплошная.</summary>
         public List<(float Offset, bool Dashed)> Lines = new();
+        public int Layer;                     // layer=-1: полотно утоплено
+        public bool InclineSm;                // incline: сглаженная хорда Y
     }
 
     /// <summary>Штрих разметки: 3 м штрих / 6 м пробел (период 9 м).</summary>
@@ -78,6 +80,8 @@ internal static class RoadSpec
         "paving_stones" or "bricks" or "brick" or "tiles" or "stone" or
             "granite" or "grass_paver" => "paving",
         "cobblestone" or "unhewn_cobblestone" or "sett" => "cobblestone",
+        "wood" or "timber" or "woodchips" => "wood",       // настилы (Ф4.3)
+        "metal" or "metal_grating" => "metal",             // плиты (Ф4.3)
         "gravel" or "fine_gravel" or "pebblestone" or "compacted" => "gravel",
         "ground" or "dirt" or "earth" or "sand" or "mud" => "dirt",
         _ => "asphalt",
@@ -250,6 +254,17 @@ internal static class RoadSpec
                           hw != "living_street" &&
                           (sp.Lanes >= 2 || sp.FullWidth >= 5.5f);
         }
+
+        // Ф4.2: layer=-1 — утапливать полотно; incline — сглаженная хорда
+        // Y; service=driveway — сужение проезда до 3 м.
+        if (tags.TryGetValue("layer", out string layRaw) &&
+            int.TryParse(layRaw.Trim(), out int layVal))
+            sp.Layer = layVal;
+        sp.InclineSm = tags.ContainsKey("incline");
+        if (hw == "service" &&
+            tags.GetValueOrDefault("service") == "driveway" &&
+            sp.FullWidth > 3f)
+            sp.FullWidth = 3f;
 
         if (sp.Markings)
             ComputeLines(sp, hw);

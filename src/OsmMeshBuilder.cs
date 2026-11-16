@@ -45,6 +45,7 @@ public static class OsmMeshBuilder
         public int RailwayCount, ParkingCount, SeaCount;
         public int PortCount, TankCount, PowerCount, ServiceCount;
         public int PoiCount, TreeCount;
+        public int CanopyCount, PedAreaCount;
         public List<PoiGroup> Poi = new();
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
@@ -61,7 +62,8 @@ public static class OsmMeshBuilder
             $"фолбэков-трианг:{TriFallbacks} жд:{RailwayCount} " +
             $"парковок:{ParkingCount} море:{SeaCount} порт:{PortCount} " +
             $"ёмк:{TankCount} power:{PowerCount} спец:{ServiceCount} " +
-            $"POI:{PoiCount} (деревья:{TreeCount}), " +
+            $"POI:{PoiCount} (деревья:{TreeCount}) навесы:{CanopyCount} " +
+            $"площади:{PedAreaCount}, " +
             $"вершин OSM-мешей:{Vertices}";
     }
 
@@ -352,9 +354,18 @@ public static class OsmMeshBuilder
                 if (IsTunnel(w.Tags)) { res.TunnelsSkipped++; continue; }
                 bool bridge = IsBridge(w.Tags);
                 var runs = ClipToWorldRuns(w.Geometry, frame, extent);
+                // Пешеходная площадь (area=yes) — полигоном, не лентой (Ф4.2).
+                if (w.Tags.GetValueOrDefault("area") == "yes" &&
+                    hw is "pedestrian" or "footway" or "plaza")
+                {
+                    BuildPedArea(w, frame, grid, rAcc, res);
+                    continue;
+                }
                 var rspec = RoadSpec.Parse(w.Tags, hw);
                 var st = new RibbonStyle(rspec.FullWidth / 2f,
-                    rspec.SurfaceColor, rspec.Lift);
+                    rspec.SurfaceColor,
+                    rspec.Layer <= -1 ? -0.4f : rspec.Lift,  // layer=-1 (Ф4.2)
+                    rspec.InclineSm);
                 int s = rAcc.VertCount;
                 rAcc.SetMaterial("roadsurface/" + rspec.SurfaceKey);
                 foreach (var run in runs)
@@ -1318,6 +1329,13 @@ public static class OsmMeshBuilder
         double area = Math.Abs(PolyMath.Shoelace(outer)) / 2.0;
         if (area < 2.0) return; // мельче 2 м² — мусор
 
+        // building=roof — навес: плита-крыша на колоннах, без стен (Ф4.1).
+        if (tags.GetValueOrDefault("building") == "roof")
+        {
+            BuildCanopy(tags, outer, holes, grid, acc, res);
+            return;
+        }
+
         // Основание: минимум рельефа по всем кольцам (погружение в склон на 1 м).
         float baseY = float.MaxValue;
         float cx = 0, cz = 0;
@@ -2232,7 +2250,8 @@ public static class OsmMeshBuilder
     // Ленты: дороги и линейные водотоки (этап 3: мосты/тоннели)
     // ------------------------------------------------------------------
 
-    private readonly record struct RibbonStyle(float HalfWidth, Color Col, float Lift);
+    private readonly record struct RibbonStyle(float HalfWidth, Color Col,
+        float Lift, bool SmoothY = false);
 
     private static bool IsTunnel(Dictionary<string, string> tags) =>
         tags.TryGetValue("tunnel", out string t) &&
@@ -2287,8 +2306,10 @@ public static class OsmMeshBuilder
 
         var left = new Vector3[m];
         var right = new Vector3[m];
-        float t0 = bridge ? grid.SampleClamped(pts[0].X, pts[0].Z) : 0f;
-        float t1 = bridge ? grid.SampleClamped(pts[^1].X, pts[^1].Z) : 0f;
+        float t0 = bridge || st.SmoothY
+            ? grid.SampleClamped(pts[0].X, pts[0].Z) : 0f;
+        float t1 = bridge || st.SmoothY
+            ? grid.SampleClamped(pts[^1].X, pts[^1].Z) : 0f;
 
         for (int i = 0; i < m; i++)
         {
@@ -2311,6 +2332,15 @@ public static class OsmMeshBuilder
                     t0 + (t1 - t0) * t + 1.6f);
                 lp.Y = deck;
                 rp.Y = deck;
+            }
+            else if (st.SmoothY)
+            {
+                // Пандусы/incline (Ф4.2): плавная хорда между концами, но
+                // не глубже рельефа минус 15 см.
+                float t = m > 1 ? i / (float)(m - 1) : 0f;
+                float y = t0 + (t1 - t0) * t + st.Lift;
+                lp.Y = Math.Max(y, grid.SampleClamped(lp.X, lp.Z) - 0.15f);
+                rp.Y = Math.Max(y, grid.SampleClamped(rp.X, rp.Z) - 0.15f);
             }
             else
             {
@@ -3981,6 +4011,99 @@ public static class OsmMeshBuilder
             EmitRod(acc, new Vector3(x, gy + 0.8f, z),
                 new Vector3(x, gy + 1.9f, z), 0.12f, bronze);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Фаза 4 (v0.16): «Точность» — навесы, пешеходные площади.
+    // ------------------------------------------------------------------
+
+    /// <summary>Навес (building=roof, Ф4.1): плита-крыша на колоннах,
+    /// без стен. Колонны по периметру с шагом ~4 м.</summary>
+    private static void BuildCanopy(Dictionary<string, string> tags,
+        List<P2> outer, List<List<P2>> holes, TerrainData grid, Acc acc,
+        Result res)
+    {
+        var spec = BuildingSpec.Parse(tags, BuildingColor(tags));
+        float baseY = float.MaxValue;
+        foreach (var p in outer)
+            baseY = Math.Min(baseY, grid.SampleClamped((float)p.X, (float)p.Z));
+        float roofY = baseY + Math.Max(spec.Height, 2.5f);
+        acc.SetMaterial("buildingwall/metal");
+        var slab = new Color(0.55f, 0.56f, 0.58f);
+        var post = new Color(0.36f, 0.37f, 0.39f);
+        float th = 0.12f;
+
+        // Плита: верхняя и нижняя поверхности по триангуляции контура.
+        var tris = PolyMath.Triangulate(outer,
+            holes ?? new List<List<P2>>(), out var verts);
+        for (int i = 0; i + 2 < tris.Count; i += 3)
+        {
+            Vector3 V(int vi, float y) =>
+                new((float)verts[vi].X, y, (float)verts[vi].Z);
+            var A = V(tris[i], roofY);
+            var Bv = V(tris[i + 1], roofY);
+            var C = V(tris[i + 2], roofY);
+            acc.TriUp(A, Bv, C, slab);
+            acc.TriUp(V(tris[i], roofY - th), V(tris[i + 2], roofY - th),
+                V(tris[i + 1], roofY - th), post);
+        }
+        // Борт плиты + колонны по периметру.
+        for (int i = 0; i < outer.Count; i++)
+        {
+            var a = outer[i];
+            var b = outer[(i + 1) % outer.Count];
+            float ax = (float)a.X, az = (float)a.Z;
+            float bx = (float)b.X, bz = (float)b.Z;
+            var seg = new Vector2(bx - ax, bz - az);
+            float len = seg.Length();
+            if (len < 0.5f) continue;
+            var n = new Vector3(-seg.Y / len, 0, seg.X / len);
+            var A = new Vector3(ax, roofY, az);
+            var Bv = new Vector3(bx, roofY, bz);
+            var A2 = new Vector3(ax, roofY - th, az);
+            var B2 = new Vector3(bx, roofY - th, bz);
+            acc.Tri(A, n, Bv, n, B2, n, slab);
+            acc.Tri(A, n, B2, n, A2, n, slab);
+            int steps = Math.Max(1, (int)MathF.Ceiling(len / 4f));
+            for (int k = 0; k <= steps; k++)
+            {
+                float t = k / (float)steps;
+                float px = ax + (bx - ax) * t, pz = az + (bz - az) * t;
+                float gy = grid.SampleClamped(px, pz);
+                EmitRod(acc, new Vector3(px, gy - 0.15f, pz),
+                    new Vector3(px, roofY - th, pz), 0.12f, post);
+            }
+        }
+        res.CanopyCount++;
+    }
+
+    /// <summary>Пешеходная площадь (highway=* + area=yes, Ф4.2):
+    /// заливка полигоном по контуру, материал paving.</summary>
+    private static void BuildPedArea(OsmWay w, OsmGeoFrame frame,
+        TerrainData grid, Acc rAcc, Result res)
+    {
+        if (w.Geometry == null || w.Geometry.Length < 3) return;
+        var ring = new List<P2>();
+        foreach (var pt in w.Geometry)
+        {
+            var (x, z) = frame.ToWorld(pt[0], pt[1]);
+            ring.Add(new P2(x, z));
+        }
+        if (Math.Abs(PolyMath.Shoelace(ring)) / 2.0 < 3.0) return;
+        var tris = PolyMath.Triangulate(ring, new List<List<P2>>(),
+            out var verts);
+        rAcc.SetMaterial("roadsurface/paving");
+        var col = new Color(0.60f, 0.59f, 0.57f);
+        for (int i = 0; i + 2 < tris.Count; i += 3)
+        {
+            Vector3 V(int vi) =>
+                new((float)verts[vi].X,
+                    grid.SampleClamped((float)verts[vi].X,
+                        (float)verts[vi].Z) + 0.06f,
+                    (float)verts[vi].Z);
+            rAcc.TriUp(V(tris[i]), V(tris[i + 1]), V(tris[i + 2]), col);
+        }
+        res.PedAreaCount++;
     }
 
 }

@@ -60,6 +60,8 @@ internal static class BarrierSpec
         "gabion" => new(0.50f, 0.49f, 0.47f),
         "concrete" => Concrete,
         "metal" or "steel" or "iron" or "aluminium" => Steel,
+        "corrugated_metal" => Steel,      // Ф4.4 (nilog-хвост)
+        "timber" => Wood,                 // Ф4.4
         "plastic" => new(0.60f, 0.60f, 0.60f),
         "glass" => Glass,
         _ => default,
@@ -79,7 +81,21 @@ internal static class BarrierSpec
         "glass" => Glass,
         "paling" or "post_and_rail" or "roundpole" or "slatted" or
         "split_rail" or "pole" or "knee_rail" or "rope" => Wood,
+        "wood" => Wood,                                    // Ф4.4
+        "metal" => Steel,                                  // Ф4.4
+        "chain" => Steel,                                  // Ф4.4 (nilog-хвост)
         _ => default,
+    };
+
+    /// <summary>barrier:material → текстура barriersurface/ (Ф4.4).</summary>
+    private static string BMaterialKey(string m) => m switch
+    {
+        "metal" or "corrugated_metal" or "steel" => "metal",
+        "wood" or "timber" => "wood",
+        "brick" or "bricks" => "brick",
+        "stone" => "stone",
+        "concrete" or "cement_block" => "concrete",
+        _ => null,
     };
 
     /// <summary>Разбор тегов линейного барьера; Unknown — не рендерим.</summary>
@@ -101,12 +117,24 @@ internal static class BarrierSpec
                     Color c = FenceTypeColor(ft);
                     if (c != default) sp.Color = c;
                     else NotImplementedLog.Note("fence_type", ft);
+                    // Сеточные заборы — материал сетки-рабицы (Ф4.4).
+                    if (ft is "chain_link" or "wire" or "net" or "chain" or
+                        "welded_diamond_mesh" or "barbed_wire")
+                        sp.MatKey = "chainlink";
                 }
                 break;
             case "wall":
                 sp.Kind = Kind.Solid; sp.Height = 2.0f; sp.Thickness = 0.3f;
                 sp.Color = Brick;
                 sp.MatKey = "brick";
+                // Валунная набережная (Ф4.4): толще, выше, камень.
+                if (tags.GetValueOrDefault("wall") == "seawall")
+                {
+                    sp.Height = 2.5f;
+                    sp.Thickness = 0.5f;
+                    sp.Color = Stone;
+                    sp.MatKey = "stone";
+                }
                 break;
             case "city_wall":
                 sp.Kind = Kind.Solid; sp.Height = 3.0f; sp.Thickness = 0.5f;
@@ -176,6 +204,8 @@ internal static class BarrierSpec
                 "stone" => "stone",
                 "concrete" => "concrete",
                 "metal" or "steel" or "plastic" or "glass" => "metal",
+                "corrugated_metal" => "metal",   // Ф4.4 (nilog-хвост)
+                "timber" => "wood",              // Ф4.4
                 _ => null,
             };
         }
@@ -185,6 +215,14 @@ internal static class BarrierSpec
         {
             float h = ParseLeadingFloat(hRaw);
             if (h > 0.05f) sp.Height = Math.Clamp(h, 0.2f, 10f);
+        }
+        // barrier:material перекрывает материал по умолчанию (Ф4.4).
+        string bmat = tags.GetValueOrDefault("barrier:material");
+        if (bmat != null)
+        {
+            string mk = BMaterialKey(bmat.Trim().ToLowerInvariant());
+            if (mk != null) sp.MatKey = mk;
+            else NotImplementedLog.Note("barrier:material", bmat);
         }
         return sp;
     }

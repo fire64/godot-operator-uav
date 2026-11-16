@@ -190,7 +190,30 @@ rAcc-мелочь: гидранты, фонари с кронштейном и �
 
 ## Фаза 4 — «Точность» (правильность уже отрисованного)
 
-### 4.1 Здания
+### 4.1 Здания — ✅ v0.16.0
+
+Реализовано 2026-11-16: roof:shape round/gambrel оказались готовы ещё
+v0.10 (полуцилиндр/мансарда) — верифицированы selftest'ом;
+building=roof (282) → навесы: плита-крыша на колоннах шага 4 м,
+без стен (навесы:173, здания 4503→4330; остальное —
+building=roof внутри мультиполигонов и малые контуры);
+roof:colour/building:material уже парсились (v0.7). 4.2: width=
+и lane_markings были; service=driveway → сужение до 3 м;
+layer=-1 — полотно утоплено на 0.4 м (багфикс: Num() отбрасывал
+отрицательные → int.TryParse); incline — сглаженная хорда Y
+между концами ленты (не ниже рельефа −15 см); area=yes (6) —
+пешеходные площади полигоном paving вместо ленты-кольца;
+tunnel=building_passage уже в IsTunnel. 4.3: текстуры
+roadsurface/wood (настил с рёбрами) и roadsurface/metal (рифлёные
+плиты) — surface=wood/metal больше не падают в asphalt.
+4.4: wall=seawall → stone (2.5 м, 0.5 м); сеточные fence_type
+(chain_link/wire/net/chain/barbed_wire) → материал chainlink;
+fence_type metal/wood и barrier:material/material corrugated_metal,
+timber — в палитрах цвета и материала. Итог: nilog для категорий
+Ф4 ПОЛНОСТЬЮ пуст (notimplemented.txt: 0 записей «неизвестных»),
+selftest +11 проверок (крыши, width/driveway/incline/layer, surface,
+барьеры). addr:housenumber — зарезервирован (Ф5.5, без рендера).
+Осталось на Ф5: второй LOD навесов/деревьев — нет, см. Ф5.
 - roof:shape неполные значения: round (18), gambrel (1) → добавить в
   BuildingSpec (round = цилиндрический купол).
 - building=roof (282): рендерить как навес (только крыша на колоннах/

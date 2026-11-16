@@ -1716,6 +1716,71 @@ public partial class Main : Node3D
         Check("ManMadeSpec.ParseHeight '12'", ManMadeSpec.ParseHeight(
             new Dictionary<string, string> { { "height", "12" } }, 5f), 12f, 0.1);
 
+        // Ф4: крыши round/gambrel, дороги width/driveway/wood, барьеры.
+        CheckTag("roof:shape round", BuildingSpec.Parse(
+            new Dictionary<string, string> { { "roof:shape", "round" } },
+            def).Shape == BuildingSpec.RoofShape.Round ? new Color(0, 1, 0)
+            : new Color(1, 0, 0), new Color(0, 1, 0));
+        CheckTag("roof:shape gambrel", BuildingSpec.Parse(
+            new Dictionary<string, string> { { "roof:shape", "gambrel" } },
+            def).Shape == BuildingSpec.RoofShape.Gambrel
+            ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var rsW = RoadSpec.Parse(
+            new Dictionary<string, string> { { "width", "6" } }, "residential");
+        Check("RoadSpec width=6 → 6.0", rsW.FullWidth, 6.0, 0.1);
+        var rsD = RoadSpec.Parse(new Dictionary<string, string>
+        {
+            { "highway", "service" }, { "service", "driveway" },
+            { "width", "5" },
+        }, "service");
+        Check("RoadSpec driveway → 3.0", rsD.FullWidth, 3.0, 0.1);
+        var rsIn = RoadSpec.Parse(new Dictionary<string, string>
+        {
+            { "highway", "service" }, { "incline", "up" }, { "layer", "-1" },
+        }, "service");
+        CheckTag("RoadSpec incline+layer", rsIn.InclineSm && rsIn.Layer == -1
+            ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        CheckTag("BarrierSpec barrier:material=corrugated_metal → metal",
+            BarrierSpec.Parse(new Dictionary<string, string>
+            {
+                { "barrier", "wall" },
+                { "barrier:material", "corrugated_metal" },
+            }).MatKey == "metal" ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        CheckTag("BarrierSpec fence_type=chain → Steel",
+            BarrierSpec.Parse(new Dictionary<string, string>
+            {
+                { "barrier", "fence" }, { "fence_type", "chain" },
+            }).Color.R > 0.3f ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        var rsSurf = RoadSpec.Parse(
+            new Dictionary<string, string> { { "surface", "wood" } }, "track");
+        CheckTag("RoadSpec surface=wood → wood",
+            rsSurf.SurfaceKey == "wood" ? new Color(0, 1, 0)
+            : new Color(1, 0, 0), new Color(0, 1, 0));
+        var bsChain = BarrierSpec.Parse(new Dictionary<string, string>
+        {
+            { "barrier", "fence" }, { "fence_type", "chain_link" },
+        });
+        CheckTag("BarrierSpec chain_link → chainlink",
+            bsChain.MatKey == "chainlink" ? new Color(0, 1, 0)
+            : new Color(1, 0, 0), new Color(0, 1, 0));
+        var bsSea = BarrierSpec.Parse(new Dictionary<string, string>
+        {
+            { "barrier", "wall" }, { "wall", "seawall" },
+        });
+        CheckTag("BarrierSpec wall=seawall → stone",
+            bsSea.MatKey == "stone" ? new Color(0, 1, 0)
+            : new Color(1, 0, 0), new Color(0, 1, 0));
+        var bsMetal = BarrierSpec.Parse(new Dictionary<string, string>
+        {
+            { "barrier", "fence" }, { "fence_type", "metal" },
+        });
+        CheckTag("BarrierSpec fence_type=metal → Steel",
+            bsMetal.Color.R > 0.3f && bsMetal.Color.G > 0.3f &&
+            bsMetal.Color.B > 0.3f ? new Color(0, 1, 0)
+            : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 
