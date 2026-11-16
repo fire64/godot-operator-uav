@@ -43,6 +43,7 @@ public static class OsmMeshBuilder
         public ArrayMesh BuildingsPick, RoadsPick, BarriersPick;
         public int BuildingCount, RoadCount, WaterCount, LanduseCount, BarrierCount;
         public int RailwayCount, ParkingCount, SeaCount;
+        public int PortCount, TankCount, PowerCount, ServiceCount;
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
         public int Bridges, PartialsClipped, PartialsDropped, TriFallbacks;
@@ -56,7 +57,8 @@ public static class OsmMeshBuilder
             $"обрезано частичных:{PartialsClipped} отброшено:{PartialsDropped} " +
             $"разомкнутых колец:{OpenRingsSkipped} вода-скипнуто:{WaterSkipped} " +
             $"фолбэков-трианг:{TriFallbacks} жд:{RailwayCount} " +
-            $"парковок:{ParkingCount} море:{SeaCount}, " +
+            $"парковок:{ParkingCount} море:{SeaCount} порт:{PortCount} " +
+            $"ёмк:{TankCount} power:{PowerCount} спец:{ServiceCount}, " +
             $"вершин OSM-мешей:{Vertices}";
     }
 
@@ -319,6 +321,25 @@ public static class OsmMeshBuilder
             {
                 var ring = PolygonToWorld(w.Geometry, frame, extent, res, out bool full);
                 if (ring == null) continue;
+                // v0.14 (Ф2.2): резервуар/силос — цилиндр, а не
+                // параллелепипед. В Ейске все танки тегированы
+                // man_made=* + building=yes, поэтому перехват по обоим.
+                bool isTankShape =
+                    (w.Tags.TryGetValue("building", out string btT) &&
+                     btT == "storage_tank") ||
+                    (w.Tags.TryGetValue("man_made", out string mmB) &&
+                     (mmB == "storage_tank" || mmB == "silo"));
+                if (isTankShape)
+                {
+                    int sT = bAcc.VertCount;
+                    EmitTank(ring, w.Tags, grid, bAcc,
+                        w.Tags.GetValueOrDefault("man_made") == "silo"
+                            ? ManMadeSpec.SiloDefaultH
+                            : ManMadeSpec.TankDefaultH);
+                    Record(res, bAcc, sT, 0, "way", w.Id, w.Tags, "tank");
+                    res.TankCount++;
+                    continue;
+                }
                 int s = bAcc.VertCount;
                 BuildBuilding(w.Tags, ring, null, grid, bAcc, res);
                 Record(res, bAcc, s, 0, "way", w.Id, w.Tags, "building");
@@ -451,6 +472,117 @@ public static class OsmMeshBuilder
                     res.ParkingCount++;
                 }
             }
+            else if (w.Tags.TryGetValue("man_made", out string mm) &&
+                     (mm == "pier" || mm == "breakwater" || mm == "groyne" ||
+                      mm == "dyke" || mm == "goods_conveyor" ||
+                      mm == "pipeline" || mm == "storage_tank" ||
+                      mm == "silo" || mm == "pumping_station" ||
+                      mm == "wastewater_plant" || mm == "water_works"))
+            {
+                // Порт и промышленность (Фаза 2).
+                if (mm == "storage_tank" || mm == "silo")
+                {
+                    var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+                        frame, extent, res, out _);
+                    if (ring != null)
+                    {
+                        int sT = bAcc.VertCount;
+                        EmitTank(ring, w.Tags, grid, bAcc,
+                            mm == "silo" ? ManMadeSpec.SiloDefaultH
+                                : ManMadeSpec.TankDefaultH);
+                        Record(res, bAcc, sT, 0, "way", w.Id, w.Tags, "tank");
+                        res.TankCount++;
+                    }
+                }
+                else if (mm == "pier")
+                {
+                    int sP = barAcc.VertCount;
+                    foreach (var run in ClipToWorldRuns(w.Geometry, frame, extent))
+                        BuildPierRun(run, w.Tags, grid, barAcc);
+                    Record(res, barAcc, sP, 4, "way", w.Id, w.Tags, "man_made");
+                    res.PortCount++;
+                }
+                else if (mm == "breakwater" || mm == "groyne" || mm == "dyke")
+                {
+                    int sR = barAcc.VertCount;
+                    barAcc.SetMaterial("barriersurface/stone");
+                    foreach (var run in ClipToWorldRuns(w.Geometry, frame, extent))
+                        BuildRiprapRun(run, grid, barAcc);
+                    Record(res, barAcc, sR, 4, "way", w.Id, w.Tags, "man_made");
+                    res.PortCount++;
+                }
+                else if (mm == "goods_conveyor" || mm == "pipeline")
+                {
+                    int sC = barAcc.VertCount;
+                    barAcc.SetMaterial("barriersurface/metal");
+                    bool isPipe = mm == "pipeline";
+                    foreach (var run in ClipToWorldRuns(w.Geometry, frame, extent))
+                        BuildTubeRun(run,
+                            isPipe ? ManMadeSpec.PipelineHalf : ManMadeSpec.ConveyorHalf,
+                            isPipe ? ManMadeSpec.PipelineLift : ManMadeSpec.ConveyorLift,
+                            isPipe ? ManMadeSpec.PipelineHeight : ManMadeSpec.ConveyorHeight,
+                            isPipe ? ManMadeSpec.PipelinePostStep : ManMadeSpec.ConveyorPostStep,
+                            grid, barAcc, MetalGray);
+                    Record(res, barAcc, sC, 4, "way", w.Id, w.Tags, "man_made");
+                    res.PortCount++;
+                }
+                else // pumping_station / wastewater_plant / water_works
+                {
+                    var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+                        frame, extent, res, out _);
+                    if (ring != null)
+                    {
+                        int sI = lAcc.VertCount;
+                        BuildFlatArea(ring, grid, lAcc, ConcretePadColor,
+                            MinTerrainY(ring, grid) + 0.45f, res, false);
+                        Record(res, lAcc, sI, 3, "way", w.Id, w.Tags, "industrial");
+                        res.TankCount++;
+                    }
+                }
+            }
+            else if (w.Tags.TryGetValue("power", out string pw) &&
+                     (pw == "substation" || pw == "plant" || pw == "line"))
+            {
+                // Power (Ф2.3): подстанция/электростанция — площадка,
+                // ограда, у подстанций — трансформаторные короба; ЛЭП — опоры.
+                if (pw == "line")
+                {
+                    foreach (var run in ClipToWorldRuns(w.Geometry, frame, extent))
+                        BuildPowerLineRun(run, grid, barAcc);
+                    res.PowerCount++;
+                }
+                else
+                {
+                    var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+                        frame, extent, res, out _);
+                    if (ring != null)
+                    {
+                        int sS = rAcc.VertCount;
+                        rAcc.SetMaterial("roadsurface/gravel");
+                        BuildFlatArea(ring, grid, rAcc, SubstationColor,
+                            MinTerrainY(ring, grid) + 0.35f, res, false);
+                        Record(res, rAcc, sS, 1, "way", w.Id, w.Tags, "power");
+                        var fencePts = new List<Vector3>(ring.Count);
+                        foreach (var p in ring)
+                            fencePts.Add(new Vector3((float)p.X, 0, (float)p.Z));
+                        int sF = barAcc.VertCount;
+                        barAcc.SetMaterial("barriersurface/metal");
+                        BuildBarrierRun(fencePts, new BarrierSpec.Spec
+                        {
+                            Kind = BarrierSpec.Kind.Solid,
+                            Height = 2f,
+                            Thickness = 0.06f,
+                            Color = GateMetal,
+                            MatKey = "metal",
+                            Posts = true,
+                        }, grid, barAcc);
+                        if (pw == "substation")
+                            EmitTransformerBoxes(ring, grid, barAcc);
+                        Record(res, barAcc, sF, 4, "way", w.Id, w.Tags, "power");
+                        res.PowerCount++;
+                    }
+                }
+            }
             else if (IsWaterArea(w.Tags))
             {
                 // Одиночный way-водоём иногда приходит незамкнутым —
@@ -527,10 +659,20 @@ public static class OsmMeshBuilder
             if (nodeIdx % 20000 == 0)
                 GD.Print($"[bld] nodes {nodeIdx}/{osm.Nodes.Count} " +
                          $"t={swBuild.ElapsedMilliseconds} мс");
-            if (n.Tags == null ||
-                !n.Tags.TryGetValue("barrier", out string nb)) continue;
-            if (nb != "gate" && nb != "lift_gate" && nb != "bollard" &&
-                nb != "cycle_barrier" && nb != "block") continue;
+            if (n.Tags == null) continue;
+            // v0.14 (Ф2): точечные man_made (мачты, краны, трубы, маяк)
+            // и power (трансформаторные короба) рядом с барьерами.
+            bool isBarrier = n.Tags.TryGetValue("barrier", out string nb) &&
+                (nb == "gate" || nb == "lift_gate" || nb == "bollard" ||
+                 nb == "cycle_barrier" || nb == "block");
+            bool isManMade = n.Tags.TryGetValue("man_made", out string mmN) &&
+                (mmN == "mast" || mmN == "crane" || mmN == "column" ||
+                 mmN == "flagpole" || mmN == "chimney" || mmN == "tower" ||
+                 mmN == "lighthouse" || mmN == "antenna" || mmN == "beacon" ||
+                 mmN == "storage_tank");
+            bool isPower = n.Tags.TryGetValue("power", out string pwN) &&
+                (pwN == "transformer" || pwN == "substation");
+            if (!isBarrier && !isManMade && !isPower) continue;
             var (nx, nz) = frame.ToWorld(n.Lat, n.Lon);
             // Ориентация: у дороги — створ поперёк, у забора — вдоль линии.
             Vector2 lineDir = Vector2.Right;
@@ -554,11 +696,31 @@ public static class OsmMeshBuilder
             try
             {
                 int sN = barAcc.VertCount;
-                barAcc.SetMaterial("barriersurface/metal");
-                EmitPointBarrier(nb, (float)nx, (float)nz, lineDir,
-                    acrossWay, grid, barAcc);
-                Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "barrier");
-                res.BarrierCount++;
+                if (isBarrier)
+                {
+                    barAcc.SetMaterial("barriersurface/metal");
+                    EmitPointBarrier(nb, (float)nx, (float)nz, lineDir,
+                        acrossWay, grid, barAcc);
+                    Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "barrier");
+                    res.BarrierCount++;
+                }
+                else if (isManMade)
+                {
+                    barAcc.SetMaterial(mmN == "chimney"
+                        ? "barriersurface/brick" : "barriersurface/metal");
+                    EmitManMadeNode(mmN, (float)nx, (float)nz, lineDir,
+                        grid, barAcc);
+                    Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "man_made");
+                    if (mmN == "storage_tank") res.TankCount++;
+                    else res.ServiceCount++;
+                }
+                else
+                {
+                    barAcc.SetMaterial("barriersurface/metal");
+                    EmitPowerNode(pwN, (float)nx, (float)nz, grid, barAcc);
+                    Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "power");
+                    res.PowerCount++;
+                }
             }
             finally { NotImplementedLog.End(); }
         }
@@ -3083,4 +3245,436 @@ public static class OsmMeshBuilder
                 break;
         }
     }
+
+    // ------------------------------------------------------------------
+    // Фаза 2 (v0.14): порт Ейска — гидротехника, ёмкости, конвейеры, power.
+    // ------------------------------------------------------------------
+
+    private static readonly Color RiprapColor = new(0.44f, 0.43f, 0.41f);
+    private static readonly Color CraneColor = new(0.72f, 0.32f, 0.14f);
+    private static readonly Color ChimneyColor = new(0.55f, 0.35f, 0.28f);
+    private static readonly Color LighthouseColor = new(0.88f, 0.88f, 0.86f);
+    private static readonly Color BeaconColor = new(0.75f, 0.20f, 0.18f);
+    private static readonly Color TankMetalColor = new(0.62f, 0.62f, 0.64f);
+    private static readonly Color MetalGray = new(0.55f, 0.56f, 0.58f);
+    private static readonly Color TransformerColor = new(0.45f, 0.50f, 0.45f);
+    private static readonly Color SubstationColor = new(0.50f, 0.48f, 0.45f);
+    private static readonly Color ConcretePadColor = new(0.58f, 0.58f, 0.56f);
+
+    /// <summary>Стержень между двумя точками (мачта, растяжка, опора,
+    /// стойка) — квадратное сечение r×r.</summary>
+    private static void EmitRod(Acc acc, Vector3 a, Vector3 b, float r,
+        Color col)
+    {
+        var d = b - a;
+        if (d.LengthSquared() < 1e-8f) return;
+        d = d.Normalized();
+        var u = d.Cross(Vector3.Up);
+        if (u.LengthSquared() < 1e-8f) u = Vector3.Right;
+        u = u.Normalized();
+        var v = u.Cross(d).Normalized();
+        Vector3 C(Vector3 p, float su, float sv) =>
+            p + u * (su * r) + v * (sv * r);
+        var a0 = C(a, -1, -1); var a1 = C(a, -1, 1);
+        var a2 = C(a, 1, 1);   var a3 = C(a, 1, -1);
+        var b0 = C(b, -1, -1); var b1 = C(b, -1, 1);
+        var b2 = C(b, 1, 1);   var b3 = C(b, 1, -1);
+        acc.Tri(a0, Vector3.Up, a1, Vector3.Up, b1, Vector3.Up, col);
+        acc.Tri(a0, Vector3.Up, b1, Vector3.Up, b0, Vector3.Up, col);
+        acc.Tri(a1, Vector3.Up, a2, Vector3.Up, b2, Vector3.Up, col);
+        acc.Tri(a1, Vector3.Up, b2, Vector3.Up, b1, Vector3.Up, col);
+        acc.Tri(a2, Vector3.Up, a3, Vector3.Up, b3, Vector3.Up, col);
+        acc.Tri(a2, Vector3.Up, b3, Vector3.Up, b2, Vector3.Up, col);
+        acc.Tri(a3, Vector3.Up, a0, Vector3.Up, b0, Vector3.Up, col);
+        acc.Tri(a3, Vector3.Up, b0, Vector3.Up, b1, Vector3.Up, col);
+        acc.TriUp(a0, a1, a2, col);
+        acc.TriUp(a0, a2, a3, col);
+        acc.TriUp(b0, b1, b2, col);
+        acc.TriUp(b0, b2, b3, col);
+    }
+
+    /// <summary>Цилиндр (усечённый конус при r1 != r0) со стенами и
+    /// крышей (плоская или конус при coneTop &gt; 0); y0/y1 — абсолютные.</summary>
+    private static void EmitCylinder(Acc acc, float cx, float cz,
+        float r0, float r1, float y0, float y1, Color col,
+        int segments = 12, float coneTop = 0f)
+    {
+        if (y1 - y0 < 0.2f) return;
+        for (int k = 0; k < segments; k++)
+        {
+            float a0 = k * MathF.Tau / segments;
+            float a1 = (k + 1) * MathF.Tau / segments;
+            float am = (a0 + a1) / 2f;
+            var n = new Vector3(MathF.Cos(am), 0, MathF.Sin(am));
+            var p00 = new Vector3(cx + r0 * MathF.Cos(a0), y0,
+                cz + r0 * MathF.Sin(a0));
+            var p01 = new Vector3(cx + r0 * MathF.Cos(a1), y0,
+                cz + r0 * MathF.Sin(a1));
+            var p10 = new Vector3(cx + r1 * MathF.Cos(a0), y1,
+                cz + r1 * MathF.Sin(a0));
+            var p11 = new Vector3(cx + r1 * MathF.Cos(a1), y1,
+                cz + r1 * MathF.Sin(a1));
+            acc.Tri(p00, n, p01, n, p11, n, col);
+            acc.Tri(p00, n, p11, n, p10, n, col);
+        }
+        var apex = new Vector3(cx, y1 + coneTop, cz);
+        for (int k = 0; k < segments; k++)
+        {
+            float a0 = k * MathF.Tau / segments;
+            float a1 = (k + 1) * MathF.Tau / segments;
+            var p0 = new Vector3(cx + r1 * MathF.Cos(a0), y1,
+                cz + r1 * MathF.Sin(a0));
+            var p1 = new Vector3(cx + r1 * MathF.Cos(a1), y1,
+                cz + r1 * MathF.Sin(a1));
+            if (coneTop > 0f) acc.TriUpN(p0, p1, apex, col);
+            else acc.TriUp(p0, p1, apex, col);
+        }
+    }
+
+    /// <summary>Пирс: настил на сваях (width=* задаёт ширину).</summary>
+    private static void BuildPierRun(List<Vector3> pts,
+        Dictionary<string, string> tags, TerrainData grid, Acc acc)
+    {
+        int m = pts.Count;
+        if (m < 2) return;
+        float halfW = 2f;
+        if (tags.TryGetValue("width", out string wd))
+        {
+            string num = wd.Split(' ')[0].Replace(',', '.');
+            if (float.TryParse(num,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out float wv) && wv > 0.5f && wv < 40f)
+                halfW = wv / 2f;
+        }
+        var concrete = new Color(0.62f, 0.62f, 0.60f);
+        var left = new Vector3[m];
+        var right = new Vector3[m];
+        for (int i = 0; i < m; i++)
+        {
+            Vector3 prev = pts[Math.Max(i - 1, 0)];
+            Vector3 next = pts[Math.Min(i + 1, m - 1)];
+            var dir = next - prev;
+            if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X);
+            float topY = Math.Max(
+                grid.SampleClamped(pts[i].X, pts[i].Z), 0f) +
+                ManMadeSpec.PierLift;
+            left[i] = new Vector3(pts[i].X + perp.X * halfW, topY,
+                pts[i].Z + perp.Z * halfW);
+            right[i] = new Vector3(pts[i].X - perp.X * halfW, topY,
+                pts[i].Z - perp.Z * halfW);
+        }
+        acc.SetMaterial("roadsurface/concrete");
+        float drop = ManMadeSpec.PierThickness;
+        for (int i = 0; i + 1 < m; i++)
+        {
+            acc.TriUp(left[i], left[i + 1], right[i + 1], concrete);
+            acc.TriUp(left[i], right[i + 1], right[i], concrete);
+            acc.Tri(left[i], Vector3.Up, left[i + 1], Vector3.Up,
+                new Vector3(left[i + 1].X, left[i + 1].Y - drop,
+                    left[i + 1].Z), Vector3.Up, concrete);
+            acc.Tri(left[i], Vector3.Up,
+                new Vector3(left[i + 1].X, left[i + 1].Y - drop,
+                    left[i + 1].Z), Vector3.Up,
+                new Vector3(left[i].X, left[i].Y - drop, left[i].Z),
+                Vector3.Up, concrete);
+            acc.Tri(right[i], Vector3.Up, right[i + 1], Vector3.Up,
+                new Vector3(right[i + 1].X, right[i + 1].Y - drop,
+                    right[i + 1].Z), Vector3.Up, concrete);
+            acc.Tri(right[i], Vector3.Up,
+                new Vector3(right[i + 1].X, right[i + 1].Y - drop,
+                    right[i + 1].Z), Vector3.Up,
+                new Vector3(right[i].X, right[i].Y - drop, right[i].Z),
+                Vector3.Up, concrete);
+        }
+        // Сваи до дна по накопленной длине.
+        acc.SetMaterial("buildingwall/concrete");
+        var pileCol = new Color(0.55f, 0.55f, 0.53f);
+        double cum = 0, nextPile = 0;
+        Vector3 last = pts[0];
+        for (int i = 1; i < m; i++)
+        {
+            cum += pts[i].DistanceTo(last);
+            last = pts[i];
+            if (cum < nextPile) continue;
+            nextPile = cum + ManMadeSpec.PierPileStep;
+            float t = grid.SampleClamped(pts[i].X, pts[i].Z);
+            EmitCylinder(acc, pts[i].X, pts[i].Z, ManMadeSpec.PierPileR,
+                ManMadeSpec.PierPileR, t - 0.5f,
+                Math.Max(t, 0f) + ManMadeSpec.PierLift - drop,
+                pileCol, 8, 0f);
+        }
+    }
+
+    /// <summary>Каменная дамба (волнолом/бун/дамба): трапеция, гребень
+    /// над уровнем воды, подножие чуть ниже дна.</summary>
+    private static void BuildRiprapRun(List<Vector3> pts, TerrainData grid,
+        Acc acc)
+    {
+        int m = pts.Count;
+        if (m < 2) return;
+        var topL = new Vector3[m];
+        var topR = new Vector3[m];
+        var botL = new Vector3[m];
+        var botR = new Vector3[m];
+        for (int i = 0; i < m; i++)
+        {
+            Vector3 prev = pts[Math.Max(i - 1, 0)];
+            Vector3 next = pts[Math.Min(i + 1, m - 1)];
+            var dir = next - prev;
+            if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X);
+            float t = grid.SampleClamped(pts[i].X, pts[i].Z);
+            float crest = Math.Max(t, 0f) + ManMadeSpec.RiprapCrestRise;
+            float baseY = t - 0.3f;
+            topL[i] = new Vector3(
+                pts[i].X + perp.X * ManMadeSpec.RiprapCrestHalf, crest,
+                pts[i].Z + perp.Z * ManMadeSpec.RiprapCrestHalf);
+            topR[i] = new Vector3(
+                pts[i].X - perp.X * ManMadeSpec.RiprapCrestHalf, crest,
+                pts[i].Z - perp.Z * ManMadeSpec.RiprapCrestHalf);
+            botL[i] = new Vector3(
+                pts[i].X + perp.X * ManMadeSpec.RiprapBaseHalf, baseY,
+                pts[i].Z + perp.Z * ManMadeSpec.RiprapBaseHalf);
+            botR[i] = new Vector3(
+                pts[i].X - perp.X * ManMadeSpec.RiprapBaseHalf, baseY,
+                pts[i].Z - perp.Z * ManMadeSpec.RiprapBaseHalf);
+        }
+        for (int i = 0; i + 1 < m; i++)
+        {
+            acc.TriUp(topL[i], topL[i + 1], topR[i + 1], RiprapColor);
+            acc.TriUp(topL[i], topR[i + 1], topR[i], RiprapColor);
+            acc.TriUpN(topL[i], topL[i + 1], botL[i + 1], RiprapColor);
+            acc.TriUpN(topL[i], botL[i + 1], botL[i], RiprapColor);
+            acc.TriUpN(topR[i], topR[i + 1], botR[i + 1], RiprapColor);
+            acc.TriUpN(topR[i], botR[i + 1], botR[i], RiprapColor);
+        }
+    }
+
+    /// <summary>Галерея конвейера / трубопровод: короб на стойках.</summary>
+    private static void BuildTubeRun(List<Vector3> pts, float halfW,
+        float lift, float h, float postStep, TerrainData grid, Acc acc,
+        Color col)
+    {
+        int m = pts.Count;
+        if (m < 2) return;
+        var botL = new Vector3[m]; var botR = new Vector3[m];
+        var topL = new Vector3[m]; var topR = new Vector3[m];
+        for (int i = 0; i < m; i++)
+        {
+            Vector3 prev = pts[Math.Max(i - 1, 0)];
+            Vector3 next = pts[Math.Min(i + 1, m - 1)];
+            var dir = next - prev;
+            if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X);
+            float gy = grid.SampleClamped(pts[i].X, pts[i].Z);
+            botL[i] = new Vector3(pts[i].X + perp.X * halfW, gy + lift,
+                pts[i].Z + perp.Z * halfW);
+            botR[i] = new Vector3(pts[i].X - perp.X * halfW, gy + lift,
+                pts[i].Z - perp.Z * halfW);
+            topL[i] = new Vector3(pts[i].X + perp.X * halfW, gy + lift + h,
+                pts[i].Z + perp.Z * halfW);
+            topR[i] = new Vector3(pts[i].X - perp.X * halfW, gy + lift + h,
+                pts[i].Z - perp.Z * halfW);
+        }
+        for (int i = 0; i + 1 < m; i++)
+        {
+            acc.TriUp(topL[i], topL[i + 1], topR[i + 1], col);
+            acc.TriUp(topL[i], topR[i + 1], topR[i], col);
+            acc.Tri(botL[i], Vector3.Up, botL[i + 1], Vector3.Up,
+                topL[i + 1], Vector3.Up, col);
+            acc.Tri(botL[i], Vector3.Up, topL[i + 1], Vector3.Up,
+                topL[i], Vector3.Up, col);
+            acc.Tri(botR[i], Vector3.Up, botR[i + 1], Vector3.Up,
+                topR[i + 1], Vector3.Up, col);
+            acc.Tri(botR[i], Vector3.Up, topR[i + 1], Vector3.Up,
+                topR[i], Vector3.Up, col);
+        }
+        double cum = 0, nextPost = 0;
+        Vector3 last = pts[0];
+        for (int i = 1; i < m; i++)
+        {
+            cum += pts[i].DistanceTo(last);
+            last = pts[i];
+            if (cum < nextPost) continue;
+            nextPost = cum + postStep;
+            float gy = grid.SampleClamped(pts[i].X, pts[i].Z);
+            EmitRod(acc,
+                new Vector3(pts[i].X, gy - 0.2f, pts[i].Z),
+                new Vector3(pts[i].X, gy + lift, pts[i].Z), 0.12f, col);
+        }
+    }
+
+    /// <summary>Танк/силос: цилиндр по замкнутому кольцу (радиус —
+    /// среднее расстояние вершин от центра).</summary>
+    private static void EmitTank(List<P2> ring,
+        Dictionary<string, string> tags, TerrainData grid, Acc acc,
+        float defaultH)
+    {
+        if (ring.Count < 3) return;
+        double cx = 0, cz = 0;
+        foreach (var p in ring) { cx += p.X; cz += p.Z; }
+        cx /= ring.Count; cz /= ring.Count;
+        double r = 0;
+        foreach (var p in ring)
+            r += Math.Sqrt((p.X - cx) * (p.X - cx) + (p.Z - cz) * (p.Z - cz));
+        r /= ring.Count;
+        if (r < 1f) return;
+        r = Math.Clamp(r, 2f, 25f);
+        float gy = grid.SampleClamped((float)cx, (float)cz);
+        float h = ManMadeSpec.ParseHeight(tags, defaultH);
+        acc.SetMaterial("buildingwall/metal");
+        EmitCylinder(acc, (float)cx, (float)cz, (float)r, (float)r,
+            gy - 0.3f, gy + h, TankMetalColor, 14, (float)r * 0.16f);
+    }
+
+    /// <summary>Опоры ЛЭП вдоль линии (провода — позже, Ф5).</summary>
+    private static void BuildPowerLineRun(List<Vector3> pts,
+        TerrainData grid, Acc acc)
+    {
+        int m = pts.Count;
+        if (m < 2) return;
+        double cum = 0, nextPole = 0;
+        Vector3 last = pts[0];
+        for (int i = 1; i < m; i++)
+        {
+            cum += pts[i].DistanceTo(last);
+            last = pts[i];
+            if (cum < nextPole) continue;
+            nextPole = cum + ManMadeSpec.PowerPoleStep;
+            float gy = grid.SampleClamped(pts[i].X, pts[i].Z);
+            EmitRod(acc,
+                new Vector3(pts[i].X, gy - 0.3f, pts[i].Z),
+                new Vector3(pts[i].X, gy + ManMadeSpec.PowerPoleH,
+                    pts[i].Z), 0.22f, GateMetal);
+            Vector3 prev = pts[Math.Max(i - 1, 0)];
+            Vector3 next = pts[Math.Min(i + 1, m - 1)];
+            var dir = next - prev;
+            if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X);
+            float ty = gy + ManMadeSpec.PowerPoleH - 0.5f;
+            EmitRod(acc,
+                new Vector3(pts[i].X + perp.X * 2.2f, ty,
+                    pts[i].Z + perp.Z * 2.2f),
+                new Vector3(pts[i].X - perp.X * 2.2f, ty,
+                    pts[i].Z - perp.Z * 2.2f), 0.09f, GateMetal);
+        }
+    }
+
+    /// <summary>Точечные man_made-объекты порта и города.</summary>
+    private static void EmitManMadeNode(string kind, float cx, float cz,
+        Vector2 lineDir, TerrainData grid, Acc acc)
+    {
+        float gy = grid.SampleClamped(cx, cz);
+        var across = new Vector2(-lineDir.Y, lineDir.X);
+        switch (kind)
+        {
+            case "mast":
+                EmitRod(acc, new Vector3(cx, gy - 0.3f, cz),
+                    new Vector3(cx, gy + 20f, cz), 0.15f, GateMetal);
+                float baseAng = MathF.Atan2(lineDir.Y, lineDir.X);
+                for (int k = 0; k < 3; k++)
+                {
+                    float ang = baseAng + MathF.PI * 2f * k / 3f;
+                    float dx = MathF.Cos(ang) * 12f;
+                    float dz = MathF.Sin(ang) * 12f;
+                    float gy2 = grid.SampleClamped(cx + dx, cz + dz);
+                    EmitRod(acc, new Vector3(cx, gy + 18f, cz),
+                        new Vector3(cx + dx, gy2, cz + dz), 0.03f, GateMetal);
+                }
+                break;
+            case "crane":
+                EmitRod(acc,
+                    new Vector3(cx + across.X * 3f, gy - 0.3f,
+                        cz + across.Y * 3f),
+                    new Vector3(cx + across.X * 3f, gy + 9f,
+                        cz + across.Y * 3f), 0.35f, CraneColor);
+                EmitRod(acc,
+                    new Vector3(cx - across.X * 3f, gy - 0.3f,
+                        cz - across.Y * 3f),
+                    new Vector3(cx - across.X * 3f, gy + 9f,
+                        cz - across.Y * 3f), 0.35f, CraneColor);
+                EmitBar(grid, acc, cx, cz, across, 3.4f, 0.35f,
+                    9f, 10.2f, CraneColor);
+                EmitBar(grid, acc, cx + lineDir.X * 5f, cz + lineDir.Y * 5f,
+                    lineDir, 6.5f, 0.3f, 10.2f, 11.6f, CraneColor);
+                break;
+            case "column":
+                EmitRod(acc, new Vector3(cx, gy - 0.3f, cz),
+                    new Vector3(cx, gy + 6f, cz), 0.5f, GateMetal);
+                break;
+            case "flagpole":
+                EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
+                    new Vector3(cx, gy + 12f, cz), 0.08f, GateMetal);
+                break;
+            case "chimney":
+                EmitCylinder(acc, cx, cz, 1.3f, 1.0f, gy - 0.3f, gy + 28f,
+                    ChimneyColor, 10, 1.2f);
+                break;
+            case "tower":
+                EmitBar(grid, acc, cx, cz, across, 1.4f, 1.4f,
+                    0f, 12f, GateMetal);
+                break;
+            case "lighthouse":
+                EmitCylinder(acc, cx, cz, 2.2f, 1.4f, gy - 0.3f, gy + 12f,
+                    LighthouseColor, 12, 0f);
+                EmitCylinder(acc, cx, cz, 1.1f, 1.1f, gy + 12f, gy + 13.6f,
+                    BeaconColor, 10, 0.4f);
+                break;
+            case "antenna":
+                EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
+                    new Vector3(cx, gy + 15f, cz), 0.06f, GateMetal);
+                break;
+            case "beacon":
+                EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
+                    new Vector3(cx, gy + 5f, cz), 0.1f, BeaconColor);
+                break;
+            case "storage_tank":
+                EmitCylinder(acc, cx, cz, 4f, 4f, gy - 0.3f, gy + 8f,
+                    TankMetalColor, 14, 0.7f);
+                break;
+        }
+    }
+
+    /// <summary>Трансформаторный короб (power=transformer/substation).</summary>
+    private static void EmitPowerNode(string kind, float cx, float cz,
+        TerrainData grid, Acc acc)
+    {
+        EmitBar(grid, acc, cx, cz, Vector2.Right, 1.4f, 1.1f,
+            0.2f, 2.6f, TransformerColor);
+    }
+
+    /// <summary>Три трансформаторных короба вдоль длинной оси площадки
+    /// подстанции.</summary>
+    private static void EmitTransformerBoxes(List<P2> ring,
+        TerrainData grid, Acc acc)
+    {
+        float minX = float.MaxValue, maxX = float.MinValue;
+        float minZ = float.MaxValue, maxZ = float.MinValue;
+        foreach (var p in ring)
+        {
+            minX = Math.Min(minX, (float)p.X);
+            maxX = Math.Max(maxX, (float)p.X);
+            minZ = Math.Min(minZ, (float)p.Z);
+            maxZ = Math.Max(maxZ, (float)p.Z);
+        }
+        bool alongX = maxX - minX >= maxZ - minZ;
+        var axis = alongX ? new Vector2(1, 0) : new Vector2(0, 1);
+        float lo = alongX ? minX : minZ;
+        float hi = alongX ? maxX : maxZ;
+        float cross = alongX ? (minZ + maxZ) / 2f : (minX + maxX) / 2f;
+        for (int k = 0; k < 3; k++)
+        {
+            float t = lo + (hi - lo) * (0.25f + 0.25f * k);
+            float px = alongX ? t : cross;
+            float pz = alongX ? cross : t;
+            EmitBar(grid, acc, px, pz, axis, 1.7f, 1.2f, 0.2f, 2.6f,
+                TransformerColor);
+        }
+    }
+
 }
