@@ -293,6 +293,7 @@ public partial class Main : Node3D
                 AddOsmNode(osmMeshes.Barriers, "osm_barriers", true);
             AddOsmNode(osmMeshes.Water, "osm_water");
             AddOsmNode(osmMeshes.Landuse, "osm_landuse");
+            AddPoiLayers(osmMeshes.Poi);
             // notimplemented.txt пишем сразу после билда: свободный полёт
             // (GOR_FLY=1) завершается раньше «хвоста» RunAsync.
             WriteNotImplementedLog();
@@ -604,9 +605,24 @@ public partial class Main : Node3D
             else if (EnvS("GOR_LOW_VIEWS", "0") == "1")
                 poses = poses.Concat(lowPoses).ToArray();
 
+            // GOR_POSE_SHIFT=dx,dz (метры, мир) — сдвиг всех поз камеры:
+            // для городов с водой на северо-западе низкие пресеты уходят
+            // в залив, сдвиг возвращает их на сушу.
+            var poseShift = Vector3.Zero;
+            string shiftS = EnvS("GOR_POSE_SHIFT", "");
+            if (shiftS.Length > 0)
+            {
+                var pp = shiftS.Split(',');
+                if (pp.Length == 2 && float.TryParse(pp[0],
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out float sx) && float.TryParse(pp[1],
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out float sz))
+                    poseShift = new Vector3(sx, 0, sz);
+            }
             foreach ((string name, Vector3 offset, bool topDown) in poses)
             {
-                Vector3 pos = center + offset;
+                Vector3 pos = center + offset + poseShift;
                 // Не даём камере уйти под землю; низким видам (low_*) —
                 // меньший отступ, иначе фасады не разглядеть.
                 float ground = grid.SampleClamped(pos.X, pos.Z);
@@ -1686,6 +1702,20 @@ public partial class Main : Node3D
         Check("пирамида: 8-угольник не плоский", MaxYOf(rotOsm2) > 20.0 ? 1 : 0,
             1, 0.1);
 
+        // Ф3: меши POI всех категорий собираются (1 поверхность, вершины).
+        foreach (string cat in PoiMesh.Categories)
+        {
+            var m = PoiMesh.Bake(cat);
+            bool okM = m != null && m.GetSurfaceCount() == 1 &&
+                       m.GetFaces().Length > 0;
+            GD.Print($"[selftest] {(okM ? "OK  " : "FAIL")} poi-mesh {cat}: " +
+                     $"поверхностей={m?.GetSurfaceCount() ?? 0}, " +
+                     $"треугольников={(m != null ? m.GetFaces().Length / 3 : 0)}");
+            if (!okM) fails++;
+        }
+        Check("ManMadeSpec.ParseHeight '12'", ManMadeSpec.ParseHeight(
+            new Dictionary<string, string> { { "height", "12" } }, 5f), 12f, 0.1);
+
         return fails;
     }
 
@@ -1710,6 +1740,43 @@ public partial class Main : Node3D
             GD.Print($"[nilog] дубль -> {niRoot}");
         }
         catch { /* res:// недоступен в экспорте — есть копия в shotDir */ }
+    }
+
+    // POI-инстансинг (Ф3): одна MultiMesh-нода на категорию.
+    private void AddPoiLayers(List<PoiGroup> groups)
+    {
+        if (groups == null) return;
+        foreach (PoiGroup g in groups)
+        {
+            if (g.Mesh == null || g.Xforms.Count == 0) continue;
+            var mm = new MultiMesh
+            {
+                TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                Mesh = g.Mesh,
+                UseColors = g.UseColors,
+                InstanceCount = g.Xforms.Count,
+            };
+            for (int i = 0; i < g.Xforms.Count; i++)
+            {
+                mm.SetInstanceTransform(i, g.Xforms[i]);
+                if (g.UseColors && i < g.Colors.Count)
+                    mm.SetInstanceColor(i, g.Colors[i]);
+            }
+            var node = new MultiMeshInstance3D
+            {
+                Name = $"osm_poi_{g.Name}",
+                Multimesh = mm,
+            };
+            if (_unshaded)
+                node.MaterialOverride = new StandardMaterial3D
+                {
+                    VertexColorUseAsAlbedo = true,
+                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                    CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                };
+            AddChild(node);
+            GD.Print($"[8] узел osm_poi_{g.Name}: {g.Xforms.Count} инстансов");
+        }
     }
 
     private void AddOsmNode(ArrayMesh mesh, string name, bool textured = false)

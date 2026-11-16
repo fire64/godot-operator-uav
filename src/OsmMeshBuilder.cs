@@ -44,6 +44,8 @@ public static class OsmMeshBuilder
         public int BuildingCount, RoadCount, WaterCount, LanduseCount, BarrierCount;
         public int RailwayCount, ParkingCount, SeaCount;
         public int PortCount, TankCount, PowerCount, ServiceCount;
+        public int PoiCount, TreeCount;
+        public List<PoiGroup> Poi = new();
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
         public int Bridges, PartialsClipped, PartialsDropped, TriFallbacks;
@@ -58,7 +60,8 @@ public static class OsmMeshBuilder
             $"разомкнутых колец:{OpenRingsSkipped} вода-скипнуто:{WaterSkipped} " +
             $"фолбэков-трианг:{TriFallbacks} жд:{RailwayCount} " +
             $"парковок:{ParkingCount} море:{SeaCount} порт:{PortCount} " +
-            $"ёмк:{TankCount} power:{PowerCount} спец:{ServiceCount}, " +
+            $"ёмк:{TankCount} power:{PowerCount} спец:{ServiceCount} " +
+            $"POI:{PoiCount} (деревья:{TreeCount}), " +
             $"вершин OSM-мешей:{Vertices}";
     }
 
@@ -472,6 +475,27 @@ public static class OsmMeshBuilder
                     res.ParkingCount++;
                 }
             }
+            else if (w.Tags.TryGetValue("natural", out string ntwRow) &&
+                     ntwRow == "tree_row")
+            {
+                // Ряд деревьев вдоль линии (Ф3.1).
+                foreach (var run in ClipToWorldRuns(w.Geometry, frame, extent))
+                {
+                    double cum = 0, nextTree = 0;
+                    Vector3 last = new((float)run[0].X, 0, (float)run[0].Z);
+                    for (int i = 1; i < run.Count; i++)
+                    {
+                        var p = new Vector3((float)run[i].X, 0, (float)run[i].Z);
+                        cum += p.DistanceTo(last);
+                        last = p;
+                        if (cum < nextTree) continue;
+                        nextTree = cum + 7.0;
+                        AddTree(res, p.X, p.Z, grid, w.Id + i);
+                        res.TreeCount++;
+                        res.PoiCount++;
+                    }
+                }
+            }
             else if (w.Tags.TryGetValue("man_made", out string mm) &&
                      (mm == "pier" || mm == "breakwater" || mm == "groyne" ||
                       mm == "dyke" || mm == "goods_conveyor" ||
@@ -672,7 +696,19 @@ public static class OsmMeshBuilder
                  mmN == "storage_tank");
             bool isPower = n.Tags.TryGetValue("power", out string pwN) &&
                 (pwN == "transformer" || pwN == "substation");
-            if (!isBarrier && !isManMade && !isPower) continue;
+            bool isPoiTag = n.Tags.ContainsKey("amenity") ||
+                n.Tags.ContainsKey("emergency") ||
+                n.Tags.ContainsKey("historic") ||
+                n.Tags.ContainsKey("tourism") ||
+                n.Tags.ContainsKey("leisure") ||
+                n.Tags.ContainsKey("entrance") ||
+                (n.Tags.TryGetValue("natural", out string ntN) && ntN == "tree") ||
+                (n.Tags.TryGetValue("highway", out string hwN) &&
+                 (hwN == "crossing" || hwN == "street_lamp" ||
+                  hwN == "bus_stop")) ||
+                (n.Tags.TryGetValue("railway", out string rwN) &&
+                 rwN == "level_crossing");
+            if (!isBarrier && !isManMade && !isPower && !isPoiTag) continue;
             var (nx, nz) = frame.ToWorld(n.Lat, n.Lon);
             // Ориентация: у дороги — створ поперёк, у забора — вдоль линии.
             Vector2 lineDir = Vector2.Right;
@@ -714,12 +750,20 @@ public static class OsmMeshBuilder
                     if (mmN == "storage_tank") res.TankCount++;
                     else res.ServiceCount++;
                 }
-                else
+                else if (isPower)
                 {
                     barAcc.SetMaterial("barriersurface/metal");
                     EmitPowerNode(pwN, (float)nx, (float)nz, grid, barAcc);
                     Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "power");
                     res.PowerCount++;
+                }
+                else if (isPoiTag)
+                {
+                    int sP = barAcc.VertCount;
+                    BuildPoiNode(n.Tags, n.Id, (float)nx, (float)nz, lineDir,
+                        grid, barAcc, rAcc, res);
+                    if (barAcc.VertCount > sP)
+                        Record(res, barAcc, sP, 4, "node", n.Id, n.Tags, "poi");
                 }
             }
             finally { NotImplementedLog.End(); }
@@ -3674,6 +3718,268 @@ public static class OsmMeshBuilder
             float pz = alongX ? cross : t;
             EmitBar(grid, acc, px, pz, axis, 1.7f, 1.2f, 0.2f, 2.6f,
                 TransformerColor);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Фаза 3 (v0.15): «Живой слой» — POI-инстансинг через MultiMesh.
+    // ------------------------------------------------------------------
+
+    /// <summary>Детерминированный хеш [0..1) из (seed, номер).</summary>
+    private static float Hash01(long seed, int k)
+    {
+        uint h = (uint)(seed * 0x9E3779B1L + k * 0x85EBCA6BL);
+        h ^= h >> 13;
+        h *= 0xC2B2AE35U;
+        h ^= h >> 16;
+        return (h & 0xFFFFFF) / (float)0xFFFFFF;
+    }
+
+    private static void AddPoi(Result res, string name, bool useColors,
+        Transform3D t, Color col)
+    {
+        PoiGroup g = null;
+        foreach (PoiGroup cand in res.Poi)
+            if (cand.Name == name) { g = cand; break; }
+        if (g == null)
+        {
+            g = new PoiGroup
+            {
+                Name = name,
+                Mesh = PoiMesh.Bake(name),
+                UseColors = useColors,
+            };
+            res.Poi.Add(g);
+        }
+        g.Xforms.Add(t);
+        if (useColors) g.Colors.Add(col);
+    }
+
+    /// <summary>Дерево: масштаб/наклон/поворот из хеша id; ствол и крона
+    /// с общим трансформом (крона — с вариацией цвета).</summary>
+    private static void AddTree(Result res, float x, float z,
+        TerrainData grid, long seed)
+    {
+        float y = grid.SampleClamped(x, z);
+        float s = 0.8f + 0.5f * Hash01(seed, 1);
+        var t = Transform3D.Identity;
+        t = t.Scaled(new Vector3(s, s * (0.9f + 0.2f * Hash01(seed, 4)), s));
+        t = t.Rotated(Vector3.Right, (Hash01(seed, 3) - 0.5f) * 0.18f);
+        t = t.Rotated(Vector3.Up, Hash01(seed, 2) * MathF.Tau);
+        t = t.Translated(new Vector3(x, y - 0.05f, z));
+        AddPoi(res, "tree_trunk", false, t, new Color(1, 1, 1));
+        AddPoi(res, "tree_crown", true, t,
+            Color.FromHsv(0.26f + 0.10f * Hash01(seed, 5),
+                0.5f + 0.2f * Hash01(seed, 6),
+                0.5f + 0.25f * Hash01(seed, 7)));
+    }
+
+    /// <summary>Точечные POI (Ф3): MultiMesh-мебель + barAcc-объекты.</summary>
+    private static void BuildPoiNode(Dictionary<string, string> tags,
+        long id, float x, float z, Vector2 lineDir, TerrainData grid,
+        Acc barAcc, Acc rAcc, Result res)
+    {
+        float gy = grid.SampleClamped(x, z);
+        if (tags.TryGetValue("natural", out string nat) && nat == "tree")
+        {
+            AddTree(res, x, z, grid, id);
+            res.TreeCount++;
+            res.PoiCount++;
+            return;
+        }
+        string cat = tags.GetValueOrDefault("amenity") switch
+        {
+            "bench" => "bench",
+            "lounger" => "lounger",
+            "waste_basket" => "waste_basket",
+            "shelter" => "shelter",
+            "fountain" => "fountain",
+            _ => null,
+        };
+        if (cat != null)
+        {
+            var t = Transform3D.Identity;
+            bool orient = cat is "bench" or "lounger" or "shelter";
+            if (orient && lineDir.LengthSquared() > 1e-8f)
+                t = t.Rotated(Vector3.Up, MathF.Atan2(-lineDir.Y, lineDir.X));
+            t = t.Translated(new Vector3(x, gy, z));
+            AddPoi(res, cat, false, t, new Color(1, 1, 1));
+            res.PoiCount++;
+            return;
+        }
+        if (tags.GetValueOrDefault("emergency") == "fire_hydrant")
+        {
+            barAcc.SetMaterial("barriersurface/metal");
+            EmitCylinder(barAcc, x, z, 0.12f, 0.10f, gy - 0.1f, gy + 0.75f,
+                new Color(0.72f, 0.15f, 0.12f), 8, 0.08f);
+            res.PoiCount++;
+            return;
+        }
+        string hw = tags.GetValueOrDefault("highway");
+        if (hw == "street_lamp")
+        {
+            barAcc.SetMaterial("barriersurface/metal");
+            var gray = new Color(0.30f, 0.31f, 0.33f);
+            var lamp = new Color(0.85f, 0.82f, 0.70f);
+            var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+            EmitRod(barAcc, new Vector3(x, gy - 0.2f, z),
+                new Vector3(x, gy + 6f, z), 0.07f, gray);
+            EmitRod(barAcc, new Vector3(x, gy + 5.8f, z),
+                new Vector3(x + dir.X * 0.9f, gy + 5.8f, z + dir.Y * 0.9f),
+                0.05f, gray);
+            EmitBar(grid, barAcc, x + dir.X * 0.9f, z + dir.Y * 0.9f, dir,
+                0.20f, 0.09f, 5.55f, 5.85f, lamp);
+            res.PoiCount++;
+            return;
+        }
+        if (hw == "bus_stop")
+        {
+            barAcc.SetMaterial("barriersurface/metal");
+            var gray = new Color(0.30f, 0.31f, 0.33f);
+            var blue = new Color(0.15f, 0.30f, 0.72f);
+            var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+            EmitRod(barAcc, new Vector3(x, gy - 0.2f, z),
+                new Vector3(x, gy + 2.8f, z), 0.045f, gray);
+            EmitBar(grid, barAcc, x, z, dir, 0.26f, 0.03f, 2.35f, 2.72f, blue);
+            res.PoiCount++;
+            return;
+        }
+        if (hw == "crossing")
+        {
+            EmitZebra(rAcc, x, z, lineDir, grid);
+            res.PoiCount++;
+            return;
+        }
+        if (tags.GetValueOrDefault("railway") == "level_crossing")
+        {
+            EmitLevelCrossing(barAcc, x, z, lineDir, grid);
+            res.PoiCount++;
+            return;
+        }
+        if (tags.ContainsKey("entrance"))
+        {
+            EmitDoor(barAcc, x, z, lineDir, grid);
+            res.PoiCount++;
+            return;
+        }
+        if (tags.GetValueOrDefault("leisure") == "slipway")
+        {
+            EmitSlipway(barAcc, x, z, lineDir, grid);
+            res.PoiCount++;
+            return;
+        }
+        if (tags.TryGetValue("historic", out string hist) && hist == "memorial")
+        {
+            EmitMonument(barAcc, x, z, lineDir, grid, true);
+            res.PoiCount++;
+            return;
+        }
+        if (tags.TryGetValue("tourism", out string tour) &&
+            (tour == "artwork" || tour == "attraction"))
+        {
+            EmitMonument(barAcc, x, z, lineDir, grid, false);
+            res.PoiCount++;
+            return;
+        }
+    }
+
+    /// <summary>«Зебра» на дороге: 6 полос поперёк пешеходного пути.</summary>
+    private static void EmitZebra(Acc acc, float x, float z, Vector2 lineDir,
+        TerrainData grid)
+    {
+        acc.SetMaterial("roadsurface/markings");
+        var white = new Color(0.92f, 0.92f, 0.90f);
+        var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+        var roadDir = new Vector2(-dir.Y, dir.X);
+        for (int k = -3; k <= 2; k++)
+        {
+            float off = k * 0.62f;
+            EmitFlatQuad(acc, x + dir.X * off, z + dir.Y * off, roadDir,
+                2.0f, 0.25f, grid, white);
+        }
+    }
+
+    private static void EmitFlatQuad(Acc acc, float cx, float cz, Vector2 dir,
+        float halfLen, float halfWid, TerrainData grid, Color col)
+    {
+        var p = new Vector2(-dir.Y, dir.X);
+        Vector3 V(float dx, float dz)
+        {
+            float wx = cx + dir.X * dx + p.X * dz;
+            float wz = cz + dir.Y * dx + p.Y * dz;
+            return new Vector3(wx, grid.SampleClamped(wx, wz) + 0.07f, wz);
+        }
+        var a = V(-halfLen, -halfWid);
+        var b = V(-halfLen, halfWid);
+        var c = V(halfLen, halfWid);
+        var d = V(halfLen, -halfWid);
+        acc.TriUp(a, b, c, col);
+        acc.TriUp(a, c, d, col);
+    }
+
+    /// <summary>Ж/д переезд: деревянный настил + 2 сигнальных столбика.</summary>
+    private static void EmitLevelCrossing(Acc acc, float x, float z,
+        Vector2 lineDir, TerrainData grid)
+    {
+        acc.SetMaterial("barriersurface/metal");
+        var wood = new Color(0.45f, 0.36f, 0.26f);
+        var red = new Color(0.70f, 0.16f, 0.14f);
+        var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+        var across = new Vector2(-dir.Y, dir.X);
+        EmitBar(grid, acc, x - dir.X * 0.7f, z - dir.Y * 0.7f, across,
+            2.2f, 0.18f, 0.05f, 0.22f, wood);
+        EmitBar(grid, acc, x + dir.X * 0.7f, z + dir.Y * 0.7f, across,
+            2.2f, 0.18f, 0.05f, 0.22f, wood);
+        for (int s = -1; s <= 1; s += 2)
+        {
+            float sx = x + across.X * 2.6f * s;
+            float sz = z + across.Y * 2.6f * s;
+            float sg = grid.SampleClamped(sx, sz);
+            EmitRod(acc, new Vector3(sx, sg - 0.2f, sz),
+                new Vector3(sx, sg + 1.6f, sz), 0.06f, red);
+        }
+    }
+
+    /// <summary>Вход в здание: тёмная дверная панель на стене.</summary>
+    private static void EmitDoor(Acc acc, float x, float z, Vector2 lineDir,
+        TerrainData grid)
+    {
+        acc.SetMaterial("buildingwall/concrete");
+        var dark = new Color(0.14f, 0.14f, 0.15f);
+        var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+        EmitBar(grid, acc, x, z, dir, 0.55f, 0.12f, 0.2f, 2.2f, dark);
+    }
+
+    /// <summary>Слип (спуск к воде): наклонная бетонная плита.</summary>
+    private static void EmitSlipway(Acc acc, float x, float z,
+        Vector2 lineDir, TerrainData grid)
+    {
+        acc.SetMaterial("roadsurface/concrete");
+        var gray = new Color(0.55f, 0.55f, 0.53f);
+        var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+        float gx = x - dir.X * 1.5f, gz = z - dir.Y * 1.5f;
+        EmitRod(acc, new Vector3(gx, grid.SampleClamped(gx, gz), gz),
+            new Vector3(x + dir.X * 2.5f, -0.45f, z + dir.Y * 2.5f), 1.7f,
+            gray);
+    }
+
+    /// <summary>Памятник/артwork: постамент + стела или фигура.</summary>
+    private static void EmitMonument(Acc acc, float x, float z,
+        Vector2 lineDir, TerrainData grid, bool stele)
+    {
+        acc.SetMaterial("barriersurface/stone");
+        var stone = new Color(0.55f, 0.54f, 0.52f);
+        var bronze = new Color(0.38f, 0.35f, 0.30f);
+        var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+        EmitBar(grid, acc, x, z, dir, 1.0f, 0.7f, 0f, 0.8f, stone);
+        if (stele)
+            EmitBar(grid, acc, x, z, dir, 0.30f, 0.22f, 0.8f, 3.4f, stone);
+        else
+        {
+            float gy = grid.SampleClamped(x, z);
+            EmitBar(grid, acc, x, z, dir, 0.25f, 0.25f, 0.8f, 1.5f, bronze);
+            EmitRod(acc, new Vector3(x, gy + 0.8f, z),
+                new Vector3(x, gy + 1.9f, z), 0.12f, bronze);
         }
     }
 
