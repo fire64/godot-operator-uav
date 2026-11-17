@@ -333,16 +333,22 @@ public partial class Main : Node3D
                      $"за {sw.ElapsedMilliseconds - t0} мс");
             if (_pick && _fly)
             {
+                // Вершинные источники — полные acc-буферы: диапазоны записей
+                // пикера индексируют именно их. Нормали — из ТЕХ ЖЕ буферов:
+                // текстурированные меши (Buildings/Roads/Barriers) — это
+                // подмножество вершин по материалам с другим порядком, их
+                // нормали не согласованы с записями (крах IndexOutOfRange
+                // при клике по дереву/POI в v0.19.0).
                 _pickSources.Add(VertArray(osmMeshes.BuildingsPick));
                 _pickSources.Add(VertArray(osmMeshes.RoadsPick));
                 _pickSources.Add(VertArray(osmMeshes.Water));
                 _pickSources.Add(VertArray(osmMeshes.Landuse));
-                _pickSources.Add(VertArray(osmMeshes.Barriers ?? osmMeshes.BarriersPick));
-                _pickNormals.Add(NormalArray(osmMeshes.Buildings ?? osmMeshes.BuildingsPick));
-                _pickNormals.Add(NormalArray(osmMeshes.Roads ?? osmMeshes.RoadsPick));
+                _pickSources.Add(VertArray(osmMeshes.BarriersPick));
+                _pickNormals.Add(NormalArray(osmMeshes.BuildingsPick));
+                _pickNormals.Add(NormalArray(osmMeshes.RoadsPick));
                 _pickNormals.Add(NormalArray(osmMeshes.Water));
                 _pickNormals.Add(NormalArray(osmMeshes.Landuse));
-                _pickNormals.Add(NormalArray(osmMeshes.Barriers ?? osmMeshes.BarriersPick));
+                _pickNormals.Add(NormalArray(osmMeshes.BarriersPick));
                 _picks.AddRange(osmMeshes.Pickables);
             }
         }
@@ -370,8 +376,12 @@ public partial class Main : Node3D
             }
             if (_pick && _fly)
             {
-                _pickSources.Add(labelVerts?.ToArray() ?? Array.Empty<Vector3>());
-                _pickNormals.Add(Array.Empty<Vector3>());
+                var lv = labelVerts?.ToArray() ?? Array.Empty<Vector3>();
+                _pickSources.Add(lv);
+                // Нулевые нормали длиной с вершины: подсветка без grow,
+                // но согласованная по длине (пустой массив с ненулевыми
+                // вершинами рвал BuildHighlightMesh).
+                _pickNormals.Add(new Vector3[lv.Length]);
             }
         }
 
@@ -480,6 +490,14 @@ public partial class Main : Node3D
                 _hud.AddChild(_crosshair);
                 GD.Print($"[pick] пикер: {_picks.Count} объектов, источников {_pickSources.Count}, " +
                          $"размеры: {string.Join(",", _pickSources.Select(s => s.Length))}");
+                // Согласованность ВСЕХ записей с источниками: диапазоны и
+                // нормали. Одна несогласованная запись = крах при клике.
+                var bad = _picker.ValidateAll();
+                if (bad.Count > 0)
+                    GD.PushError($"[pick] НЕСОГЛАСОВАННЫХ записей {bad.Count}/{_picks.Count}: " +
+                                 string.Join("; ", bad.Take(5)));
+                else
+                    GD.Print($"[pick] валидация: {_picks.Count} записей согласованы с источниками");
             }
 
             // Автопроверка выделения: GOR_PICK_AUTO=lon,lat (скриншот панели).
@@ -1928,6 +1946,40 @@ public partial class Main : Node3D
         var barHit = barPicker.Pick(new Vector3(12, 3, 13), new Vector3(0, 0, -1),
             null);
         Check("пикер: забор выбирается", barHit?.Id == 555 ? 1 : 0, 1, 0.1);
+
+        // --- пикер: подсветка не падает при рассогласованных нормалях ---
+        // Регрессия v0.19.0: клик по дереву (POI, Src=4) с нормалями
+        // короче вершин ронял BuildHighlightMesh (IndexOutOfRange).
+        barPicker.SetNormals(new List<Vector3[]>
+        {
+            Array.Empty<Vector3>(), Array.Empty<Vector3>(),
+            Array.Empty<Vector3>(), Array.Empty<Vector3>(),
+            new Vector3[] { new(0, 1, 0) },   // короче вершин: 1 против 6
+            Array.Empty<Vector3>(),
+        });
+        Exception hlErr = null;
+        try
+        {
+            var hl = barPicker.BuildHighlightMesh(barPickRecs[0]);
+            Check("пикер: подсветка без нормалей строится",
+                hl != null && hl.GetSurfaceCount() == 1 ? 1 : 0, 1, 0.1);
+        }
+        catch (Exception ex) { hlErr = ex; }
+        Check("пикер: короткие нормали не роняют подсветку",
+            hlErr == null ? 1 : 0, 1, 0.1);
+
+        // --- пикер: ValidateAll ловит запись вне буфера ---
+        var badSrc = new List<Vector3[]> { new Vector3[] { new(0, 0, 0), new(1, 0, 0), new(0, 1, 0) } };
+        var badRecs = new List<OsmPickInfo>
+        {
+            new() { Src = 0, Start = 0, Count = 30, OsmType = "way", Id = 1,
+                    Category = "building" },
+            new() { Src = 0, Start = 0, Count = 3, OsmType = "way", Id = 2,
+                    Category = "building" },
+        };
+        var badPicker = new OsmPicker(badRecs, badSrc);
+        int badCnt = badPicker.ValidateAll().Count;
+        Check("пикер: ValidateAll находит плохую запись", badCnt, 1, 0.1);
 
         // --- вода: незамкнутый way natural=water замыкается и строится ---
         // Плоский рельеф 500×500 м (25×25 шагов по 20 м, 26×26 узлов).

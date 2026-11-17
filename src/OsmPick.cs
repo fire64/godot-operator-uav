@@ -82,7 +82,10 @@ public sealed class OsmPicker
         return best;
     }
 
-    /// <summary>Меш выделенного объекта (вершины+нормали его диапазона) для подсветки.</summary>
+    /// <summary>Меш выделенного объекта (вершины+нормали его диапазона) для подсветки.
+    /// Нормали подключаются только при точном совпадении длины с вершинами
+    /// источника: подсветка — unshaded-материал, без нормалей она просто
+    /// не «разбухает» (Grow), но не должна и ронять рендер.</summary>
     public ArrayMesh BuildHighlightMesh(OsmPickInfo r)
     {
         if (r.Src < 0 || r.Src >= _sources.Count || r.Count <= 0)
@@ -90,16 +93,16 @@ public sealed class OsmPicker
         Vector3[] v = _sources[r.Src];
         int start = Math.Clamp(r.Start, 0, v.Length);
         int end = Math.Min(r.Start + r.Count, v.Length);
+        if (end <= start) return null;
         var verts = new Vector3[end - start];
         Array.Copy(v, start, verts, 0, end - start);
 
         var arrays = new Godot.Collections.Array();
         arrays.Resize((int)Mesh.ArrayType.Max);
         arrays[(int)Mesh.ArrayType.Vertex] = verts;
-        if (r.Src < _sources.Count && _normals != null && r.Src < _normals.Count &&
-            _normals[r.Src] != null)
+        if (r.Src < _normals?.Count && _normals[r.Src] is { } n &&
+            n.Length == v.Length)
         {
-            Vector3[] n = _normals[r.Src];
             var norms = new Vector3[end - start];
             for (int i = 0; i < norms.Length; i++)
                 norms[i] = n[start + i];
@@ -109,6 +112,32 @@ public sealed class OsmPicker
         var mesh = new ArrayMesh();
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
         return mesh;
+    }
+
+    /// <summary>Проверка всех записей против источников (диапазоны внутри
+    /// буферов, нормали согласованной длины). Вызывается после сборки пикера;
+    /// пустой список — всё согласовано.</summary>
+    public List<string> ValidateAll()
+    {
+        var problems = new List<string>();
+        for (int i = 0; i < _recs.Count; i++)
+        {
+            OsmPickInfo r = _recs[i];
+            if (r.Src < 0 || r.Src >= _sources.Count)
+            {
+                problems.Add($"#{i} {r.OsmType}/{r.Id}: источник {r.Src} вне диапазона");
+                continue;
+            }
+            int vLen = _sources[r.Src].Length;
+            if (r.Start < 0 || r.Start + r.Count > vLen)
+                problems.Add($"#{i} {r.OsmType}/{r.Id} ({r.Category}): " +
+                             $"диапазон {r.Start}+{r.Count} вне буфера {vLen} вершин");
+            if (_normals != null && r.Src < _normals.Count &&
+                _normals[r.Src] is { } nn && nn.Length != 0 && nn.Length != vLen)
+                problems.Add($"#{i} {r.OsmType}/{r.Id} ({r.Category}): " +
+                             $"нормалей {nn.Length} против {vLen} вершин");
+        }
+        return problems;
     }
 
     private List<Vector3[]> _normals; // заполняется отдельно (см. SetNormals)

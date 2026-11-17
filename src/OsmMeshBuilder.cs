@@ -1682,11 +1682,14 @@ public static class OsmMeshBuilder
 
         if (side == 0)
         {
-            // Конёк над сторонами 01/23: скаты над 12 и 30.
+            // Конёк над сторонами 01/23: скаты над 12 и 30. Разбиение
+            // квадов скатов одной диагональю: скат 12 — (P1,P2,R0)+(P2,R0,R1),
+            // скат 30 — (P3,P0,R1)+(P0,R1,R0). Смешанные диагонали давали
+            // дыры у концов конька и Z-файт (баг v0.19.0, скрин пользователя).
             acc.TriUpN(P(1), P(2), R(0), roofCol);
-            acc.TriUpN(P(1), R(0), R(1), roofCol);
+            acc.TriUpN(P(2), R(0), R(1), roofCol);
             acc.TriUpN(P(3), P(0), R(1), roofCol);
-            acc.TriUpN(P(3), R(1), R(0), roofCol);
+            acc.TriUpN(P(0), R(1), R(0), roofCol);
             AddWallTri(P(0), P(1), R(0), wallCol, acc);
             AddWallTri(P(2), P(3), R(1), wallCol, acc);
         }
@@ -1879,7 +1882,7 @@ public static class OsmMeshBuilder
         double perim = cum[n];
         if (perim < 1e-6) return;
 
-        var ring = new Vector2[Base];
+        var ring = new List<(Vector2 p, double d)>(Base + n);
         int seg = 0;
         for (int k = 0; k < Base; k++)
         {
@@ -1890,28 +1893,36 @@ public static class OsmMeshBuilder
             var a = new Vector2((float)pts[seg].X, (float)pts[seg].Z);
             var b = new Vector2((float)pts[(seg + 1) % n].X,
                 (float)pts[(seg + 1) % n].Z);
-            ring[k] = a + (b - a) * (float)t;
+            ring.Add((a + (b - a) * (float)t, target));
         }
+        // Углы исходного контура обязаны попасть в кольцо: сегмент между
+        // точками на смежных рёбрах срезает угол — у основания остаются
+        // щели (видны на прямоугольных основаниях).
+        for (int i = 0; i < n; i++)
+            ring.Add((new Vector2((float)pts[i].X, (float)pts[i].Z), cum[i]));
+        ring.Sort((u, v) => u.d.CompareTo(v.d));
+        var ringPts = ring.Select(e => e.p).ToArray();
+        int ringN = ringPts.Length;
 
         // Кольца полусферы: θ от 0 (база на контуре) до π/2 (вершина).
         const int Rings = 5;
-        var prev = new Vector3[Base];
-        for (int i = 0; i < Base; i++)
-            prev[i] = new Vector3(ring[i].X, topY, ring[i].Y);
+        var prev = new Vector3[ringN];
+        for (int i = 0; i < ringN; i++)
+            prev[i] = new Vector3(ringPts[i].X, topY, ringPts[i].Y);
         for (int j = 1; j <= Rings; j++)
         {
             double th = Math.PI / 2.0 * j / Rings;
             float scale = (float)Math.Cos(th);
             float y = topY + domeH * (float)Math.Sin(th);
-            var cur = new Vector3[Base];
-            for (int i = 0; i < Base; i++)
+            var cur = new Vector3[ringN];
+            for (int i = 0; i < ringN; i++)
             {
-                var p2 = c2 + (ring[i] - c2) * scale;
+                var p2 = c2 + (ringPts[i] - c2) * scale;
                 cur[i] = new Vector3(p2.X, y, p2.Y);
             }
-            for (int i = 0; i < Base; i++)
+            for (int i = 0; i < ringN; i++)
             {
-                int i2 = (i + 1) % Base;
+                int i2 = (i + 1) % ringN;
                 if (j < Rings)
                 {
                     acc.TriUpN(prev[i], prev[i2], cur[i], roofCol);
@@ -2013,11 +2024,16 @@ public static class OsmMeshBuilder
             (i == 0 ? mA : mB).Y);
         Vector2 L(Vector2 a, Vector2 b, float t) => a + (b - a) * t;
 
-        // перегибы: 45% от карниза к коньку.
+        // перегибы: 45% от карниза к концу конька на СМЕЖНОМ ребре
+        // (side=0: mA на ребре 01 — для P0/P1, mB на 23 — для P2/P3;
+        // side=1: mA на 12 — для P1/P2, mB на 30 — для P3/P0). Прежние
+        // фиксированные пары у side=1 ломали квад ската (дыры-клинья).
+        var n0 = side == 0 ? mA : mB;
+        var n2 = side == 0 ? mB : mA;
         var G1 = L(new((float)pts[1].X, (float)pts[1].Z), mA, 0.45f);
-        var G2 = L(new((float)pts[2].X, (float)pts[2].Z), mB, 0.45f);
+        var G2 = L(new((float)pts[2].X, (float)pts[2].Z), n2, 0.45f);
         var G3 = L(new((float)pts[3].X, (float)pts[3].Z), mB, 0.45f);
-        var G0 = L(new((float)pts[0].X, (float)pts[0].Z), mA, 0.45f);
+        var G0 = L(new((float)pts[0].X, (float)pts[0].Z), n0, 0.45f);
 
         if (side == 0)
         {
@@ -2041,10 +2057,11 @@ public static class OsmMeshBuilder
         }
         else
         {
+            // Квады скатов — одной диагональю (как в side=0): иначе клинья.
             acc.TriUpN(P(0), P(1), Q(G0), roofCol);
-            acc.TriUpN(P(0), Q(G0), Q(G1), roofCol);
+            acc.TriUpN(P(1), Q(G1), Q(G0), roofCol);
             acc.TriUpN(Q(G1), Q(G0), R(0), roofCol);
-            acc.TriUpN(Q(G1), R(0), R(1), roofCol);
+            acc.TriUpN(Q(G0), R(0), R(1), roofCol);
             acc.TriUpN(P(2), P(3), Q(G3), roofCol);
             acc.TriUpN(P(2), Q(G3), Q(G2), roofCol);
             acc.TriUpN(Q(G2), Q(G3), R(1), roofCol);
@@ -2092,10 +2109,13 @@ public static class OsmMeshBuilder
         Vector2 L(Vector2 a, Vector2 b, float t) => a + (b - a) * t;
         Vector2 Pa(int i) => new((float)pts[i].X, (float)pts[i].Z);
 
+        // Полка каждого угла — к концу конька на СМЕЖНОМ ребре (как в
+        // gambrel): side=0: mA на 01 (P0,P1), mB на 23 (P2,P3);
+        // side=1: mA на 12 (P1,P2), mB на 30 (P3,P0).
         var S1 = L(Pa(1), mA, 0.35f);
-        var S2 = L(Pa(2), mB, 0.35f);
+        var S2 = L(Pa(2), side == 0 ? mB : mA, 0.35f);
         var S3 = L(Pa(3), mB, 0.35f);
-        var S0 = L(Pa(0), mA, 0.35f);
+        var S0 = L(Pa(0), side == 0 ? mA : mB, 0.35f);
 
         if (side == 0)
         {
@@ -2115,25 +2135,30 @@ public static class OsmMeshBuilder
             acc.TriUpN(P(2), S(S3), S(S2), roofCol);
             acc.TriUpN(P(2), S(S2), R(R2), roofCol);
             acc.TriUpN(P(3), R(R2), S(S3), roofCol);
+            // Торцы над полкой: нижние половины (верхние уже покрыты
+            // верхними ярусами — дубль давал бы Z-файт).
+            acc.TriUpN(R(R1), S(S0), S(S1), roofCol);
+            acc.TriUpN(R(R2), S(S3), S(S2), roofCol);
         }
         else
         {
+            // Квады длинных ярусов — одной диагональю; торцы — стенка до
+            // полки + клин от полки до конца конька. Угловые колпаки
+            // прежней версии перекрывали ярусы (Z-файт) и оставляли дыры.
             acc.TriUpN(P(0), P(1), S(S0), roofCol);
-            acc.TriUpN(P(0), S(S0), S(S1), roofCol);
+            acc.TriUpN(P(1), S(S1), S(S0), roofCol);
             acc.TriUpN(S(S1), S(S0), R(R1), roofCol);
-            acc.TriUpN(S(S1), R(R1), R(R2), roofCol);
+            acc.TriUpN(S(S0), R(R1), R(R2), roofCol);
             acc.TriUpN(P(2), P(3), S(S3), roofCol);
             acc.TriUpN(P(2), S(S3), S(S2), roofCol);
             acc.TriUpN(S(S2), S(S3), R(R2), roofCol);
             acc.TriUpN(S(S2), R(R2), R(R1), roofCol);
             acc.TriUpN(P(1), P(2), S(S2), roofCol);
             acc.TriUpN(P(1), S(S2), S(S1), roofCol);
-            acc.TriUpN(P(1), S(S1), R(R1), roofCol);
-            acc.TriUpN(P(2), R(R2), S(S2), roofCol);
+            acc.TriUpN(S(S1), S(S2), R(R1), roofCol);
             acc.TriUpN(P(3), P(0), S(S0), roofCol);
             acc.TriUpN(P(3), S(S0), S(S3), roofCol);
-            acc.TriUpN(P(3), S(S3), R(R2), roofCol);
-            acc.TriUpN(P(0), R(R1), S(S0), roofCol);
+            acc.TriUpN(S(S3), S(S0), R(R2), roofCol);
         }
     }
 
@@ -2247,10 +2272,29 @@ public static class OsmMeshBuilder
         Vector2 mA0, mB0;
         if (side == 0) { mA0 = Mid(0, 1, pts); mB0 = Mid(2, 3, pts); }
         else { mA0 = Mid(1, 2, pts); mB0 = Mid(3, 0, pts); }
-        // смещение конька поперёк (к стороне 23 / противоположной).
-        var shift = (mB0 - mA0) * 0.25f;
-        var mA = mA0 + shift;
-        var mB = mB0 + shift;
+        // Смещение конька ПЕРПЕНДИКУЛЯРНО самому себе (к одной из длинных
+        // сторон); концы — пересечение смещённой линии с торцевыми кромками.
+        // Прежнее смещение вдоль вектора mA0→mB0 тащило конец конька за
+        // контур — скат нависал за стену («шипы» на крышах).
+        var ridgeV = mB0 - mA0;
+        float rLen = ridgeV.Length();
+        var perp = rLen > 1e-6f
+            ? new Vector2(ridgeV.Y / rLen, -ridgeV.X / rLen)
+            : Vector2.Right;
+        float span = (float)Math.Min(Math.Min(Len(0, 1, pts), Len(1, 2, pts)),
+            Math.Min(Len(2, 3, pts), Len(3, 0, pts)));
+        Vector2 mA = mA0, mB = mB0;
+        foreach (float sgn in new[] { 1f, -1f })
+        {
+            var a = mA0 + perp * (span * 0.25f * sgn);
+            var b = mB0 + perp * (span * 0.25f * sgn);
+            var (ca, cb) = ClipRidgeEnds(a, b, pts);
+            if (PointInRing(ca, pts) && PointInRing(cb, pts))
+            {
+                mA = ca; mB = cb;
+                break;
+            }
+        }
         float halfSpan = side == 0
             ? (float)(Len(0, 1, pts) / 2) : (float)(Len(1, 2, pts) / 2);
         float gH = BuildingSpec.ResolveRoofHeight(spec,
@@ -2286,6 +2330,49 @@ public static class OsmMeshBuilder
         var n = new Vector3(b.Z - a.Z, 0, -(b.X - a.X));
         if (n.LengthSquared() > 1e-8f) n = n.Normalized(); else n = Vector3.Forward;
         acc.Tri(a, n, b, n, top, n, col);
+    }
+
+    /// <summary>Точка внутри кольца (включая границу), для выпуклых контуров.</summary>
+    private static bool PointInRing(Vector2 p, List<P2> pts)
+    {
+        int pos = 0, neg = 0, n = pts.Count;
+        for (int i = 0; i < n; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % n];
+            double cr = (b.X - a.X) * (p.Y - a.Z) - (b.Z - a.Z) * (p.X - a.X);
+            if (cr > 1e-9) pos++;
+            else if (cr < -1e-9) neg++;
+        }
+        return neg == 0 || pos == 0;
+    }
+
+    /// <summary>Концы отрезка конька, обрезанные по контуру: пересечения
+    /// линии mA→mB с непараллельными рёбрами; крайние по t. Если менее
+    /// двух пересечений — возвращает исходные точки.</summary>
+    private static (Vector2, Vector2) ClipRidgeEnds(Vector2 mA, Vector2 mB,
+        List<P2> pts)
+    {
+        int n = pts.Count;
+        var hits = new List<(float t, Vector2 p)>();
+        for (int i = 0; i < n; i++)
+        {
+            var a = pts[i];
+            var b = pts[(i + 1) % n];
+            double ex = b.X - a.X, ez = b.Z - a.Z;
+            double rx = mB.X - mA.X, rz = mB.Y - mA.Y;
+            double den = ex * rz - ez * rx;
+            if (Math.Abs(den) < 1e-9) continue;   // ребро параллельно коньку
+            double wx = mA.X - a.X, wz = mA.Y - a.Z;
+            double t = (wx * rz - wz * rx) / den;      // по ребру
+            double s = (ex * wz - ez * wx) / den;      // по коньку
+            if (t >= -1e-9 && t <= 1 + 1e-9 && s >= -1e-9 && s <= 1 + 1e-9)
+                hits.Add(((float)s, new Vector2(
+                    (float)(a.X + ex * t), (float)(a.Z + ez * t))));
+        }
+        if (hits.Count < 2) return (mA, mB);
+        hits.Sort((u, v) => u.t.CompareTo(v.t));
+        return (hits[0].p, hits[^1].p);
     }
 
     private static void EmitFlatTris(List<int> tris, List<P2> verts, float y,
