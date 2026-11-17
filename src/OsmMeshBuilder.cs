@@ -3101,9 +3101,12 @@ public static class OsmMeshBuilder
     }
 
     /// <summary>ЖД-участок: балласт + две нити рельсов по колее.</summary>
-    /// <summary>Бюджет шпал на всю сцену: 64 км путей при шаге 2.8 м ≈
-    /// 23 тыс. шпал × 36 вершин ≈ 0.83 млн вершин — держим память в рамках.</summary>
-    private static int _sleeperBudget = 26000;
+    /// <summary>Бюджет шпал на всю сцену: 64 км путей при шаге 4 м ≈
+    /// 16 тыс. шпал × 36 вершин ≈ 0.6 млн вершин — держим память в рамках
+    /// песочницы (4 ГиБ, 10-км сцена 5.75M вершин). GOR_SLEEPER_BUDGET.</summary>
+    private static int _sleeperBudget =
+        System.Environment.GetEnvironmentVariable("GOR_SLEEPER_BUDGET") is string sb
+            && int.TryParse(sb, out int sbv) ? sbv : 17000;
 
     private static void BuildRailwayRun(List<Vector3> pts, RailwaySpec.Spec sp,
         TerrainData grid, Acc acc)
@@ -3122,7 +3125,7 @@ public static class OsmMeshBuilder
         float sleeperAlong = mini ? 0.14f : 0.26f; // толщина вдоль пути
         float sleeperH = mini ? 0.05f : 0.12f;
         float railH = mini ? 0.05f : 0.15f;
-        float step = mini ? 1.2f : 2.8f;           // шаг шпал
+        float step = mini ? 1.2f : 4.0f;           // шаг шпал (память сцены)
         float half = sp.Gauge / 2f;
         var sleeperCol = new Color(0.34f, 0.27f, 0.19f); // пропитанное дерево
         var wireCol = new Color(0.20f, 0.21f, 0.23f);
