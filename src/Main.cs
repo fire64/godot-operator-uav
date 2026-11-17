@@ -323,7 +323,9 @@ public partial class Main : Node3D
                 AddChunkNodes(osmMeshes.BarrierChunks, "osm_barriers");
             else if (osmMeshes.Barriers != null)
                 AddOsmNode(osmMeshes.Barriers, "osm_barriers", true);
-            AddOsmNode(osmMeshes.Water, "osm_water");
+            // v0.20: textured — вода получает материал sea.tres
+            // (roughness 0.12 → отражение неба/солнца в compatibility).
+            AddOsmNode(osmMeshes.Water, "osm_water", true);
             AddOsmNode(osmMeshes.Landuse, "osm_landuse");
             AddPoiLayers(osmMeshes.Poi);
             // notimplemented.txt пишем сразу после билда: свободный полёт
@@ -767,54 +769,13 @@ public partial class Main : Node3D
 
     private void BuildStaticScene()
     {
-        var skyMat = new ProceduralSkyMaterial
-        {
-            // Ф5.3: ночной режим — тёмное небо, лунный свет.
-            SkyTopColor = Night
-                ? new Color(0.015f, 0.025f, 0.075f)
-                : new Color(0.30f, 0.52f, 0.83f),
-            SkyHorizonColor = Night
-                ? new Color(0.05f, 0.07f, 0.13f)
-                : new Color(0.74f, 0.82f, 0.90f),
-            GroundBottomColor = Night
-                ? new Color(0.02f, 0.025f, 0.04f)
-                : new Color(0.52f, 0.58f, 0.64f),
-            GroundHorizonColor = Night
-                ? new Color(0.05f, 0.065f, 0.115f)
-                : new Color(0.70f, 0.77f, 0.84f),
-        };
-
-        var env = new Godot.Environment
-        {
-            BackgroundMode = Godot.Environment.BGMode.Sky,
-            Sky = new Sky { SkyMaterial = skyMat },
-            AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-            AmbientLightEnergy = Night ? 0.55f : 0.8f,
-            AmbientLightColor = Night
-                ? new Color(0.45f, 0.55f, 0.75f)
-                : new Color(1f, 1f, 1f),
-            TonemapMode = _tonemap == "aces"
-                ? Godot.Environment.ToneMapper.Aces
-                : Godot.Environment.ToneMapper.Linear,
-            TonemapExposure = 1.0f,
-        };
+        // v0.20: небо/солнце/постобработка вынесены в GfxEnvironment
+        // (GOR_GFX=quality|fast, GOR_TIME, GOR_FOG, GOR_SKY, GOR_BLOOM...).
+        var (env, sun) = GfxEnvironment.Build(Night, _tonemap, _shadows);
         AddChild(new WorldEnvironment { Environment = env });
-
-        var sun = new DirectionalLight3D
-        {
-            RotationDegrees = new Vector3(-38, 52, 0),
-            LightEnergy = Night ? 0.25f : 1.1f,
-            LightColor = Night
-                ? new Color(0.62f, 0.72f, 0.95f)
-                : new Color(1.0f, 0.96f, 0.88f),
-            ShadowEnabled = _shadows,
-            DirectionalShadowMaxDistance = 8000,
-            // Shadow acne на плоских крышах при дальних сплитах.
-            ShadowBias = 0.12f,
-            ShadowNormalBias = 3.0f,
-        };
         AddChild(sun);
         _sunRef = sun;
+        GfxEnvironment.ApplyViewport(GetTree());
 
         // Near 0.5: глубина z-буфера — ~12 см на 1 км (было 24+); разметка,
         // приподнятая на 0.12 м, больше не проваливается под полотно.

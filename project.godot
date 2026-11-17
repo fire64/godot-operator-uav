@@ -24,3 +24,8 @@ project/assembly_name="godot_osm_render"
 
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
+; v0.20: качество графики. MSAA 4x в вьюпорте включается в рантайме
+; (GfxEnvironment.ApplyViewport, GOR_GFX/GOR_MSAA); здесь — общие лимиты.
+lights_and_shadows/directional_shadow/size=4096
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=3
+anti_aliasing/quality/use_debanding=true

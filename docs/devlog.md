@@ -636,3 +636,28 @@ building:part=* и отношение type=building (outline/part).
   Selftest ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ (149).
 - Заодно: подтверждён фикс разметки v0.19.2 (штрихи на дороге без
   выделения в том же кадре).
+
+---
+
+## v0.20.0 — графика/освещение: GfxEnvironment (2026-11-17)
+
+- Новый модуль src/GfxEnvironment.cs: небо, солнце, постобработка
+  вынесены из Main.BuildStaticScene. Режимы GOR_GFX=quality|fast
+  (fast = прежний минимум; quality по умолчанию).
+- Свет: солнце из времени суток GOR_TIME (6.5..17.5, модель
+  восход/зенит 62°/закат; кламп на день), тёплый цвет при низком солнце,
+  4-сплитовые мягкие тени. Ночной режим GOR_NIGHT сохранён (луна).
+- Постобработка: ACES-тонемап, лёгкий туман с приземной дымкой
+  (GOR_FOG_DENSITY, по умолчанию 0.00012 — первая версия 0.00035
+  «замыливала» кадр в молоко), сдержанный glow (intensity 0.3,
+  threshold 1.2), коррекция насыщенности. MSAA 4x + debanding в рантайме
+  (GOR_MSAA/GOR_FXAA). SSAO/SSR включаются безвредно — применяются
+  только в Forward+ (GOR_GFX=vulkan).
+- Вода: материал materials/sea.tres (roughness 0.12, metallic 0.05) —
+  вода коммитится через CommitTextured + узел textured; отражение неба
+  вместо матовой краски. Цвет сохранён (vertex albedo).
+- project.godot: shadow size 4096, soft_shadow_filter_quality=3, debanding.
+- Проверка: selftest 149 OK; кадры gfx_quality.png / gfx_fast.png /
+  gfx_sunset.png (GOR_TIME=18.6 → кламп 17.5, зол. час) — сравнение на
+  набережной у порта. Итерации: 1-я версия тумана давала пересвет,
+  снижены плотность/ambient/glow.

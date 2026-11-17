@@ -422,6 +422,10 @@ public static class OsmMeshBuilder
         var swBuild = System.Diagnostics.Stopwatch.StartNew();
         int wayIdx = 0;
         var coastWays = new List<OsmWay>();   // море строим после цикла (Ф1.2)
+        // v0.20: вся вода — материал sea.tres (roughness 0.12, метал. 0.05):
+        // отражение неба/солнца вместо матовой краски. Цвет остаётся
+        // vertex-color (albedo).
+        wAcc.SetMaterial("sea");
         foreach (OsmWay w in osm.Ways)
         {
             wayIdx++;
@@ -1000,7 +1004,7 @@ public static class OsmMeshBuilder
         if (chunkBar) res.BarrierChunks = CommitChunked(barAcc, extent);
         res.Buildings = chunkB ? null : (CommitTextured(bAcc) ?? res.BuildingsPick);
         res.Roads = chunkR ? null : (CommitTextured(rAcc) ?? res.RoadsPick);
-        res.Water = wAcc.Commit();
+        res.Water = CommitTextured(wAcc) ?? wAcc.Commit();
         res.Landuse = lAcc.Commit();
         res.Barriers = chunkBar ? null : (CommitTextured(barAcc) ?? res.BarriersPick);
         res.Vertices = bAcc.VertCount + rAcc.VertCount + wAcc.VertCount +
