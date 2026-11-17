@@ -55,6 +55,13 @@ public static class OsmMeshBuilder
         public int Vertices;
         /// <summary>Записи объектов для отладочного выделения (GOR_PICK=1).</summary>
         public List<OsmPickInfo> Pickables = new();
+
+        /// <summary>Кольца landuse-полигонов (с bbox для предфильтра):
+        /// поверхность полигонов поднята на LanduseLiftLevel — точечные
+        /// объекты (скамейки/лежаки) внутри них поднимаем на ту же высоту,
+        /// иначе они погружаются в «траву».</summary>
+        public List<(List<P2> Ring, float MinX, float MinZ,
+            float MaxX, float MaxZ)> LanduseRings = new();
         public string Summary =>
             $"зданий:{BuildingCount} дорог:{RoadCount} вода:{WaterCount} " +
             $"ландшафт:{LanduseCount} барьеры:{BarrierCount} | мультиполигонов:{MultipolygonCount} " +
@@ -108,6 +115,21 @@ public static class OsmMeshBuilder
         return m;
     }
 
+    private static Material _plainMat;
+
+    /// <summary>Материал «чистого vertex color» (разметка дорог, линии
+    /// парковок). Прежде эти поверхности выбрасывались из текстурированных
+    /// мешей — разметка была видна только в подсветке (Pick-буферы).</summary>
+    private static Material PlainMat() => _plainMat ??= new StandardMaterial3D
+    {
+        VertexColorUseAsAlbedo = true,
+        Roughness = 1f,
+        Metallic = 0f,
+        // Шпалы/боковины box-геометрии: winding не гарантируем —
+        // двусторонний рендер дешевле и надёжнее.
+        CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+    };
+
     /// <summary>Меш с поверхностью на каждый материал (текстуры triplanar).
     /// Вершины дублируют главный буфер Acc — порядок пикера не трогаем.</summary>
     private static ArrayMesh CommitTextured(Acc acc)
@@ -117,7 +139,9 @@ public static class OsmMeshBuilder
         var mesh = new ArrayMesh();
         foreach (var kv in bufs)
         {
-            if (kv.Value.V.Count == 0 || kv.Key == "_plain") continue;
+            // "_plain" рендерим (разметка/парковочные линии); прежде
+            // поверхность молча выбрасывалась.
+            if (kv.Value.V.Count == 0) continue;
             var arrays = new Godot.Collections.Array();
             arrays.Resize((int)Mesh.ArrayType.Max);
             arrays[(int)Mesh.ArrayType.Vertex] = kv.Value.V.ToArray();
@@ -125,7 +149,8 @@ public static class OsmMeshBuilder
             arrays[(int)Mesh.ArrayType.Color] = kv.Value.C.ToArray();
             int idx = mesh.GetSurfaceCount();
             mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-            mesh.SurfaceSetMaterial(idx, LoadSurfaceMat(kv.Key));
+            mesh.SurfaceSetMaterial(idx, kv.Key == "_plain"
+                ? PlainMat() : LoadSurfaceMat(kv.Key));
         }
         return mesh.GetSurfaceCount() > 0 ? mesh : null;
     }
@@ -157,7 +182,8 @@ public static class OsmMeshBuilder
         var cells = new Dictionary<(int, int), List<ChunkBuf>>();
         foreach (var kv in bufs)
         {
-            if (kv.Key == "_plain") continue;
+            // "_plain" (разметка) — тоже рендерим: vertex-color материал.
+            if (kv.Value.V.Count == 0) continue;
             var V = kv.Value.V;
             var N = kv.Value.N;
             var C = kv.Value.C;
@@ -199,7 +225,8 @@ public static class OsmMeshBuilder
                 int idx = mesh.GetSurfaceCount();
                 mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,
                     arrays);
-                mesh.SurfaceSetMaterial(idx, LoadSurfaceMat(buf.Mat));
+                mesh.SurfaceSetMaterial(idx, buf.Mat == "_plain"
+                    ? PlainMat() : LoadSurfaceMat(buf.Mat));
             }
             if (mesh.GetSurfaceCount() == 0) continue;
             var center = new Vector3((kv.Key.Item1 + 0.5f) * cell, 0,
@@ -502,7 +529,8 @@ public static class OsmMeshBuilder
             }
             else if (w.Tags.TryGetValue("railway", out string rw))
             {
-                // ЖД-слой (Ф1.1): балласт + две нити рельсов; платформы и
+                // ЖД-слой (Ф1.1, v0.19.2): балласт + шпалы + 3D-рельсы +
+                // контактная сеть по railway:electrified; платформы и
                 // поворотный круг — плоские полигоны бетона.
                 var rsp = RailwaySpec.Parse(w.Tags);
                 if (rsp.Kind == RailwaySpec.Kind.Unknown)
@@ -755,6 +783,7 @@ public static class OsmMeshBuilder
             {
                 var ring = PolygonToWorld(w.Geometry, frame, extent, res, out _);
                 if (ring == null) continue;
+                StoreLanduseRing(res, ring);
                 int s = lAcc.VertCount;
                 BuildAreaPolygon(ring, null, grid, col, lAcc, res);
                 Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
@@ -937,7 +966,7 @@ public static class OsmMeshBuilder
                 int sb = bAcc.VertCount, sw = wAcc.VertCount, sl = lAcc.VertCount;
                 if (isBuilding) { BuildBuilding(rel.Tags, outerRings[i], holes, grid, bAcc, res); anyBuilt = true; }
                 else if (isWater) { BuildWaterArea(outerRings[i], holes, grid, wAcc, res); anyBuilt = true; }
-                else { BuildAreaPolygon(outerRings[i], holes, grid, lcol, lAcc, res); anyBuilt = true; }
+                else { StoreLanduseRing(res, outerRings[i]); BuildAreaPolygon(outerRings[i], holes, grid, lcol, lAcc, res); anyBuilt = true; }
                 string cat = isBuilding ? "building" : isWater ? "water" : "landuse";
                 Record(res, bAcc, sb, 0, "relation", rel.Id, rel.Tags, cat);
                 Record(res, wAcc, sw, 2, "relation", rel.Id, rel.Tags, cat);
@@ -948,7 +977,7 @@ public static class OsmMeshBuilder
                 int sb = bAcc.VertCount, sw = wAcc.VertCount, sl = lAcc.VertCount;
                 if (isBuilding) BuildBuilding(rel.Tags, island, null, grid, bAcc, res);
                 else if (isWater) BuildWaterArea(island, null, grid, wAcc, res);
-                else BuildAreaPolygon(island, null, grid, lcol, lAcc, res);
+                else { StoreLanduseRing(res, island); BuildAreaPolygon(island, null, grid, lcol, lAcc, res); }
                 string cat = isBuilding ? "building" : isWater ? "water" : "landuse";
                 Record(res, bAcc, sb, 0, "relation", rel.Id, rel.Tags, cat);
                 Record(res, wAcc, sw, 2, "relation", rel.Id, rel.Tags, cat);
@@ -2834,6 +2863,9 @@ public static class OsmMeshBuilder
                 foreach (var p in h)
                     y = Math.Min(y, grid.SampleClamped((float)p.X, (float)p.Z));
         y += WaterLiftLevel;  // выше landuse: парки поверх прудов воду прятали
+        // Дноуглубление/порты: минимум кольца ниже нуля — вода не должна
+        // опускаться под уровень моря (иначе «дыра» в морской поверхности).
+        if (y < SeaLevelY) y = SeaLevelY;
 
         var tris = PolyMath.Triangulate(outer, holes, out var verts);
         if (tris.Count == 0 || TriangulationIsBad(outer, holes, tris, verts, "wat"))
@@ -3069,6 +3101,10 @@ public static class OsmMeshBuilder
     }
 
     /// <summary>ЖД-участок: балласт + две нити рельсов по колее.</summary>
+    /// <summary>Бюджет шпал на всю сцену: 64 км путей при шаге 2.8 м ≈
+    /// 23 тыс. шпал × 36 вершин ≈ 0.83 млн вершин — держим память в рамках.</summary>
+    private static int _sleeperBudget = 26000;
+
     private static void BuildRailwayRun(List<Vector3> pts, RailwaySpec.Spec sp,
         TerrainData grid, Acc acc)
     {
@@ -3080,10 +3116,46 @@ public static class OsmMeshBuilder
             ? DisusedBallastColor : BallastColor;
         BuildRailBand(pts, sp.BallastHalf, ballastCol, ballastLift, grid, acc);
         if (sp.Kind == RailwaySpec.Kind.Disused) return;   // рельсы сняты
+
+        bool mini = sp.Kind == RailwaySpec.Kind.Miniature;
+        float sleeperLen = mini ? 1.1f : 2.7f;     // длина шпалы поперёк пути
+        float sleeperAlong = mini ? 0.14f : 0.26f; // толщина вдоль пути
+        float sleeperH = mini ? 0.05f : 0.12f;
+        float railH = mini ? 0.05f : 0.15f;
+        float step = mini ? 1.2f : 2.8f;           // шаг шпал
         float half = sp.Gauge / 2f;
+        var sleeperCol = new Color(0.34f, 0.27f, 0.19f); // пропитанное дерево
+        var wireCol = new Color(0.20f, 0.21f, 0.23f);
+
+        // --- шпалы: коробки по накопленной длине пути ---
+        acc.SetMaterial(null);   // шпалы/рельсы/опоры — чистый vertex color
+        float carry = step * 0.5f;   // первая шпала не на самом краю
+        for (int i = 1; i < m; i++)
+        {
+            var a = pts[i - 1];
+            var ab = pts[i] - a; ab.Y = 0;
+            float segLen = ab.Length();
+            if (segLen < 1e-5f) continue;
+            var dir = ab / segLen;
+            float s = carry;
+            while (s <= segLen && _sleeperBudget > 0)
+            {
+                var p = a + dir * s;
+                float gy = grid.SampleClamped(p.X, p.Z) + ballastLift;
+                EmitBox(acc, new Vector3(p.X, gy, p.Z), dir,
+                    sleeperAlong, sleeperLen, sleeperH, gy, sleeperCol);
+                _sleeperBudget--;
+                s += step;
+            }
+            carry = s - segLen;
+            if (_sleeperBudget <= 0) break;
+        }
+
+        // --- рельсы: две нити 3D (стенки + верх) по полилинии ---
+        float railBase = ballastLift + sleeperH;
         for (int side = -1; side <= 1; side += 2)
         {
-            var rail = new Vector3[m];
+            var rail = new List<Vector3>(m);
             for (int i = 0; i < m; i++)
             {
                 Vector3 prev = pts[Math.Max(i - 1, 0)];
@@ -3092,10 +3164,97 @@ public static class OsmMeshBuilder
                 if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
                 dir = dir.Normalized();
                 var perp = new Vector3(-dir.Z, 0, dir.X) * (side * half);
-                rail[i] = pts[i] + perp;
+                rail.Add(new Vector3(pts[i].X + perp.X, 0, pts[i].Z + perp.Z));
             }
-            BuildRailBand(rail, sp.RailWidth / 2f, RailwaySpec.Spec.RailColor,
-                sp.Lift + sp.RailRise, grid, acc);
+            EmitExtrudedStrip(rail, sp.RailWidth, railBase, railH, grid,
+                RailwaySpec.Spec.RailColor, acc);
+        }
+
+        // --- электрификация: опоры + кронштейны + контактный провод ---
+        // Рисуем только при railway:electrified=contact_line/… (по тегам;
+        // у Ейска ветка в OSM не помечена — опор не будет, это данные).
+        if (!sp.ContactLine || mini) return;
+        EmitExtrudedStrip(new List<Vector3>(pts), 0.06f,
+            ballastLift + 5.6f, 0.06f, grid, wireCol, acc);
+        const float PoleStep = 45f;
+        double cum = 0, nextPole = PoleStep * 0.5f;
+        for (int i = 1; i < m; i++)
+        {
+            cum += pts[i].DistanceTo(pts[i - 1]);
+            if (cum < nextPole) continue;
+            nextPole = cum + PoleStep;
+            var dir = pts[i] - pts[i - 1]; dir.Y = 0;
+            if (dir.LengthSquared() < 1e-8f) continue;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X);
+            var pp = pts[i] + perp * (sp.BallastHalf + 0.6f);
+            float gy = grid.SampleClamped(pp.X, pp.Z);
+            EmitBox(acc, new Vector3(pp.X, gy, pp.Z), dir,
+                0.16f, 0.16f, 6.9f, gy - 0.3f, GateMetal);
+            var mid = pp - perp * 0.8f;   // кронштейн к оси пути
+            EmitBox(acc, mid, perp, 1.7f, 0.09f, 0.09f, gy + 5.9f, GateMetal);
+        }
+    }
+
+    /// <summary>Коробка, ориентированная по dir (вдоль), плоское основание
+    /// на baseY. Шпалы, стойки и кронштейны контактной сети.</summary>
+    private static void EmitBox(Acc acc, Vector3 center, Vector3 dir,
+        float alongLen, float acrossLen, float height, float baseY, Color col)
+    {
+        dir.Y = 0;
+        if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+        dir = dir.Normalized();
+        var perp = new Vector3(-dir.Z, 0, dir.X);
+        float al = alongLen / 2f, ac = acrossLen / 2f;
+        var lo = new Vector3[4];
+        var hi = new Vector3[4];
+        var off = new (float a, float p)[]
+            { (-al, -ac), (al, -ac), (al, ac), (-al, ac) };
+        for (int k = 0; k < 4; k++)
+        {
+            var p = center + dir * off[k].a + perp * off[k].p;
+            lo[k] = new Vector3(p.X, baseY, p.Z);
+            hi[k] = new Vector3(p.X, baseY + height, p.Z);
+        }
+        for (int k = 0; k < 4; k++)
+        {
+            int k2 = (k + 1) % 4;
+            acc.TriUpN(hi[k], hi[k2], lo[k2], col);
+            acc.TriUpN(hi[k], lo[k2], lo[k], col);
+        }
+        acc.TriUp(hi[0], hi[1], hi[2], col);
+        acc.TriUp(hi[0], hi[2], hi[3], col);
+    }
+
+    /// <summary>Лента-экструзия вдоль полилинии: левая стенка, верх, правая
+    /// стенка. Основание — рельеф + baseLift (рельсы, контактный провод).</summary>
+    private static void EmitExtrudedStrip(List<Vector3> pts, float width,
+        float baseLift, float height, TerrainData grid, Color col, Acc acc)
+    {
+        for (int i = 0; i + 1 < pts.Count; i++)
+        {
+            var a = pts[i];
+            var b = pts[i + 1];
+            var dir = b - a; dir.Y = 0;
+            if (dir.LengthSquared() < 1e-8f) continue;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X) * (width / 2f);
+            float ya = grid.SampleClamped(a.X, a.Z) + baseLift;
+            float yb = grid.SampleClamped(b.X, b.Z) + baseLift;
+            var aL = new Vector3(a.X + perp.X, ya, a.Z + perp.Z);
+            var aR = new Vector3(a.X - perp.X, ya, a.Z - perp.Z);
+            var bL = new Vector3(b.X + perp.X, yb, b.Z + perp.Z);
+            var bR = new Vector3(b.X - perp.X, yb, b.Z - perp.Z);
+            var aLt = aL + Vector3.Up * height;
+            var bLt = bL + Vector3.Up * height;
+            var aRt = aR + Vector3.Up * height;
+            var bRt = bR + Vector3.Up * height;
+            acc.TriUpN(aL, bL, bLt, col);
+            acc.TriUpN(aL, bLt, aLt, col);
+            acc.TriUpN(aR, bR, bRt, col);
+            acc.TriUpN(aR, bRt, aRt, col);
+            acc.TriUp(aLt, bLt, bRt, col);
+            acc.TriUp(aLt, bRt, aRt, col);
         }
     }
 
@@ -3305,6 +3464,35 @@ public static class OsmMeshBuilder
         }
     }
 
+    /// <summary>Запомнить кольцо landuse-полигона (для LanduseLiftAt).</summary>
+    private static void StoreLanduseRing(Result res, List<P2> ring)
+    {
+        if (ring == null || ring.Count < 3) return;
+        float minX = float.MaxValue, minZ = float.MaxValue;
+        float maxX = float.MinValue, maxZ = float.MinValue;
+        foreach (var p in ring)
+        {
+            minX = Math.Min(minX, (float)p.X); maxX = Math.Max(maxX, (float)p.X);
+            minZ = Math.Min(minZ, (float)p.Z); maxZ = Math.Max(maxZ, (float)p.Z);
+        }
+        res.LanduseRings.Add((ring, minX, minZ, maxX, maxZ));
+    }
+
+    /// <summary>Подъём точечного объекта внутри landuse-полигона: полигоны
+    /// нарисованы на LanduseLiftLevel выше рельефа, и скамейка/лежак без
+    /// подъёма погружается в «траву» по сиденье (скрин v0.19.1).</summary>
+    private static float LanduseLiftAt(Result res, float x, float z)
+    {
+        foreach (var r in res.LanduseRings)
+        {
+            if (x < r.MinX || x > r.MaxX || z < r.MinZ || z > r.MaxZ)
+                continue;
+            if (PolyMath.PointInRing(new P2(x, z), r.Ring))
+                return LanduseLiftLevel;
+        }
+        return 0f;
+    }
+
     /// <summary>Морская поверхность (Ф1.2): контур на высоте
     /// max(рельеф, 0) + 0.15 м — над дном залива плоско, над лиманом
     /// следует его рельефу, пляжи (landuse +0.45) остаются выше.
@@ -3313,13 +3501,28 @@ public static class OsmMeshBuilder
         Acc acc, Result res, int ringIdx = 0)
     {
         if (ring.Count < 3) return;
+        // Отбраковка кольца, замкнувшегося ПО СУШЕ (неверно выбранная дуга
+        // рамки): у корректного морского кольца почти все вершины — урез
+        // воды. Прежде такое кольцо заливало город (скрин v0.19.1).
+        int land = 0;
+        foreach (var v in ring)
+            if (grid.SampleClamped((float)v.X, (float)v.Z) > 1.2f) land++;
+        if (land * 2 > ring.Count)
+        {
+            GD.Print($"[sea] кольцо {ring.Count}в закрылось по суше " +
+                     $"({land}/{ring.Count} точек выше 1.2 м) — пропущено");
+            return;
+        }
         float lift = SeaLevelY + ringIdx * 0.02f;
         var tris = PolyMath.Triangulate(ring, null, out var verts);
         float SeaY(int i)
         {
             var v = verts[i];
-            return Math.Max(grid.SampleClamped((float)v.X, (float)v.Z),
-                0f) + lift;
+            float terr = grid.SampleClamped((float)v.X, (float)v.Z);
+            // Море почти плоское: рельеф вершины (причалы +1..3 м) учитывается
+            // только у уреза (≤0.2 м). Прежнее «следует рельефу кольца»
+            // поднимало воду над городом вместе с высокими точками берега.
+            return Math.Max(0f, Math.Min(terr, 0.2f)) + lift;
         }
         if (tris.Count == 0 || TriangulationIsBad(ring, null, tris, verts, "sea"))
         {
@@ -3969,9 +4172,9 @@ public static class OsmMeshBuilder
     /// <summary>Дерево: масштаб/наклон/поворот из хеша id; ствол и крона
     /// с общим трансформом (крона — с вариацией цвета).</summary>
     private static void AddTree(Result res, float x, float z,
-        TerrainData grid, long seed)
+        TerrainData grid, long seed, float extraLift = 0f)
     {
-        float y = grid.SampleClamped(x, z);
+        float y = grid.SampleClamped(x, z) + extraLift;
         float s = 0.8f + 0.5f * Hash01(seed, 1);
         var t = Transform3D.Identity;
         t = t.Scaled(new Vector3(s, s * (0.9f + 0.2f * Hash01(seed, 4)), s));
@@ -3990,10 +4193,10 @@ public static class OsmMeshBuilder
         long id, float x, float z, Vector2 lineDir, TerrainData grid,
         Acc barAcc, Acc rAcc, Result res)
     {
-        float gy = grid.SampleClamped(x, z);
+        float gy = grid.SampleClamped(x, z) + LanduseLiftAt(res, x, z);
         if (tags.TryGetValue("natural", out string nat) && nat == "tree")
         {
-            AddTree(res, x, z, grid, id);
+            AddTree(res, x, z, grid, id, gy - grid.SampleClamped(x, z));
             res.TreeCount++;
             res.PoiCount++;
             return;

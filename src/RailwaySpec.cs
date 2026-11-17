@@ -25,6 +25,12 @@ public static class RailwaySpec
         public float RailWidth = 0.09f;
         public float RailRise = 0.10f;
 
+        /// <summary>Контактная сеть на опорах (railway:electrified=
+        /// contact_line/overhead_lines): стойки + кронштейны + провод.</summary>
+        public bool ContactLine;
+        /// <summary>Любая электрификация по тегам (включая 3-й рельс).</summary>
+        public bool Electrified;
+
         public static readonly Color RailColor = new(0.30f, 0.31f, 0.34f);
     }
 
@@ -59,6 +65,27 @@ public static class RailwaySpec
             default:
                 sp.Kind = Kind.Unknown;
                 break;
+        }
+
+        // --- электрификация (railway:electrified, wiki) ---
+        string el = (tags.GetValueOrDefault("railway:electrified") ?? "")
+            .Trim().ToLowerInvariant();
+        switch (el)
+        {
+            case "contact_line":
+            case "overhead_lines":
+            case "catenary":
+            case "yes":
+                sp.ContactLine = true;
+                sp.Electrified = true;
+                break;
+            case "rail":
+            case "third_rail":
+            case "electrified_rail":
+            case "ground_level_power":
+                sp.Electrified = true;
+                break;
+            // "" / "no" / "abandoned" — без опор и провода.
         }
         return sp;
     }
