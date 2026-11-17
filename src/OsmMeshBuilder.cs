@@ -1505,7 +1505,9 @@ public static class OsmMeshBuilder
             or BuildingSpec.RoofShape.Pyramid;
         bool roofable = domeLike
             ? (holes == null || holes.Count == 0) && outer.Count >= 4 &&
-              area >= 30 && IsConvexPoly(outer)
+              // 10 м2: узкие башни-ротонды (way 1067655673 — 10.2 м2)
+              // прежде отсекались порогом 30 и получали плоскую крышу.
+              area >= 10 && IsConvexPoly(outer)
             : quad;
         acc.SetMaterial("buildingroof/" + spec.RoofMatKey); // крыша (и плоская)
         if (roofable && spec.Shape != BuildingSpec.RoofShape.Flat)

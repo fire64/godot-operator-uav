@@ -445,17 +445,20 @@ internal static class BuildingSpec
     }
 
     /// <summary>Высота крыши из spec: roof:height → roof:angle → умолчание.
-    /// span — характерный полупролёт (для угла: h = tan(angle)·span).</summary>
+    /// span — характерный полупролёт (для угла: h = tan(angle)·span).
+    /// Потолок не жёсткий (8 м резал законные 9 м у башен, way 1067655673),
+    /// а 1.5·высоты стен, минимум 16 м.</summary>
     public static float ResolveRoofHeight(Spec sp, RoofShape shape, float buildingH,
         float span)
     {
+        float cap = Math.Max(16f, buildingH * 1.5f);
         if (sp.RoofHeight != null)
-            return Math.Clamp(sp.RoofHeight.Value, 0.4f, 8f);
+            return Math.Clamp(sp.RoofHeight.Value, 0.4f, cap);
         if (sp.RoofAngle != null)
         {
             float tan = (float)Math.Tan(
                 Math.Clamp(sp.RoofAngle.Value, 5f, 60f) * Math.PI / 180.0);
-            return Math.Clamp(tan * span, 0.4f, 8f);
+            return Math.Clamp(tan * span, 0.4f, cap);
         }
         return DefaultRoofHeight(shape, buildingH, span);
     }
