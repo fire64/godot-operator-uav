@@ -28,7 +28,9 @@ public partial class Main : Node3D
     private readonly double _centerLat = EnvD("GOR_CENTER_LAT", 46.737291);
     private readonly double _centerLon = EnvD("GOR_CENTER_LON", 38.288904);
     private readonly int _terrainZoom = EnvI("GOR_TERRAIN_ZOOM", 13);
-    private readonly int _terrainRadius = EnvI("GOR_TERRAIN_RADIUS", 1);  // 3x3 тайла
+    // Дефолт 0 = 1 z13-тайл (3.4 км, режим разработки); полный полигон
+    // 10.1 км — GOR_TERRAIN_RADIUS=1 (Ф5.4).
+    private readonly int _terrainRadius = EnvI("GOR_TERRAIN_RADIUS", 0);
     private readonly int _satelliteZoom = EnvI("GOR_SATELLITE_ZOOM", 15);
     private readonly int _textureSize = EnvI("GOR_TEXTURE_SIZE", 2048);
     private readonly int _meshResolution = EnvI("GOR_MESH_RESOLUTION", 513);
@@ -345,20 +347,32 @@ public partial class Main : Node3D
             }
         }
 
-        // --- 9. Подписи (Label3D): города/пики из узлов OSM (этап 3) ---
+        // --- 9. Подписи (Label3D): place/peak + 5.5 POI/улицы/адреса ---
         int labelCount = 0;
         if (osm != null && !sceneLoaded && !_noLabels)
         {
             t0 = sw.ElapsedMilliseconds;
             List<Vector3> labelVerts = _pick && _fly ? new List<Vector3>() : null;
-            labelCount = BuildOsmLabels(osm, grid, frame, _pick && _fly ? _picks : null, labelVerts);
+            try
+            {
+                var lc = BuildOsmLabels(osm, grid, frame, _pick && _fly ? _picks : null, labelVerts);
+                int addrCount = BuildAddressLabels(osm, grid, frame);
+                labelCount = lc.Place + lc.Poi + lc.Street + addrCount;
+                GD.Print($"[9] подписи: place {lc.Place} + POI {lc.Poi} + " +
+                         $"улиц {lc.Street} + адресных {addrCount} " +
+                         $"за {sw.ElapsedMilliseconds - t0} мс");
+            }
+            catch (Exception ex)
+            {
+                // Подписи не валидную сцену: логируем и идём дальше.
+                GD.PrintErr($"[9] подписи не построены: {ex.GetType().Name}: " +
+                            $"{ex.Message} | {ex.StackTrace?.Split('\n')[0]}");
+            }
             if (_pick && _fly)
             {
                 _pickSources.Add(labelVerts?.ToArray() ?? Array.Empty<Vector3>());
                 _pickNormals.Add(Array.Empty<Vector3>());
             }
-            GD.Print($"[9] подписи: {labelCount} (place/peak) " +
-                     $"за {sw.ElapsedMilliseconds - t0} мс");
         }
 
         // --- 7. Дебаг-превью: нужны только автоматическим прогонам ---
@@ -670,6 +684,29 @@ public partial class Main : Node3D
             }
             // GOR_SHOTS=0 — построить сцену и выйти (для кеша сцены Ф5.2).
             if (EnvS("GOR_SHOTS", "1") != "0")
+            {
+            // GOR_POSE=x,z,yaw[,height] — произвольная поза камеры (один кадр
+            // pose_custom): точная посадка в плотной застройке, где пресеты
+            // и сдвиги не управляемы (прибрежные города).
+            string poseS = EnvS("GOR_POSE", "");
+            if (poseS.Length > 0 && !_fly)
+            {
+                var pp = poseS.Split(',');
+                if (pp.Length >= 3 &&
+                    float.TryParse(pp[0], System.Globalization.CultureInfo.InvariantCulture, out float px_) &&
+                    float.TryParse(pp[1], System.Globalization.CultureInfo.InvariantCulture, out float pz_) &&
+                    float.TryParse(pp[2], System.Globalization.CultureInfo.InvariantCulture, out float pyaw_))
+                {
+                    float ph = pp.Length >= 4 && float.TryParse(pp[3], System.Globalization.CultureInfo.InvariantCulture, out float phh) ? phh : 18f;
+                    float gy = grid.SampleClamped(px_, pz_);
+                    _camera.Position = new Vector3(px_, gy + ph, pz_);
+                    _camera.RotationDegrees = new Vector3(0, pyaw_, 0);
+                    await WaitFrames(3);
+                    GD.Print($"[cam] pose_custom: pos={_camera.GlobalPosition} yaw={pyaw_} ground={gy:F1}");
+                    await CaptureTo(Path.Combine(shotDir, "pose_custom.png"));
+                }
+            }
+
             foreach ((string name, Vector3 offset, bool topDown) in poses)
             {
                 Vector3 pos = center + offset + poseShift;
@@ -696,6 +733,7 @@ public partial class Main : Node3D
                          $"target={(topDown ? Vector3.Up : center)}");
                 await CaptureTo(Path.Combine(shotDir, name + ".png"));
             }
+            } // GOR_SHOTS
 
             WriteNotImplementedLog();
             SetStatus($"Готово. Скриншоты: {shotDir}");
@@ -969,9 +1007,10 @@ public partial class Main : Node3D
                ?? Array.Empty<Vector3>();
     }
 
-    /// <summary>Этап 3: подписи Label3D для place=city/town/village и natural=peak.</summary>
-    private int BuildOsmLabels(OsmData osm, TerrainData grid, OsmGeoFrame frame,
-        List<OsmPickInfo> picks, List<Vector3> labelVerts)
+    /// <summary>Этап 3/5.5: подписи Label3D — place/peak, названия POI и улиц.</summary>
+    private (int Place, int Poi, int Street) BuildOsmLabels(OsmData osm,
+        TerrainData grid, OsmGeoFrame frame, List<OsmPickInfo> picks,
+        List<Vector3> labelVerts)
     {
         var cands = new List<(int Prio, string Text, double Lat, double Lon, float Px,
             long OsmId, string OsmName)>();
@@ -997,6 +1036,72 @@ public partial class Main : Node3D
 
         cands.Sort((a, b) => a.Prio.CompareTo(b.Prio));
         if (cands.Count > 60) cands.RemoveRange(60, cands.Count - 60);
+
+        // --- 5.5: названия POI (узлы и площадки с name) ---
+        var poi = new List<(int Prio, string Text, double Lat, double Lon)>();
+        foreach (OsmNode n in osm.Nodes)
+        {
+            if (n.Tags is not { Count: > 1 } t ||
+                !t.TryGetValue("name", out string name) ||
+                string.IsNullOrWhiteSpace(name))
+                continue;
+            int prio = -1;
+            if (t.ContainsKey("tourism")) prio = 4;
+            else if (t.ContainsKey("historic")) prio = 5;
+            else if (t.TryGetValue("leisure", out string l) &&
+                     l is "beach_resort" or "fitness_centre" or "sports_centre" or
+                          "water_park" or "stadium" or "marina" or "swimming_pool")
+                prio = 6;
+            else if (t.TryGetValue("amenity", out string a) &&
+                     a is "cafe" or "restaurant" or "fast_food" or "bar" or "pub" or
+                          "bank" or "ferry_terminal" or "bus_station" or "marketplace" or
+                          "pharmacy" or "hospital" or "clinic" or "place_of_worship" or
+                          "police" or "fire_station" or "library" or "theatre" or
+                          "cinema" or "nightclub" or "boat_rental" or "doctors")
+                prio = 7;
+            else if (t.ContainsKey("shop") || t.ContainsKey("office") ||
+                     t.ContainsKey("healthcare")) prio = 8;
+            if (prio < 0) continue;
+            poi.Add((prio, name, n.Lat, n.Lon));
+        }
+        foreach (OsmWay w in osm.Ways)
+        {
+            if (w.Tags is not { Count: > 1 } t ||
+                !t.TryGetValue("name", out string name) ||
+                string.IsNullOrWhiteSpace(name) || w.Geometry is not { Length: > 1 } g)
+                continue;
+            int prio = t.ContainsKey("leisure") || t.ContainsKey("tourism") ? 6 :
+                       t.ContainsKey("amenity") ? 7 : -1;
+            if (prio < 0) continue;
+            var mid = g[g.Length / 2];
+            poi.Add((prio, name, mid[0], mid[1]));
+        }
+        poi.Sort((a, b) => a.Prio.CompareTo(b.Prio));
+        if (poi.Count > 150) poi.RemoveRange(150, poi.Count - 150);
+
+        // --- 5.5: названия улиц (по классам, дедуп по имени) ---
+        var street = new List<(int Prio, string Text, double Lat, double Lon)>();
+        var streetSeen = new HashSet<string>();
+        foreach (OsmWay w in osm.Ways)
+        {
+            if (w.Tags is not { Count: > 1 } t ||
+                !t.TryGetValue("highway", out string hw) ||
+                !t.TryGetValue("name", out string name) ||
+                string.IsNullOrWhiteSpace(name) || w.Geometry is not { Length: > 1 } g)
+                continue;
+            int prio = hw switch
+            {
+                "primary" or "secondary" => 9,
+                "tertiary" => 10,
+                "residential" or "unclassified" or "living_street" or "pedestrian" => 11,
+                _ => -1,
+            };
+            if (prio < 0 || !streetSeen.Add(name)) continue;
+            var mid = g[g.Length / 2];
+            street.Add((prio, name, mid[0], mid[1]));
+        }
+        street.Sort((a, b) => a.Prio.CompareTo(b.Prio));
+        if (street.Count > 48) street.RemoveRange(48, street.Count - 48);
 
         var parent = new Node3D { Name = "osm_labels" };
         AddChild(parent);
@@ -1039,7 +1144,160 @@ public partial class Main : Node3D
                 });
             }
         }
-        return cands.Count;
+        foreach (var p in poi)
+        {
+            var (x, z) = frame.ToWorld(p.Lat, p.Lon);
+            float y = grid.SampleClamped(x, z) + 4f;
+            var lb = new Label3D
+            {
+                Text = p.Text,
+                Position = new Vector3(x, y, z),
+                PixelSize = 0.05f,
+                FontSize = 48,
+                OutlineSize = 10,
+                Modulate = new Color(1f, 0.93f, 0.55f),
+                OutlineModulate = new Color(0, 0, 0, 0.9f),
+                Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+            };
+            lb.Set("visibility_range_end", 600f);
+            parent.AddChild(lb);
+        }
+        foreach (var s in street)
+        {
+            var (x, z) = frame.ToWorld(s.Lat, s.Lon);
+            float y = grid.SampleClamped(x, z) + 2.5f;
+            var lb = new Label3D
+            {
+                Text = s.Text,
+                Position = new Vector3(x, y, z),
+                PixelSize = 0.045f,
+                FontSize = 48,
+                OutlineSize = 10,
+                Modulate = new Color(0.72f, 0.88f, 1f),
+                OutlineModulate = new Color(0, 0, 0, 0.9f),
+                Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+            };
+            lb.Set("visibility_range_end", 1200f);
+            parent.AddChild(lb);
+        }
+        return (cands.Count, poi.Count, street.Count);
+    }
+
+    /// <summary>
+    /// 5.5: адресные таблички на фасадах зданий (addr:housenumber).
+    /// Позиция: узел entrance на контуре (точный фасад) либо середина
+    /// длиннейшей кромки; ориентация — наружу от центроида.
+    /// </summary>
+    private int BuildAddressLabels(OsmData osm, TerrainData grid, OsmGeoFrame frame)
+    {
+        var addrWays = new List<OsmWay>();
+        var entranceOf = new Dictionary<long, OsmNode>();
+        var nodeWay = new Dictionary<long, OsmWay>();
+        foreach (OsmWay w in osm.Ways)
+        {
+            if (w.Tags is not { Count: > 1 } t || !t.ContainsKey("building") ||
+                !t.TryGetValue("addr:housenumber", out string hn) ||
+                string.IsNullOrWhiteSpace(hn) || w.Geometry is not { Length: > 2 } g)
+                continue;
+            addrWays.Add(w);
+            for (int i = 0; i < w.NodeIds.Length; i++)
+                nodeWay[w.NodeIds[i]] = w;
+        }
+        foreach (OsmNode n in osm.Nodes)
+        {
+            if (n.Tags is { Count: > 0 } t && t.ContainsKey("entrance") &&
+                nodeWay.TryGetValue(n.Id, out OsmWay w))
+                entranceOf.TryAdd(w.Id, n);
+        }
+
+        int placed = 0;
+        var parent = GetNodeOrNull<Node3D>("osm_labels");
+        if (parent == null)
+        {
+            parent = new Node3D { Name = "osm_labels" };
+            AddChild(parent);
+        }
+        foreach (OsmWay w in addrWays)
+        {
+            if (placed >= 320) break;
+            var g = w.Geometry;
+            w.Tags.TryGetValue("addr:housenumber", out string hn);
+            double[] pos;
+            float yaw;
+            if (entranceOf.TryGetValue(w.Id, out OsmNode en))
+            {
+                // вход на контуре: кромка между предыдущей и этой вершиной
+                int idx = Array.IndexOf(w.NodeIds, en.Id);
+                if (idx < 0) continue;
+                int prev = idx == 0 ? w.NodeIds.Length - 2 : idx - 1;
+                if (prev < 0 || prev >= g.Length - 1) continue;
+                var p0 = g[prev];
+                var p1 = g[idx];
+                pos = new[] { p1[0], p1[1] };
+                (yaw, _) = EdgeYaw(p0, p1, g, frame);
+            }
+            else
+            {
+                // длиннейшая кромка полигона
+                int bi = 0;
+                float best = 0f;
+                for (int i = 0; i < g.Length - 1; i++)
+                {
+                    var a = frame.ToWorld(g[i][0], g[i][1]);
+                    var b = frame.ToWorld(g[i + 1][0], g[i + 1][1]);
+                    float dd = (b.Item1 - a.Item1) * (b.Item1 - a.Item1) +
+                               (b.Item2 - a.Item2) * (b.Item2 - a.Item2);
+                    if (dd > best) { best = dd; bi = i; }
+                }
+                var p0 = g[bi];
+                var p1 = g[bi + 1];
+                pos = new[] { (p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2 };
+                (yaw, _) = EdgeYaw(p0, p1, g, frame);
+            }
+
+            var (x, z) = frame.ToWorld(pos[0], pos[1]);
+            float y = grid.SampleClamped(x, z) + 3.0f;
+            var lb = new Label3D
+            {
+                Text = hn,
+                Position = new Vector3(x, y, z),
+                RotationDegrees = new Vector3(0, yaw * 180f / MathF.PI, 0),
+                PixelSize = 0.085f,
+                FontSize = 48,
+                OutlineSize = 10,
+                Modulate = Colors.White,
+                OutlineModulate = new Color(0, 0, 0, 0.95f),
+                Billboard = BaseMaterial3D.BillboardModeEnum.Disabled,
+            };
+            lb.Set("visibility_range_end", 300f);
+            parent.AddChild(lb);
+            placed++;
+        }
+        return placed;
+    }
+
+    /// <summary>Yaw кромки с нормалью наружу (от центроида контура).</summary>
+    private (float Yaw, Vector2 Mid) EdgeYaw(
+        double[] p0, double[] p1, double[][] g, OsmGeoFrame frame)
+    {
+        var a = frame.ToWorld(p0[0], p0[1]);
+        var b = frame.ToWorld(p1[0], p1[1]);
+        float dx = b.Item1 - a.Item1, dz = b.Item2 - a.Item2;
+        float nx = -dz, nz = dx;
+        float len = MathF.Sqrt(nx * nx + nz * nz);
+        if (len > 0.001f) { nx /= len; nz /= len; }
+        var (cx, cz) = CentroidXZ(g, frame);
+        float mx = (a.Item1 + b.Item1) / 2 - cx;
+        float mz = (a.Item2 + b.Item2) / 2 - cz;
+        if (nx * mx + nz * mz < 0) { nx = -nx; nz = -nz; }
+        return (MathF.Atan2(nx, nz), new Vector2((a.Item1 + b.Item1) / 2, (a.Item2 + b.Item2) / 2));
+    }
+
+    private static (float, float) CentroidXZ(double[][] g, OsmGeoFrame frame)
+    {
+        double slat = 0, slon = 0;
+        foreach (var p in g) { slat += p[0]; slon += p[1]; }
+        return frame.ToWorld(slat / g.Length, slon / g.Length);
     }
 
     /// <summary>Два треугольника-квад в общий буфер подписей (двусторонние для пикера).</summary>
@@ -2058,6 +2316,12 @@ public partial class Main : Node3D
                             ["y"] = (double)lb.Position.Y,
                             ["z"] = (double)lb.Position.Z,
                             ["px"] = (double)lb.PixelSize,
+                            // 5.5: ориентация/вид подписи (адресные — плоские)
+                            ["b"] = lb.Billboard ==
+                                    BaseMaterial3D.BillboardModeEnum.Enabled ? 1 : 0,
+                            ["c"] = lb.Modulate.ToHtml(false),
+                            ["y"] = (double)lb.RotationDegrees.Y,
+                            ["v"] = (double)lb.Get("visibility_range_end").AsSingle(),
                         });
             var lampsArr = res.LampHeads
                 .Select(p => (object)new[]
@@ -2169,7 +2433,9 @@ public partial class Main : Node3D
                 AddChild(parent);
                 foreach (var l in labels.EnumerateArray())
                 {
-                    parent.AddChild(new Label3D
+                    float vr = l.TryGetProperty("v", out var vEl)
+                        ? (float)vEl.GetDouble() : 0f;
+                    var lb = new Label3D
                     {
                         Text = l.GetProperty("t").GetString() ?? "",
                         Position = new Vector3(
@@ -2179,10 +2445,20 @@ public partial class Main : Node3D
                         PixelSize = (float)l.GetProperty("px").GetDouble(),
                         FontSize = 48,
                         OutlineSize = 12,
-                        Modulate = Colors.White,
+                        Modulate = l.TryGetProperty("c", out var cEl)
+                            ? new Color(cEl.GetString())
+                            : Colors.White,
                         OutlineModulate = new Color(0, 0, 0, 0.9f),
-                        Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
-                    });
+                        Billboard = !l.TryGetProperty("b", out var bEl) ||
+                                    bEl.GetInt64() == 1
+                            ? BaseMaterial3D.BillboardModeEnum.Enabled
+                            : BaseMaterial3D.BillboardModeEnum.Disabled,
+                    };
+                    if (l.TryGetProperty("y", out var yawEl))
+                        lb.RotationDegrees = new Vector3(0, (float)yawEl.GetDouble(), 0);
+                    if (vr > 0)
+                        lb.Set("visibility_range_end", vr);
+                    parent.AddChild(lb);
                 }
                 _cachedLabels = labels.GetArrayLength();
             }
