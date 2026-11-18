@@ -64,6 +64,7 @@ public static class OsmMeshBuilder
             float MaxX, float MaxZ)> LanduseRings = new();
         public string Summary =>
             $"зданий:{BuildingCount} дорог:{RoadCount} вода:{WaterCount} " +
+            $"окна-ряды:{OsmMeshBuilder.WinRowsTotal} " +
             $"ландшафт:{LanduseCount} барьеры:{BarrierCount} | мультиполигонов:{MultipolygonCount} " +
             $"мостов:{Bridges} тоннелей-пропущено:{TunnelsSkipped} " +
             $"обрезано частичных:{PartialsClipped} отброшено:{PartialsDropped} " +
@@ -1492,12 +1493,20 @@ public static class OsmMeshBuilder
         var center = new P2(cx, cz);
 
         // Стены: внешнее кольцо — наружу, дырки — внутрь дырки (от полигона).
+        // v0.22: высота этажа из building:levels / высоты — для окон.
+        float floorH = MathF.Max(2.4f,
+            height / Math.Max(1, (int)MathF.Round(height / 3.2f)));
         acc.SetMaterial("buildingwall/" + spec.WallMatKey);
-        AddRingWalls(outer, wallBottom, topY, center, spec.WallColor, acc, hole: false);
+        AddRingWalls(outer, wallBottom, topY, center, spec.WallColor, acc,
+            hole: false, spec: spec, floorH: floorH);
         if (holes != null)
             foreach (var h in holes)
                 AddRingWalls(h, wallBottom, topY, PolyMath.Centroid(h),
                     spec.WallColor, acc, hole: true);
+
+        // v0.22: дверь на самом длинном крае (высотные башни — тоже).
+        if (height > 2.4f)
+            AddDoor(acc, outer, wallBottom, center);
 
         // Кровля: формы roof:shape — только для простых 4-угольников без
         // дырок (сложные контуры → плоская крыша, ухищрения не масштабируем).
@@ -1571,6 +1580,10 @@ public static class OsmMeshBuilder
             {
                 EmitFlatTris(tris, verts, topY, roofCol, acc);
             }
+            // v0.22: труба + вент-блоки на плоских крышах
+            if (RoofPropsEnabled && area > 80 && height > 2.5f &&
+                (holes == null || holes.Count == 0))
+                AddRoofProps(acc, center, topY);
         }
 
         res.BuildingCount++;
@@ -1582,8 +1595,20 @@ public static class OsmMeshBuilder
     /// 8 см наружу для каждой стороны — глазом не видно, артефакт уходит.</summary>
     private const float WallSeparation = 0.08f;
 
+    // v0.22 (Фаза 7.2): окна/двери на фасадах и трубы на плоских крышах.
+    /// <summary>v0.22: отладка — сколько рядов окон построено.</summary>
+    internal static int WinRowsTotal;
+
+    /// <summary>GOR_WINDOWS=0 — отключить окна и двери.</summary>
+    internal static readonly bool WindowsEnabled =
+        System.Environment.GetEnvironmentVariable("GOR_WINDOWS") != "0";
+    /// <summary>GOR_ROOFPROPS=0 — отключить трубы/вентиляцию.</summary>
+    internal static readonly bool RoofPropsEnabled =
+        System.Environment.GetEnvironmentVariable("GOR_ROOFPROPS") != "0";
+
     private static void AddRingWalls(List<P2> ring, float baseY, float topY,
-        P2 center, Color col, Acc acc, bool hole)
+        P2 center, Color col, Acc acc, bool hole,
+        BuildingSpec.Spec spec = null, float floorH = 3.2f)
     {
         int n = ring.Count;
         for (int i = 0; i < n; i++)
@@ -1612,7 +1637,196 @@ public static class OsmMeshBuilder
             var b1 = new Vector3((float)p1.X, topY, (float)p1.Z) + off;
             acc.Tri(a0, outN, b0, outN, b1, outN, col);
             acc.Tri(a0, outN, b1, outN, a1, outN, col);
+            // v0.22: окна на фасадах — только наружные стены (не дырки).
+            // Нормаль стен после коррекции смотрит ВНУТРЬ кольца, окнам
+            // нужен наружный бок: смещаем по -outN (наружу от стены).
+            if (WindowsEnabled && spec != null && !hole &&
+                topY - baseY > 4.2f)
+                AddWallWindows(acc, a0, b0, -outN, baseY, topY, spec, floorH);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Фаза 7.2 (v0.22): окна, двери, крышные трубы
+    // ------------------------------------------------------------------
+
+    /// <summary>Вертикальный квад: p00/p10 — низ, p01/p11 — верх.</summary>
+    private static void AddVQuad(Acc acc, Vector3 p00, Vector3 p10,
+        Vector3 p11, Vector3 p01, Vector3 n, Color c)
+    {
+        acc.Tri(p00, n, p10, n, p11, n, c);
+        acc.Tri(p00, n, p11, n, p01, n, c);
+    }
+
+    /// <summary>Вертикальная полоса между основаниями a..b на y0..y1,
+    /// смещённая на off вдоль n. Внимание: y0 задан явно — высота базы
+    /// точек a/b (baseY стены) не используется.</summary>
+    private static void AddStrip(Acc acc, Vector3 a, Vector3 b,
+        float y0, float y1, Vector3 n, float off, Color c)
+    {
+        var A = new Vector3(a.X, y0, a.Z) + n * off;
+        var B = new Vector3(b.X, y0, b.Z) + n * off;
+        var A1 = new Vector3(a.X, y1, a.Z) + n * off;
+        var B1 = new Vector3(b.X, y1, b.Z) + n * off;
+        AddVQuad(acc, A, B, B1, A1, n, c);
+    }
+
+    private static readonly Color WindowFrameCol = new(0.93f, 0.93f, 0.90f);
+
+    /// <summary>Окна по краю стены: ряды по этажам, светлая рама,
+    /// выступающая на 6 см, и тёмное стекло на 1.5 см (ложная врезка).
+    /// Ряды размазаны равномерно по всей высоте стены.</summary>
+    private static void AddWallWindows(Acc acc, Vector3 a0, Vector3 b0,
+        Vector3 n, float bottomY, float topY, BuildingSpec.Spec spec,
+        float floorH)
+    {
+        Vector3 h = b0 - a0; h.Y = 0;
+        float L = h.Length();
+        if (L < 3.0f) return;
+        int floors = Math.Max(1,
+            (int)MathF.Round((topY - bottomY) / MathF.Max(floorH, 2.4f)));
+        int rows = Math.Clamp(floors - 1, 1, 12);
+        float step = 3.4f;
+        int count = Math.Max(1, (int)((L - 1.6f) / step));
+        float start = (L - (count - 1) * step) / 2f;
+        var dir = h / L;
+        float w = Math.Min(1.4f, L * 0.24f);
+        float yStep = (topY - bottomY) / (rows + 1);
+        float wh = Math.Min(1.35f, yStep * 0.52f);
+        WinRowsTotal += rows;
+        if (System.Environment.GetEnvironmentVariable("GOR_DBG_WIN") == "1")
+            GD.Print($"[win] L={L:F1} floors={floors} rows={rows} " +
+                     $"count={count} bottom={bottomY:F1} top={topY:F1}");
+        // проход 1: рамы (4 полосы на окно)
+        acc.SetMaterial("buildingwindow/frame");
+        for (int r = 1; r <= rows; r++)
+        {
+            float yc = bottomY + yStep * r;
+            float y0 = yc - wh / 2, y1 = yc + wh / 2;
+            for (int k = 0; k < count; k++)
+            {
+                float t = start + k * step;
+                if (t + w > L - 0.3f) continue;
+                var c0 = a0 + dir * t;
+                var c1 = a0 + dir * (t + w);
+                var e0 = c0 - dir * 0.09f;
+                var e1 = c1 + dir * 0.09f;
+                AddStrip(acc, e0, e1, y1, y1 + 0.09f, n, 0.06f, WindowFrameCol);
+                AddStrip(acc, e0, e1, y0 - 0.09f, y0, n, 0.06f, WindowFrameCol);
+                AddStrip(acc, e0, c0, y0 - 0.09f, y1 + 0.09f, n, 0.06f,
+                    WindowFrameCol);
+                AddStrip(acc, c1, e1, y0 - 0.09f, y1 + 0.09f, n, 0.06f,
+                    WindowFrameCol);
+            }
+        }
+        // проход 2: стекло
+        acc.SetMaterial("buildingwindow/glass");
+        for (int r = 1; r <= rows; r++)
+        {
+            float yc = bottomY + yStep * r;
+            float y0 = yc - wh / 2, y1 = yc + wh / 2;
+            for (int k = 0; k < count; k++)
+            {
+                float t = start + k * step;
+                if (t + w > L - 0.3f) continue;
+                var c0 = a0 + dir * t;
+                var c1 = a0 + dir * (t + w);
+                AddStrip(acc, c0, c1, y0, y1, n, 0.015f, new Color(1f, 1f, 1f));
+            }
+        }
+    }
+
+    /// <summary>Дверь на самом длинном крае здания: тёмная панель +
+    /// светлая наличник (рама). Точка входа из OSM — v0.23.</summary>
+    private static void AddDoor(Acc acc, List<P2> ring, float baseY,
+        P2 center)
+    {
+        int n = ring.Count;
+        int best = -1;
+        float bl = 0;
+        for (int i = 0; i < n; i++)
+        {
+            var p0 = ring[i];
+            var p1 = ring[(i + 1) % n];
+            float dx = (float)(p1.X - p0.X), dz = (float)(p1.Z - p0.Z);
+            float l = MathF.Sqrt(dx * dx + dz * dz);
+            if (l > bl) { bl = l; best = i; }
+        }
+        if (best < 0 || bl < 2.0f) return;
+        var q0 = ring[best];
+        var q1 = ring[(best + 1) % n];
+        var outN = new Vector3((float)(q1.Z - q0.Z), 0, -(float)(q1.X - q0.X));
+        if (outN.LengthSquared() < 1e-8f) return;
+        var toMid = new Vector3((float)((q0.X + q1.X) / 2 - center.X), 0,
+            (float)((q0.Z + q1.Z) / 2 - center.Z));
+        if (outN.Dot(toMid) < 0) outN = -outN;
+        outN = outN.Normalized();
+        var a0 = new Vector3((float)q0.X, baseY, (float)q0.Z) +
+                 outN * WallSeparation;
+        var b0 = new Vector3((float)q1.X, baseY, (float)q1.Z) +
+                 outN * WallSeparation;
+        var dir = (b0 - a0) / bl;
+        dir.Y = 0;
+        float dw = Math.Min(1.1f, bl * 0.35f);
+        float t = bl / 2 - dw / 2;
+        var c0 = a0 + dir * t;
+        var c1 = a0 + dir * (t + dw);
+        // земля ≈ baseY + 1 м (стены утоплены в рельеф на 1 м)
+        float gy = baseY + 1.35f;
+        float y1 = gy + 2.0f;
+        acc.SetMaterial("buildingwindow/frame");
+        var e0 = c0 - dir * 0.10f;
+        var e1 = c1 + dir * 0.10f;
+        AddStrip(acc, e0, e1, y1, y1 + 0.10f, outN, 0.05f, WindowFrameCol);
+        AddStrip(acc, e0, c0, gy - 0.10f, y1 + 0.10f, outN, 0.05f,
+            WindowFrameCol);
+        AddStrip(acc, c1, e1, gy - 0.10f, y1 + 0.10f, outN, 0.05f,
+            WindowFrameCol);
+        acc.SetMaterial("buildingwall/wood");
+        AddStrip(acc, c0, c1, gy, y1, outN, 0.02f, new Color(0.30f, 0.24f, 0.20f));
+    }
+
+    /// <summary>Труба + вент-блоки на плоской крыше (детерминированно
+    /// по координатам центра — сцена воспроизводима).</summary>
+    private static void AddRoofProps(Acc acc, P2 center, float topY)
+    {
+        int seed = ((int)(center.X * 73856093.0) ^ (int)(center.Z * 19349663.0)) &
+                   0x7fffffff;
+        var rnd = new System.Random(seed);
+        float r1 = (float)rnd.NextDouble() * 8 - 4;
+        float r2 = (float)rnd.NextDouble() * 8 - 4;
+        acc.SetMaterial("buildingwall/concrete");
+        AddBoxY(acc, (float)center.X + r1, (float)center.Z + r2,
+            0.65f, 0.65f, topY, topY + 1.7f, new Color(0.58f, 0.57f, 0.55f));
+        acc.SetMaterial("buildingwall/metal");
+        for (int v = 0; v < 2; v++)
+        {
+            float vx = (float)center.X + (float)rnd.NextDouble() * 14 - 7;
+            float vz = (float)center.Z + (float)rnd.NextDouble() * 14 - 7;
+            AddBoxY(acc, vx, vz, 0.5f, 0.4f, topY, topY + 0.55f,
+                new Color(0.55f, 0.56f, 0.58f));
+        }
+    }
+
+    /// <summary>Вертикальный параллелепипед: 4 стороны + крышка.</summary>
+    private static void AddBoxY(Acc acc, float cx, float cz,
+        float w, float d, float y0, float y1, Color c)
+    {
+        float hx = w / 2, hz = d / 2;
+        var p00 = new Vector3(cx - hx, y0, cz - hz);
+        var p10 = new Vector3(cx + hx, y0, cz - hz);
+        var p11 = new Vector3(cx + hx, y0, cz + hz);
+        var p01 = new Vector3(cx - hx, y0, cz + hz);
+        var t00 = new Vector3(cx - hx, y1, cz - hz);
+        var t10 = new Vector3(cx + hx, y1, cz - hz);
+        var t11 = new Vector3(cx + hx, y1, cz + hz);
+        var t01 = new Vector3(cx - hx, y1, cz + hz);
+        AddVQuad(acc, p00, p10, t10, t00, Vector3.Back, c);
+        AddVQuad(acc, p11, p01, t01, t11, Vector3.Forward, c);
+        AddVQuad(acc, p10, p11, t11, t10, Vector3.Right, c);
+        AddVQuad(acc, p01, p00, t00, t01, Vector3.Left, c);
+        acc.TriUpN(t00, t10, t11, c);
+        acc.TriUpN(t00, t11, t01, c);
     }
 
     // ------------------------------------------------------------------
