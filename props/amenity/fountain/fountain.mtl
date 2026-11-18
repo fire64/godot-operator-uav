@@ -1,0 +1,14 @@
+newmtl stone
+Ka 0.10 0.10 0.10
+Kd 0.75 0.73 0.68
+Ks 0.05 0.05 0.05
+Ns 12
+d 1
+map_Kd stone.png
+newmtl water
+Ka 0.05 0.10 0.15
+Kd 0.55 0.75 0.85
+Ks 0.4 0.4 0.4
+Ns 60
+d 0.72
+map_Kd water.png

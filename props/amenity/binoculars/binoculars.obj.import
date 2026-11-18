@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://b300aj1m4q4j0"
+path="res://.godot/imported/binoculars.obj-b52a37564e4b0c72b9805d7a24beb17c.mesh"
+
+[deps]
+
+files=["res://.godot/imported/binoculars.obj-b52a37564e4b0c72b9805d7a24beb17c.mesh"]
+
+source_file="res://props/amenity/binoculars/binoculars.obj"
+dest_files=["res://.godot/imported/binoculars.obj-b52a37564e4b0c72b9805d7a24beb17c.mesh", "res://.godot/imported/binoculars.obj-b52a37564e4b0c72b9805d7a24beb17c.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

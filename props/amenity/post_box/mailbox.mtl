@@ -1,0 +1,19 @@
+newmtl paint
+Ka 0.02 0.05 0.10
+Kd 0.10 0.35 0.70
+Ks 0.35 0.35 0.35
+Ns 50
+d 1
+map_Kd paint_blue.png
+newmtl black
+Ka 0.02 0.02 0.02
+Kd 0.05 0.05 0.055
+Ks 0.1 0.1 0.1
+Ns 20
+d 1
+newmtl white
+Ka 0.2 0.2 0.2
+Kd 0.85 0.85 0.83
+Ks 0.2 0.2 0.2
+Ns 30
+d 1

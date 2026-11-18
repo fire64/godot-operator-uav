@@ -1,0 +1,13 @@
+newmtl wood
+Ka 0.12 0.06 0.03
+Kd 0.75 0.42 0.20
+Ks 0.12 0.12 0.12
+Ns 18
+d 1
+map_Kd wood_terra.png
+newmtl frame
+Ka 0.02 0.02 0.02
+Kd 0.10 0.10 0.105
+Ks 0.30 0.30 0.30
+Ns 45
+d 1
