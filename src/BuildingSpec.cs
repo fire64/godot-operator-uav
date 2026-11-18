@@ -370,7 +370,17 @@ internal static class BuildingSpec
     public static string WallTextureKey(string mat) => mat switch
     {
         "brick" or "bricks" => "brick",
-        "concrete" or "cement_block" or "block" or "reinf_concrete" => "concrete",
+        "concrete" or "reinf_concrete" => "concrete",
+        // v0.21: новые типы — текстуры из Unity-архива (ASSETS.md)
+        "cement_block" or "block" => "cement_block",
+        "brick_plaster" or "brickplaster" => "brickplaster",
+        "granite" => "granite",
+        "limestone" => "limestone",
+        "marble" => "marble",
+        "metal_plates" => "metal_plates",
+        "tiles" or "ceramic" or "porcelain_stoneware" => "tiles",
+        "timber_framing" => "timber_framing",
+        "vinyl" => "vinyl",
         "wood" or "timber" or "wood_panel" => "wood",
         "stone" => "stone",
         "metal" or "steel" or "aluminium" or "aluminum" => "metal",
@@ -383,11 +393,19 @@ internal static class BuildingSpec
     public static string RoofTextureKey(string mat) => mat switch
     {
         "roof_tiles" or "tiles" => "tile",
-        "metal" or "metal_sheet" or "copper" or "plastic" or "glass" =>
-            "metal_seam",
+        "metal" or "metal_sheet" => "metal_seam",
+        // v0.21: свои текстуры (ASSETS.md): copper/zinc/lead/gravel…
+        "copper" => "copper",
+        "zinc" => "zinc",
+        "lead" => "lead",
+        "gravel" => "gravel",
+        "plastic" => "plastic",
+        "glass" => "glass",
+        "grass" => "grass",                  // зелёная крыша
+        "wood" => "wood",
         "concrete" => "concrete",
-        "tar_paper" or "asphalt" or "bitumen" or "grass" or "wood" or
-            "thatch" => "bitumen",
+        "tar_paper" or "asphalt" or "bitumen" => "tar_paper",
+        "thatch" => "bitumen",
         "slate" or "eternit" => "slate",
         "shingles" => "shingle",
         _ => "tile",
@@ -396,7 +414,7 @@ internal static class BuildingSpec
     /// <summary>Дефолтная текстура крыши по форме roof:shape.</summary>
     public static string RoofDefaultTexKey(RoofShape s) => s switch
     {
-        RoofShape.Flat => "bitumen",
+        RoofShape.Flat => "tar_paper",       // v0.21: фактура вместо цвета
         RoofShape.Dome or RoofShape.Onion or RoofShape.Round => "metal_seam",
         _ => "tile",
     };

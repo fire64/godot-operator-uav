@@ -203,8 +203,11 @@ internal static class BarrierSpec
                 "brick" => "brick",
                 "stone" => "stone",
                 "concrete" => "concrete",
-                "metal" or "steel" or "plastic" or "glass" => "metal",
-                "corrugated_metal" => "metal",   // Ф4.4 (nilog-хвост)
+                "metal" or "steel" or "corrugated_metal" => "metal",
+                // v0.21: свои текстуры из Unity-архива (ASSETS.md)
+                "gabion" => "gabion",
+                "plastic" => "plastic",
+                "glass" => "glass",
                 "timber" => "wood",              // Ф4.4
                 _ => null,
             };

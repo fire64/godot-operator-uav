@@ -661,3 +661,35 @@ building:part=* и отношение type=building (outline/part).
   gfx_sunset.png (GOR_TIME=18.6 → кламп 17.5, зол. час) — сравнение на
   набережной у порта. Итерации: 1-я версия тумана давала пересвет,
   снижены плотность/ambient/glow.
+
+---
+
+## v0.21.0 — Фаза 7.1: земля и поверхности (2026-11-18)
+
+- materials/ пересобраны на ассеты Unity-архива (ASSETS.md): 61 текстур
+  (альбедо jpg q92 ≤1024px, normal 512px): 17 стен, 14 крыш, 22
+  surface, 8 барьеров. Везде normal-карты (3 архивных: brick/concrete/
+  plaster, остальные — Sobel из альбедо). Размер материалов: 135.8 →
+  36.7 МБ. chainlink.png и roadsurface/markings.png (без замены в
+  архиве) сохранены из git.
+- Процедурно сгенерированы (scripts/build_materials.py, FFT-fBm,
+  seamless): buildingroof/shingle (гонт), terrain/grass (пучки),
+  terrain/sand.
+- Спеки: новые ключи — стены: cement_block/brickplaster/granite/
+  limestone/marble/metal_plates/tiles/timber_framing/viny; крыши:
+  copper/zinc/lead/gravel/plastic/glass/grass(зелёная)/wood/tar_paper
+  (дефолт плоской крыши bitumen→tar_paper); surface: paved/sett/
+  concrete_plates/fine_gravel/pebblestone/compacted/ground/sand/grass
+  вместо ведёр gravel|dirt|paving; барьеры: gabion/plastic/glass.
+- GOR_TERRAIN=texture: тайловая бесшовная трава вместо спутника
+  (мировой трипланар 12.5 м/тайл, загрузка спутника пропускается);
+  по умолчанию satellite (прежнее поведение). Дебаг-превью спутника
+  в texture-режиме пропущено.
+- Selftest: обновлены проверки маппинга, добавлены 3 новые
+  (fine_gravel, limestone, copper) — все пройдены.
+- Кадры: v021_satellite.png (регрессия = v0.20), v021_texture.png
+  (та же поза с травой), v021_street.png (крупный план — фактура
+  стен/крыш/асфальта).
+- Известное: плоские цветовые полигоны landuse спорят с текстурной
+  травой (позеленение участков) — кандидат в v0.22 (текстурный
+  landuse или приглушение vertex-цвета).

@@ -75,15 +75,27 @@ internal static class RoadSpec
     /// <summary>Покрытие дороги → имя текстуры materials/roadsurface/.</summary>
     public static string SurfaceTextureKey(string s) => s switch
     {
-        "asphalt" or "chipseal" or "paved" => "asphalt",
-        "concrete" or "concrete:plates" or "concrete:lanes" => "concrete",
-        "paving_stones" or "bricks" or "brick" or "tiles" or "stone" or
-            "granite" or "grass_paver" => "paving",
-        "cobblestone" or "unhewn_cobblestone" or "sett" => "cobblestone",
+        "asphalt" or "chipseal" => "asphalt",
+        "paved" => "paved",                  // v0.21: своя текстура
+        "concrete" => "concrete",
+        "concrete:plates" or "concrete:lanes" => "concrete_plates",
+        "paving_stones" or "bricks" or "brick" or "tiles" => "paving",
+        "granite" or "stone" => "granite",
+        "grass_paver" => "grass_paver",
+        "cobblestone" or "unhewn_cobblestone" => "cobblestone",
+        "sett" => "sett",                    // v0.21: отдельный сетт
         "wood" or "timber" or "woodchips" => "wood",       // настилы (Ф4.3)
         "metal" or "metal_grating" => "metal",             // плиты (Ф4.3)
-        "gravel" or "fine_gravel" or "pebblestone" or "compacted" => "gravel",
-        "ground" or "dirt" or "earth" or "sand" or "mud" => "dirt",
+        "gravel" => "gravel",
+        // v0.21: дробление обобщённых ведёр на свои текстуры (ASSETS.md)
+        "fine_gravel" => "fine_gravel",
+        "pebblestone" => "pebblestone",
+        "compacted" => "compacted",
+        "ground" or "earth" or "unpaved" => "ground",
+        "dirt" => "dirt",
+        "sand" => "sand",
+        "mud" => "dirt",
+        "grass" => "grass",
         _ => "asphalt",
     };
 

@@ -41,6 +41,8 @@ public partial class Main : Node3D
     private readonly string _cull = EnvS("GOR_CULL", "back");
     private readonly bool _noTex = EnvS("GOR_NOTEX", "0") == "1";
     private readonly bool _shadows = EnvS("GOR_SHADOWS", "1") == "1";
+    // v0.21: терраин — спутниковый снимок | тайловая трава (Фаза 7.1)
+    private readonly string _terrain = EnvS("GOR_TERRAIN", "satellite");
 
     // --- Этап 2: OSM-данные ---
     private readonly bool _noOsm = EnvS("GOR_NO_OSM", "0") == "1";
@@ -169,38 +171,59 @@ public partial class Main : Node3D
         double south = TileYToLat(ty1 + 1, _terrainZoom);
         GD.Print($"[3] bbox: N {north:F5}, S {south:F5}, W {west:F5}, E {east:F5}");
 
-        // --- 4. Спутниковые тайлы на тот же bbox ---
-        int sx0 = LonToTileX(west, _satelliteZoom);
-        int sx1 = LonToTileX(east - EpsDeg, _satelliteZoom);
-        int sy0 = LatToTileY(north, _satelliteZoom);
-        int sy1 = LatToTileY(south + EpsDeg, _satelliteZoom);
-        int colsS = sx1 - sx0 + 1, rowsS = sy1 - sy0 + 1;
+        // --- 4/5. Спутник ИЛИ тайловая трава (GOR_TERRAIN=texture, v0.21) ---
+        Texture2D terrainTexture;
+        bool terrainTriplanar = false;
+        Image satStitched = null;           // для дебаг-превью (шаг 7)
+        int satSx0 = 0, satSy0 = 0, satTilePx = 0;
+        if (_terrain == "texture")
+        {
+            // Бесшовная трава вместо спутникового снимка: загрузка
+            // спутника пропускается (экономия тайлов и времени старта).
+            terrainTexture =
+                GD.Load<Texture2D>("res://materials/terrain/grass.png");
+            terrainTriplanar = true;
+            GD.Print("[4-5] терраин: тайловая трава (GOR_TERRAIN=texture), " +
+                     "спутник пропущен");
+        }
+        else
+        {
+            int sx0 = LonToTileX(west, _satelliteZoom);
+            int sx1 = LonToTileX(east - EpsDeg, _satelliteZoom);
+            int sy0 = LatToTileY(north, _satelliteZoom);
+            int sy1 = LatToTileY(south + EpsDeg, _satelliteZoom);
+            int colsS = sx1 - sx0 + 1, rowsS = sy1 - sy0 + 1;
 
-        var satCoords = new List<(int z, int x, int y)>(colsS * rowsS);
-        for (int y = sy0; y <= sy1; y++)
-            for (int x = sx0; x <= sx1; x++)
-                satCoords.Add((_satelliteZoom, x, y));
+            var satCoords = new List<(int z, int x, int y)>(colsS * rowsS);
+            for (int y = sy0; y <= sy1; y++)
+                for (int x = sx0; x <= sx1; x++)
+                    satCoords.Add((_satelliteZoom, x, y));
 
-        SetStatus($"Загрузка спутника: 0/{satCoords.Count}");
-        t0 = sw.ElapsedMilliseconds;
-        byte[][] satTiles = await satFetcher.GetTilesAsync(TileFetcher.SatelliteUrl, satCoords);
-        int satOk = CountNotNull(satTiles);
-        GD.Print($"[4] satellite-тайлы {satOk}/{satTiles.Length} за {sw.ElapsedMilliseconds - t0} мс");
-        if (satOk == 0)
-            throw new Exception("Ни один спутниковый тайл не загружен — проверьте токены/сеть");
+            SetStatus($"Загрузка спутника: 0/{satCoords.Count}");
+            t0 = sw.ElapsedMilliseconds;
+            byte[][] satTiles = await satFetcher.GetTilesAsync(TileFetcher.SatelliteUrl, satCoords);
+            int satOk = CountNotNull(satTiles);
+            GD.Print($"[4] satellite-тайлы {satOk}/{satTiles.Length} за {sw.ElapsedMilliseconds - t0} мс");
+            if (satOk == 0)
+                throw new Exception("Ни один спутниковый тайл не загружен — проверьте токены/сеть");
 
-        // --- 5. Склейка + обрезка точно по bbox + текстура ---
-        t0 = sw.ElapsedMilliseconds;
-        (Image stitched, int failed, int tilePx) = SatelliteStitcher.Stitch(satTiles, colsS, rowsS);
-        GD.Print($"[5] склейка {colsS}x{rowsS} тайлов по {tilePx}px, " +
-                 $"пропущено {failed} ({sw.ElapsedMilliseconds - t0} мс)");
+            // --- 5. Склейка + обрезка точно по bbox + текстура ---
+            t0 = sw.ElapsedMilliseconds;
+            (Image stitched, int failed, int tilePx) = SatelliteStitcher.Stitch(satTiles, colsS, rowsS);
+            GD.Print($"[5] склейка {colsS}x{rowsS} тайлов по {tilePx}px, " +
+                     $"пропущено {failed} ({sw.ElapsedMilliseconds - t0} мс)");
 
-        Image cropped = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
-        cropped.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
-        if (_mipmaps)
-            cropped.GenerateMipmaps();
-        var texture = ImageTexture.CreateFromImage(cropped);
-        GD.Print($"[5] текстура {_textureSize}x{_textureSize} готова");
+            Image cropped = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
+            satStitched = stitched;
+            satSx0 = sx0;
+            satSy0 = sy0;
+            satTilePx = tilePx;
+            cropped.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
+            if (_mipmaps)
+                cropped.GenerateMipmaps();
+            terrainTexture = ImageTexture.CreateFromImage(cropped);
+            GD.Print($"[5] текстура {_textureSize}x{_textureSize} готова");
+        }
 
         // --- 6. Меш и материал ---
         t0 = sw.ElapsedMilliseconds;
@@ -225,7 +248,16 @@ public partial class Main : Node3D
                 : BaseMaterial3D.CullModeEnum.Back,
         };
         if (!_noTex)
-            material.AlbedoTexture = texture;
+            material.AlbedoTexture = terrainTexture;
+        if (terrainTriplanar && !_noTex)
+        {
+            // Тайловая трава: мировые трипланарные координаты, тайл 12.5 м
+            // (текстура 1024px ≈ 82 px/м — деталь пучков читается).
+            material.Uv1Triplanar = true;
+            material.Uv1WorldTriplanar = true;
+            material.Uv1Scale = new Vector3(0.08f, 0.08f, 0.08f);
+            material.Roughness = 0.98f;
+        }
 
         var terrainNode = new MeshInstance3D { Mesh = mesh, MaterialOverride = material };
         AddChild(terrainNode);
@@ -387,11 +419,12 @@ public partial class Main : Node3D
             }
         }
 
-        // --- 7. Дебаг-превью: нужны только автоматическим прогонам ---
-        if (!_fly)
+        // --- 7. Дебаг-превью: нужны только автоматическим прогонам
+        // (в texture-режиме спутниковой склейки нет — v0.21) ---
+        if (!_fly && satStitched != null)
         {
             SaveHeightmapPreview(grid, Path.Combine(shotDir, "debug_heightmap.png"));
-            Image satSave = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
+            Image satSave = CropToBbox(satStitched, satSx0, satSy0, satTilePx, west, east, north, south, _satelliteZoom);
             satSave.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
             satSave.SavePng(Path.Combine(shotDir, "debug_satellite_stitched.png"));
         }
@@ -1864,17 +1897,26 @@ public partial class Main : Node3D
         Check("nilog: скип с контекстом",
             File.ReadAllText(niTmp).Contains("way 777") ? 1 : 0, 1, 0.1);
 
-        // --- материалы: мапы тегов на текстуры ---
+        // --- материалы: мапы тегов на текстуры (v0.21: новые ключи) ---
         Check("wall:material stone → stone",
             BuildingSpec.WallTextureKey("stone") == "stone" ? 1 : 0, 1, 0.1);
         Check("roof:material slate → slate",
             BuildingSpec.RoofTextureKey("slate") == "slate" ? 1 : 0, 1, 0.1);
-        Check("surface concrete:plates → concrete",
-            RoadSpec.SurfaceTextureKey("concrete:plates") == "concrete"
+        Check("surface concrete:plates → concrete_plates",
+            RoadSpec.SurfaceTextureKey("concrete:plates") == "concrete_plates"
                 ? 1 : 0, 1, 0.1);
-        Check("roof shape flat → bitumen",
+        Check("surface fine_gravel → fine_gravel",
+            RoadSpec.SurfaceTextureKey("fine_gravel") == "fine_gravel"
+                ? 1 : 0, 1, 0.1);
+        Check("wall:material limestone → limestone",
+            BuildingSpec.WallTextureKey("limestone") == "limestone"
+                ? 1 : 0, 1, 0.1);
+        Check("roof:material copper → copper",
+            BuildingSpec.RoofTextureKey("copper") == "copper"
+                ? 1 : 0, 1, 0.1);
+        Check("roof shape flat → tar_paper",
             BuildingSpec.RoofDefaultTexKey(BuildingSpec.RoofShape.Flat) ==
-            "bitumen" ? 1 : 0, 1, 0.1);
+            "tar_paper" ? 1 : 0, 1, 0.1);
         var specT = BuildingSpec.Parse(new()
         {
             ["building"] = "yes",
