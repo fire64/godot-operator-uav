@@ -741,6 +741,35 @@ public partial class Main : Node3D
             // GOR_POSE=x,z,yaw[,height] — произвольная поза камеры (один кадр
             // pose_custom): точная посадка в плотной застройке, где пресеты
             // и сдвиги не управляемы (прибрежные города).
+            // v0.25 (Ф9.1): трава-билборды вместо плоского зелёного
+            // полигона. Плотность кольцами вокруг поз камер — референсная
+            // GOR_POSE в приоритете, затем пресеты. Бюджет GOR_GRASS_BUDGET.
+            // ВАЖНО: строится ДО любых кадров (GOR_POSE в том числе),
+            // иначе эталонный кадр снимается без травы.
+            bool grassLowViews = EnvS("GOR_LOW_VIEWS", "0") == "1";
+            if (EnvS("GOR_GRASS", "1") == "1" && osm != null)
+            {
+                t0 = sw.ElapsedMilliseconds;
+                var grassCenters = new List<(float x, float z)>();
+                string gpS = EnvS("GOR_POSE", "");
+                var gp = gpS.Split(',');
+                if (gp.Length >= 2 &&
+                    float.TryParse(gp[0], System.Globalization.CultureInfo.InvariantCulture, out float gpx) &&
+                    float.TryParse(gp[1], System.Globalization.CultureInfo.InvariantCulture, out float gpz))
+                    grassCenters.Add((gpx, gpz));
+                Vector3 gcenter = center + poseShift;
+                // аэро-пресеты (высота ≥250 м) траву всё равно не видят —
+                // не тратим бюджет; при GOR_LOW_VIEWS=1 пресеты становятся
+                // уличными и нуждаются.
+                if (grassLowViews)
+                    foreach (var (_, off, _) in poses)
+                        grassCenters.Add((gcenter.X + off.X, gcenter.Z + off.Z));
+                GrassLayer.Build(osm, frame, extent, grid, grassCenters, this,
+                    EnvI("GOR_GRASS_BUDGET", 150000),
+                    EnvS("GOR_GRASS_ROCKS", "1") == "1", _unshaded);
+                GD.Print($"[8] трава готова за {sw.ElapsedMilliseconds - t0} мс");
+            }
+
             string poseS = EnvS("GOR_POSE", "");
             if (poseS.Length > 0 && !_fly)
             {
@@ -757,6 +786,11 @@ public partial class Main : Node3D
                     await WaitFrames(3);
                     GD.Print($"[cam] pose_custom: pos={_camera.GlobalPosition} yaw={pyaw_} ground={gy:F1}");
                     await CaptureTo(Path.Combine(shotDir, "pose_custom.png"));
+                    // эталонный кадр снят; аэро-пресеты траву не показывают,
+                    // а софт-растеризатор на 150k инстансов в широком
+                    // фрустуме падает — скрываем слой
+                    if (!grassLowViews)
+                        GrassLayer.SetVisible(false);
                 }
             }
 
