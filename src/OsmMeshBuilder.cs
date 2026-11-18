@@ -107,6 +107,8 @@ public static class OsmMeshBuilder
 
     private static Material LoadSurfaceMat(string matPath)
     {
+        // v0.23: OBJ-пропы — материал строится из .mtl модели.
+        if (matPath.StartsWith("prop/")) return PropMat(matPath);
         if (MatCache.TryGetValue(matPath, out Material m)) return m;
         string path = "res://materials/" + matPath + ".tres";
         if (ResourceLoader.Exists(path))
@@ -114,6 +116,34 @@ public static class OsmMeshBuilder
         if (m == null) m = FallbackMat();   // headless/без импорта текстур
         MatCache[matPath] = m;
         return m;
+    }
+
+    private static readonly Dictionary<string, Material> _propMats = new();
+
+    /// <summary>Материалы OBJ-пропов (v0.23): ключ "prop/&lt;obj&gt;/&lt;mat&gt;".
+    /// Альбедо — Kd из .mtl, текстура map_Kd, прозрачность по d.</summary>
+    private static Material PropMat(string key)
+    {
+        if (_propMats.TryGetValue(key, out Material m)) return m;
+        var parts = key.Split('/');
+        var g = ObjLoader.Get(parts[1])?.Groups
+            .Find(gr => gr.Mat == parts[2]);
+        var sm = new StandardMaterial3D
+        {
+            AlbedoColor = g?.Kd ?? new Color(0.8f, 0.8f, 0.8f),
+            Roughness = g != null ? Math.Clamp(1f - g.Ns / 100f, 0.25f, 1f) : 1f,
+            Metallic = 0f,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+        };
+        if (g?.TexPath != null && ResourceLoader.Exists(g.TexPath))
+            sm.AlbedoTexture = GD.Load<Texture2D>(g.TexPath);
+        if (g is { Alpha: < 1f })
+        {
+            sm.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
+            sm.AlbedoColor = new Color(sm.AlbedoColor, g.Alpha);
+        }
+        _propMats[key] = sm;
+        return sm;
     }
 
     private static Material _plainMat;
@@ -148,6 +178,8 @@ public static class OsmMeshBuilder
             arrays[(int)Mesh.ArrayType.Vertex] = kv.Value.V.ToArray();
             arrays[(int)Mesh.ArrayType.Normal] = kv.Value.N.ToArray();
             arrays[(int)Mesh.ArrayType.Color] = kv.Value.C.ToArray();
+            if (kv.Value.Uv.Count == kv.Value.V.Count)
+                arrays[(int)Mesh.ArrayType.TexUV] = kv.Value.Uv.ToArray();
             int idx = mesh.GetSurfaceCount();
             mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
             mesh.SurfaceSetMaterial(idx, kv.Key == "_plain"
@@ -161,6 +193,7 @@ public static class OsmMeshBuilder
         public string Mat;
         public List<Vector3> V = new(), N = new();
         public List<Color> C = new();
+        public List<Vector2> Uv = new();   // v0.23: UV пропов
     }
 
     /// <summary>Чанк сцены (Ф5.1): меш-сегмент с дистанцией отсечения.</summary>
@@ -188,6 +221,7 @@ public static class OsmMeshBuilder
             var V = kv.Value.V;
             var N = kv.Value.N;
             var C = kv.Value.C;
+            var UV = kv.Value.Uv;
             for (int t = 0; t + 2 < V.Count; t += 3)
             {
                 var cen = (V[t] + V[t + 1] + V[t + 2]) / 3f;
@@ -206,6 +240,7 @@ public static class OsmMeshBuilder
                     buf.V.Add(V[t + k]);
                     buf.N.Add(N[t + k]);
                     buf.C.Add(C[t + k]);
+                    if (UV.Count == V.Count) buf.Uv.Add(UV[t + k]);
                 }
             }
         }
@@ -223,6 +258,8 @@ public static class OsmMeshBuilder
                 arrays[(int)Mesh.ArrayType.Vertex] = buf.V.ToArray();
                 arrays[(int)Mesh.ArrayType.Normal] = buf.N.ToArray();
                 arrays[(int)Mesh.ArrayType.Color] = buf.C.ToArray();
+                if (buf.Uv.Count == buf.V.Count)
+                    arrays[(int)Mesh.ArrayType.TexUV] = buf.Uv.ToArray();
                 int idx = mesh.GetSurfaceCount();
                 mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles,
                     arrays);
@@ -295,6 +332,9 @@ public static class OsmMeshBuilder
         public readonly List<Vector3> V = new();
         public readonly List<Vector3> N = new();
         public readonly List<Color> C = new();
+        // v0.23: UV для OBJ-пропов (текстурированные стены их не читают —
+        // triplanar, поэтому для не-пропов остаются нулевые).
+        public readonly List<Vector2> Uv = new();
         public int VertCount => V.Count;
 
         // --- per-material буферы (текстурированные поверхности) ---
@@ -302,6 +342,7 @@ public static class OsmMeshBuilder
         private readonly Dictionary<string, List<Vector3>> _matV = new();
         private readonly Dictionary<string, List<Vector3>> _matN = new();
         private readonly Dictionary<string, List<Color>> _matC = new();
+        private readonly Dictionary<string, List<Vector2>> _matUv = new();
 
         /// <summary>Ключ материала последующих треугольников — путь текстуры
         /// от res://materials/ (например "buildingwall/brick"); null → без
@@ -314,26 +355,30 @@ public static class OsmMeshBuilder
                 _matV[_matKey] = new List<Vector3>();
                 _matN[_matKey] = new List<Vector3>();
                 _matC[_matKey] = new List<Color>();
+                _matUv[_matKey] = new List<Vector2>();
             }
         }
 
         /// <summary>Буферы по материалам — для CommitTextured.</summary>
         public Dictionary<string, (List<Vector3> V, List<Vector3> N,
-            List<Color> C)> MatBuffers()
+            List<Color> C, List<Vector2> Uv)> MatBuffers()
         {
             var d = new Dictionary<string, (List<Vector3>, List<Vector3>,
-                List<Color>)>();
+                List<Color>, List<Vector2>)>();
             foreach (var kv in _matV)
-                d[kv.Key] = (kv.Value, _matN[kv.Key], _matC[kv.Key]);
+                d[kv.Key] = (kv.Value, _matN[kv.Key], _matC[kv.Key],
+                    _matUv[kv.Key]);
             return d;
         }
 
         public void Tri(Vector3 a, Vector3 na, Vector3 b, Vector3 nb,
-            Vector3 c, Vector3 nc, Color col)
+            Vector3 c, Vector3 nc, Color col,
+            Vector2 uva = default, Vector2 uvb = default, Vector2 uvc = default)
         {
             V.Add(a); N.Add(na); C.Add(col);
             V.Add(b); N.Add(nb); C.Add(col);
             V.Add(c); N.Add(nc); C.Add(col);
+            Uv.Add(uva); Uv.Add(uvb); Uv.Add(uvc);
             if (_matV.TryGetValue(_matKey, out var mv))
             {
                 mv.Add(a); mv.Add(b); mv.Add(c);
@@ -341,6 +386,8 @@ public static class OsmMeshBuilder
                 _matN[_matKey].Add(nc);
                 _matC[_matKey].Add(col); _matC[_matKey].Add(col);
                 _matC[_matKey].Add(col);
+                _matUv[_matKey].Add(uva); _matUv[_matKey].Add(uvb);
+                _matUv[_matKey].Add(uvc);
             }
         }
 
@@ -620,7 +667,7 @@ public static class OsmMeshBuilder
                         last = p;
                         if (cum < nextTree) continue;
                         nextTree = cum + 7.0;
-                        AddTree(res, p.X, p.Z, grid, w.Id + i);
+                        AddTree(barAcc, res, p.X, p.Z, grid, w.Id + i);
                         res.TreeCount++;
                         res.PoiCount++;
                     }
@@ -4411,6 +4458,117 @@ public static class OsmMeshBuilder
                 0.5f + 0.25f * Hash01(seed, 7)));
     }
 
+    /// <summary>Врезка OBJ-пропа (v0.23): треугольники из кеша ObjLoader
+    /// с базисом трансформа — в per-material буферы acc с UV модели.</summary>
+    private static void EmitObj(Acc acc, string name, Transform3D t)
+    {
+        var mesh = ObjLoader.Get(name);
+        if (mesh == null) return;
+        var b = t.Basis;
+        var white = new Color(1f, 1f, 1f);
+        foreach (var g in mesh.Groups)
+        {
+            acc.SetMaterial("prop/" + name + "/" + g.Mat);
+            for (int i = 0; i + 2 < g.V.Count; i += 3)
+            {
+                var a = b * g.V[i] + t.Origin;
+                var b1 = b * g.V[i + 1] + t.Origin;
+                var c = b * g.V[i + 2] + t.Origin;
+                var na = (b * g.N[i]).Normalized();
+                var n1 = (b * g.N[i + 1]).Normalized();
+                var n2 = (b * g.N[i + 2]).Normalized();
+                acc.Tri(a, na, b1, n1, c, n2, white,
+                    g.Uv[i], g.Uv[i + 1], g.Uv[i + 2]);
+            }
+        }
+    }
+
+    /// <summary>Блоб-сфера кроны (v0.23): эллипсоид Rings×Segs с шумовым
+    /// смещением вершин — вместо MultiMesh-конусов, шов по меридиану
+    /// замкнут обходом.</summary>
+    private static void EmitBlob(Acc acc, float cx, float cy, float cz,
+        float rx, float ry, float rz, Color col, long seed)
+    {
+        const int Rings = 5, Segs = 9;
+        Vector3 Pt(float phi, float th, float rScale)
+        {
+            float nz = 0.85f + 0.3f *
+                Hash01(seed + (int)(phi * 10) * 31 + (int)(th * 10) * 17, 2);
+            float sr = rx * rScale * nz, sy = ry * rScale * nz,
+                  sz = rz * rScale * nz;
+            return new Vector3(
+                cx + sr * MathF.Cos(phi) * MathF.Sin(th),
+                cy + sy * MathF.Sin(phi),
+                cz + sz * MathF.Cos(phi) * MathF.Cos(th));
+        }
+        Vector3 Norm(Vector3 p) => new(
+            (p.X - cx) / MathF.Max(rx * rx, 1e-4f), (p.Y - cy) /
+                MathF.Max(ry * ry, 1e-4f),
+            (p.Z - cz) / MathF.Max(rz * rz, 1e-4f));
+        for (int r = 0; r < Rings; r++)
+        {
+            float phi0 = MathF.PI * r / Rings - MathF.PI / 2;
+            float phi1 = MathF.PI * (r + 1) / Rings - MathF.PI / 2;
+            for (int s = 0; s < Segs; s++)
+            {
+                float th0 = MathF.Tau * s / Segs;
+                float th1 = MathF.Tau * (s + 1) / Segs;
+                var p00 = Pt(phi0, th0, 1);
+                var p10 = Pt(phi1, th0, 1);
+                var p11 = Pt(phi1, th1, 1);
+                var p01 = Pt(phi0, th1, 1);
+                acc.Tri(p00, Norm(p00).Normalized(), p10,
+                    Norm(p10).Normalized(), p11, Norm(p11).Normalized(), col);
+                acc.Tri(p00, Norm(p00).Normalized(), p11,
+                    Norm(p11).Normalized(), p01, Norm(p01).Normalized(), col);
+            }
+        }
+    }
+
+    /// <summary>Дерево (v0.23): ствол-цилиндр + крона из блобов вместо
+    /// MultiMesh-конусов. Три силуэта: лиственное (шар), тополь (узкая
+    /// колонна из 3 блобов), ель (ярусы, темнее). Листва — текстура
+    /// leaves с vertex-color тонированием per-tree.</summary>
+    private static void AddTree(Acc acc, Result res, float x, float z,
+        TerrainData grid, long seed, float extraLift = 0f)
+    {
+        float gy = grid.SampleClamped(x, z) + extraLift;
+        float s = 0.8f + 0.5f * Hash01(seed, 1);
+        int variant = (int)(Hash01(seed, 8) * 3f) % 3;
+        float trunkH = (variant == 1 ? 2.6f : variant == 2 ? 1.6f : 1.9f) * s;
+        acc.SetMaterial("tree/bark");
+        EmitCylinder(acc, x, z, 0.09f * s, 0.13f * s, gy - 0.2f, gy + trunkH,
+            new Color(0.52f, 0.42f, 0.32f), 7);
+        acc.SetMaterial("tree/leaves");
+        var leaf = Color.FromHsv(0.26f + 0.10f * Hash01(seed, 5),
+            0.45f + 0.25f * Hash01(seed, 6),
+            0.45f + 0.25f * Hash01(seed, 7));
+        if (variant == 0)
+        {
+            EmitBlob(acc, x, gy + trunkH + 1.1f * s, z,
+                1.3f * s, 1.05f * s, 1.3f * s, leaf, seed);
+        }
+        else if (variant == 1)
+        {
+            EmitBlob(acc, x, gy + trunkH + 0.9f * s, z,
+                0.78f * s, 0.85f * s, 0.78f * s, leaf, seed);
+            EmitBlob(acc, x, gy + trunkH + 2.1f * s, z,
+                0.64f * s, 0.8f * s, 0.64f * s, leaf, seed + 11);
+            EmitBlob(acc, x, gy + trunkH + 3.2f * s, z,
+                0.44f * s, 0.65f * s, 0.44f * s, leaf, seed + 22);
+        }
+        else
+        {
+            var dark = leaf.Darkened(0.3f);
+            EmitBlob(acc, x, gy + trunkH + 0.55f * s, z,
+                1.2f * s, 0.8f * s, 1.2f * s, dark, seed);
+            EmitBlob(acc, x, gy + trunkH + 1.45f * s, z,
+                0.9f * s, 0.7f * s, 0.9f * s, dark, seed + 11);
+            EmitBlob(acc, x, gy + trunkH + 2.3f * s, z,
+                0.55f * s, 0.6f * s, 0.55f * s, dark, seed + 22);
+        }
+    }
+
     /// <summary>Точечные POI (Ф3): MultiMesh-мебель + barAcc-объекты.</summary>
     private static void BuildPoiNode(Dictionary<string, string> tags,
         long id, float x, float z, Vector2 lineDir, TerrainData grid,
@@ -4419,7 +4577,7 @@ public static class OsmMeshBuilder
         float gy = grid.SampleClamped(x, z) + LanduseLiftAt(res, x, z);
         if (tags.TryGetValue("natural", out string nat) && nat == "tree")
         {
-            AddTree(res, x, z, grid, id, gy - grid.SampleClamped(x, z));
+            AddTree(barAcc, res, x, z, grid, id, gy - grid.SampleClamped(x, z));
             res.TreeCount++;
             res.PoiCount++;
             return;
@@ -4429,18 +4587,33 @@ public static class OsmMeshBuilder
             "bench" => "bench",
             "lounger" => "lounger",
             "waste_basket" => "waste_basket",
-            "shelter" => "shelter",
             "fountain" => "fountain",
+            // v0.23: новые OBJ-пропы (Ф7.3)
+            "bbq" => "bbq",
+            "bicycle_parking" => "bicycle_parking",
+            "binoculars" => "binoculars",
+            "chair" => "chair",
+            "drinking_water" => "drinking_water",
+            "post_box" => "post_box",
+            "toilets" => "toilets",
+            "waste_disposal" => "waste_disposal",
+            "shelter" => "shelter",
             _ => null,
         };
         if (cat != null)
         {
             var t = Transform3D.Identity;
-            bool orient = cat is "bench" or "lounger" or "shelter";
+            bool orient = cat is "bench" or "lounger" or "chair"
+                or "bbq" or "binoculars" or "drinking_water";
             if (orient && lineDir.LengthSquared() > 1e-8f)
                 t = t.Rotated(Vector3.Up, MathF.Atan2(-lineDir.Y, lineDir.X));
+            else
+                t = t.Rotated(Vector3.Up, Hash01(id, 9) * MathF.Tau);
             t = t.Translated(new Vector3(x, gy, z));
-            AddPoi(res, cat, false, t, new Color(1, 1, 1));
+            if (cat == "shelter")
+                AddPoi(res, cat, false, t, new Color(1, 1, 1));
+            else
+                EmitObj(barAcc, cat, t);   // v0.23: OBJ-модель вместо примитива
             res.PoiCount++;
             return;
         }

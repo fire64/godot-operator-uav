@@ -724,3 +724,26 @@ building:part=* и отношение type=building (outline/part).
   рама закрывала стекло целиком; (3) стекло с metallic 0.25 в
   compatibility отражает небо (белые окна) → матовое тёмное.
 - Selftest: ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ. Кадры: v022_facade/street/coast.png.
+
+---
+
+## v0.23.0 — Фаза 7.3: OBJ-пропы и деревья-модели (2026-11-18)
+
+- **ObjLoader** (src/ObjLoader.cs): v/vt/f (v, v/vt, v//vn, v/vt/vn),
+  usemtl-группы, веерная триангуляция, отрицательные индексы, .mtl
+  (Kd/Ns/d/map_Kd, sRGB→линейное). Нормали — по граням (vn в моделях
+  нет). Кеш по имени: res://props/amenity/&lt;name&gt;/.
+- **12 amenity-пропов** заменяют примитивы: bench, lounger,
+  waste_basket, fountain (с прозрачной водой d=0.72) + новые bbq,
+  bicycle_parking, binoculars, chair, drinking_water, post_box,
+  toilets, waste_disposal. Ориентация по линии для мебели, случайный
+  yaw для остального. Материалы — PropMat (ключ prop/&lt;obj&gt;/&lt;mat&gt;).
+- **UV-пайплайн**: Acc получил список UV (по умолчанию нули — triplanar
+  их не читает), CommitTextured/CommitChunked добавляют TexUV-массив.
+- **Деревья**: MultiMesh-конусы → меш в barAcc: ствол-цилиндр (кора,
+  текстура борозд) + крона из блоб-эллипсоидов с шумовым смещением.
+  Три силуэта: лиственное (шар), тополь (узкая колонна из 3 блобов),
+  ель (ярусы, темнее на 30%). Листва — leaves.jpg с vertex-color
+  тонированием per-tree (hue/яркость по seed).
+- POI: 1890 (деревья 963). Selftest: ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ.
+  Кадры: v023_facade/street/coast.png.
