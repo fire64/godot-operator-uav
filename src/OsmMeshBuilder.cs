@@ -74,7 +74,9 @@ public static class OsmMeshBuilder
             $"ёмк:{TankCount} power:{PowerCount} спец:{ServiceCount} " +
             $"POI:{PoiCount} (деревья:{TreeCount}) навесы:{CanopyCount} " +
             $"площади:{PedAreaCount}, " +
-            $"вершин OSM-мешей:{Vertices}";
+            $"вершин OSM-мешей:{Vertices}" +
+            (PlinthSegs + LitWins > 0
+                ? $" | цоколь:{PlinthSegs} горящих окон:{LitWins}" : "");
     }
 
     /// <summary>
@@ -109,6 +111,9 @@ public static class OsmMeshBuilder
     {
         // v0.23: OBJ-пропы — материал строится из .mtl модели.
         if (matPath.StartsWith("prop/")) return PropMat(matPath);
+        // v0.24: ночная засветка окон — см. GlassNightMat().
+        if (matPath is "buildingwindow/glass" or "buildingwindow/glass_lit")
+            return GlassNightMat(matPath);
         if (MatCache.TryGetValue(matPath, out Material m)) return m;
         string path = "res://materials/" + matPath + ".tres";
         if (ResourceLoader.Exists(path))
@@ -119,6 +124,43 @@ public static class OsmMeshBuilder
     }
 
     private static readonly Dictionary<string, Material> _propMats = new();
+
+    /// <summary>Ночь (GOR_NIGHT=1) на этапе сборки — для засветки окон.</summary>
+    private static readonly bool NightMode = System.Environment
+        .GetEnvironmentVariable("GOR_NIGHT") is "1" or "true" or "yes";
+
+    private static readonly Dictionary<string, Material> _glassNight = new();
+
+    /// <summary>Стекло окон (v0.24): днём — обычное тёмное стекло (tres),
+    /// ночью — почти чёрное; «зажжённые» окна (glass_lit, ~35% по хэшу
+    /// стены) получают тёплый emissive — видны светящиеся окна.</summary>
+    private static Material GlassNightMat(string key)
+    {
+        if (_glassNight.TryGetValue(key, out Material m)) return m;
+        if (!NightMode)
+        {
+            m = GD.Load<Material>("res://materials/buildingwindow/glass.tres");
+        }
+        else
+        {
+            var sm = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.05f, 0.06f, 0.08f),
+                Roughness = 0.2f,
+                Metallic = 0f,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            };
+            if (key.EndsWith("_lit"))
+            {
+                sm.EmissionEnabled = true;
+                sm.Emission = new Color(1.0f, 0.72f, 0.38f);
+                sm.EmissionEnergyMultiplier = 2.3f;
+            }
+            m = sm;
+        }
+        _glassNight[key] = m;
+        return m;
+    }
 
     /// <summary>Материалы OBJ-пропов (v0.23): ключ "prop/&lt;obj&gt;/&lt;mat&gt;".
     /// Альбедо — Kd из .mtl, текстура map_Kd, прозрачность по d.</summary>
@@ -1684,12 +1726,25 @@ public static class OsmMeshBuilder
             var b1 = new Vector3((float)p1.X, topY, (float)p1.Z) + off;
             acc.Tri(a0, outN, b0, outN, b1, outN, col);
             acc.Tri(a0, outN, b1, outN, a1, outN, col);
+            // v0.24: цокольная полоса — тёмная нижняя полоса по периметру.
+            if (topY - baseY > 2.2f)
+            {
+                acc.SetMaterial("buildingwall/plinth");
+                AddStrip(acc, a0, b0, baseY, baseY + 0.55f, outN, 0.03f,
+                    new Color(0.55f, 0.54f, 0.52f));
+                PlinthSegs++;
+            }
             // v0.22: окна на фасадах — только наружные стены (не дырки).
             // Нормаль стен после коррекции смотрит ВНУТРЬ кольца, окнам
             // нужен наружный бок: смещаем по -outN (наружу от стены).
             if (WindowsEnabled && spec != null && !hole &&
                 topY - baseY > 4.2f)
-                AddWallWindows(acc, a0, b0, -outN, baseY, topY, spec, floorH);
+            {
+                long wseed = (long)(a0.X * 73856093f)
+                           ^ (long)(a0.Z * 19349663f);
+                AddWallWindows(acc, a0, b0, -outN, baseY, topY, spec, floorH,
+                    wseed);
+            }
         }
     }
 
@@ -1720,12 +1775,15 @@ public static class OsmMeshBuilder
 
     private static readonly Color WindowFrameCol = new(0.93f, 0.93f, 0.90f);
 
+    // v0.24: счётчики для отладки (печать после сборки).
+    private static int PlinthSegs, LitWins;
+
     /// <summary>Окна по краю стены: ряды по этажам, светлая рама,
     /// выступающая на 6 см, и тёмное стекло на 1.5 см (ложная врезка).
     /// Ряды размазаны равномерно по всей высоте стены.</summary>
     private static void AddWallWindows(Acc acc, Vector3 a0, Vector3 b0,
         Vector3 n, float bottomY, float topY, BuildingSpec.Spec spec,
-        float floorH)
+        float floorH, long wseed)
     {
         Vector3 h = b0 - a0; h.Y = 0;
         float L = h.Length();
@@ -1766,8 +1824,7 @@ public static class OsmMeshBuilder
                     WindowFrameCol);
             }
         }
-        // проход 2: стекло
-        acc.SetMaterial("buildingwindow/glass");
+        // проход 2: стекло — v0.24: часть окон «горит» ночью (glass_lit).
         for (int r = 1; r <= rows; r++)
         {
             float yc = bottomY + yStep * r;
@@ -1778,6 +1835,12 @@ public static class OsmMeshBuilder
                 if (t + w > L - 0.3f) continue;
                 var c0 = a0 + dir * t;
                 var c1 = a0 + dir * (t + w);
+                acc.SetMaterial(
+                    Hash01(wseed + r * 61 + k * 131, 17) < 0.35f
+                        ? "buildingwindow/glass_lit"
+                        : "buildingwindow/glass");
+                if (acc != null && Hash01(wseed + r * 61 + k * 131, 17) < 0.35f)
+                    LitWins++;
                 AddStrip(acc, c0, c1, y0, y1, n, 0.015f, new Color(1f, 1f, 1f));
             }
         }
