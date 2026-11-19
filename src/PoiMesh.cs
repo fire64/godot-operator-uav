@@ -32,7 +32,7 @@ public static class PoiMesh
     public static readonly string[] Categories =
     {
         "tree_trunk", "tree_crown", "bench", "waste_basket",
-        "lounger", "shelter", "fountain",
+        "lounger", "shelter", "gazebo", "fountain",
     };
 
     public static ArrayMesh Bake(string name)
@@ -47,6 +47,7 @@ public static class PoiMesh
             case "waste_basket": WasteBasket(st); break;
             case "lounger": Lounger(st); break;
             case "shelter": Shelter(st); break;
+            case "gazebo": Gazebo(st); break;
             case "fountain": Fountain(st); break;
             default: return null;
         }
@@ -189,6 +190,31 @@ public static class PoiMesh
         Box(st, 0f, 0.28f, 0.10f, 0.16f, 0.95f, 0.045f, gray);
         Box(st, 0f, 0f, 0.30f, 0.38f, 0.55f, 0.30f, plastic); // лежанка
         Slant(st, 0.55f, 0.95f, 0.38f, 0.62f, 0.28f, 0.04f, plastic); // спинка
+    }
+
+    /// <summary>v0.34 (Ф6): беседка shelter_type=gazebo — пол, 4 столба,
+    /// двускатная крыша коньком по X.</summary>
+    private static void Gazebo(SurfaceTool st)
+    {
+        var wood = new Color(0.45f, 0.33f, 0.22f);
+        var roofC = new Color(0.42f, 0.47f, 0.52f);
+        Box(st, 0f, 0f, 0.12f, 0.22f, 1.0f, 1.0f, wood);
+        for (int i = 0; i < 4; i++)
+        {
+            float sx = (i & 1) == 0 ? -0.85f : 0.85f;
+            float sz = (i & 2) == 0 ? -0.85f : 0.85f;
+            Box(st, sx, sz, 0.2f, 2.35f, 0.07f, 0.07f, wood);
+        }
+        var e0 = new Vector3(-1.25f, 2.4f, -1.1f);
+        var e1 = new Vector3(1.25f, 2.4f, -1.1f);
+        var e2 = new Vector3(1.25f, 2.4f, 1.1f);
+        var e3 = new Vector3(-1.25f, 2.4f, 1.1f);
+        var r0 = new Vector3(-1.25f, 3.05f, 0f);
+        var r1 = new Vector3(1.25f, 3.05f, 0f);
+        Tri(st, e0, e1, r1, roofC);
+        Tri(st, e0, r1, r0, roofC);
+        Tri(st, e2, e3, r0, roofC);
+        Tri(st, e2, r0, r1, roofC);
     }
 
     private static void Shelter(SurfaceTool st)

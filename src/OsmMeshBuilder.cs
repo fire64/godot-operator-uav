@@ -4663,6 +4663,41 @@ void fragment() {
         }
     }
 
+    /// <summary>v0.34 (Ф6): объёмный корпус отеля/гостевого дома для
+    /// tourism=hotel|guest_house|hostel узлов вне полигонов зданий
+    /// (примитив 9-13 м, плоская крыша с парапетом, вход; подпись даёт 5.5).</summary>
+    private static void EmitHotelVolume(Acc acc, float x, float z,
+        Vector2 lineDir, TerrainData grid, long seed)
+    {
+        float w = 4.5f + Hash01(seed, 61) * 2.5f;
+        float d = 3.0f + Hash01(seed, 62) * 1.5f;
+        float hgt = 5.5f + Hash01(seed, 63) * 2.5f;
+        var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+        float ang = Hash01(seed, 64) * MathF.Tau;
+        dir = new Vector2(MathF.Cos(ang), MathF.Sin(ang));
+        var perp = new Vector2(-dir.Y, dir.X);
+        acc.SetMaterial("buildingwall/plaster");
+        var wall = new Color(0.86f, 0.84f, 0.80f);
+        EmitBar(grid, acc, x, z, dir, w, d, 0f, hgt, wall);
+        acc.SetMaterial("buildingroof/tar_paper");
+        EmitBar(grid, acc, x, z, dir, w + 0.35f, d + 0.35f,
+            hgt, hgt + 0.25f, new Color(0.45f, 0.44f, 0.43f));
+        // парапет по периметру
+        acc.SetMaterial("buildingwall/plaster");
+        EmitBar(grid, acc, x + perp.X * d, z + perp.Y * d, dir, w, 0.16f,
+            hgt + 0.25f, hgt + 0.55f, wall);
+        EmitBar(grid, acc, x - perp.X * d, z - perp.Y * d, dir, w, 0.16f,
+            hgt + 0.25f, hgt + 0.55f, wall);
+        EmitBar(grid, acc, x + dir.X * w, z + dir.Y * w, perp, d, 0.16f,
+            hgt + 0.25f, hgt + 0.55f, wall);
+        EmitBar(grid, acc, x - dir.X * w, z - dir.Y * w, perp, d, 0.16f,
+            hgt + 0.25f, hgt + 0.55f, wall);
+        // вход — тёмный брус на длинной грани
+        acc.SetMaterial(null);
+        EmitBar(grid, acc, x + perp.X * (d + 0.1f), z + perp.Y * (d + 0.1f),
+            dir, 0.6f, 0.14f, 0f, 2.1f, new Color(0.16f, 0.16f, 0.17f));
+    }
+
     /// <summary>Точечные man_made-объекты порта и города.</summary>
     private static void EmitManMadeNode(string kind, float cx, float cz,
         Vector2 lineDir, TerrainData grid, Acc acc, float heightIn = 0f)
@@ -5286,6 +5321,17 @@ void fragment() {
             res.PoiCount++;
             return;
         }
+        // v0.34 (Ф6): объёмные корпуса отелей/гостевых домов на узлах
+        // (узловых объектов без полигона здания); building=* на узле —
+        // аннотация на корпусе, дубликат не рисуем
+        string tourH = tags.GetValueOrDefault("tourism");
+        if ((tourH is "hotel" or "guest_house" or "hostel") &&
+            !tags.ContainsKey("building"))
+        {
+            EmitHotelVolume(barAcc, x, z, lineDir, grid, id);
+            res.PoiCount++;
+            return;
+        }
         string cat = tags.GetValueOrDefault("amenity") switch
         {
             "bench" => "bench",
@@ -5301,7 +5347,8 @@ void fragment() {
             "post_box" => "post_box",
             "toilets" => "toilets",
             "waste_disposal" => "waste_disposal",
-            "shelter" => "shelter",
+            "shelter" => tags.GetValueOrDefault("shelter_type") == "gazebo"
+                ? "gazebo" : "shelter",
             _ => null,
         };
         if (cat != null)
@@ -5314,10 +5361,31 @@ void fragment() {
             else
                 t = t.Rotated(Vector3.Up, Hash01(id, 9) * MathF.Tau);
             t = t.Translated(new Vector3(x, gy, z));
-            if (cat == "shelter")
+            if (cat == "shelter" || cat == "gazebo")
                 AddPoi(res, cat, false, t, new Color(1, 1, 1));
             else
                 EmitObj(barAcc, cat, t);   // v0.23: OBJ-модель вместо примитива
+            if (cat == "waste_disposal")
+            {
+                // v0.34 (Ф6): навес контейнерной площадки
+                barAcc.SetMaterial("barriersurface/metal");
+                var mc = new Color(0.35f, 0.36f, 0.38f);
+                var md = new Color(0.42f, 0.43f, 0.45f);
+                var dir2 = lineDir.LengthSquared() > 1e-8f
+                    ? lineDir : Vector2.Right;
+                var perp2 = new Vector2(-dir2.Y, dir2.X);
+                for (int q = 0; q < 4; q++)
+                {
+                    float ox = (q & 1) == 0 ? -1.0f : 1.0f;
+                    float oz = (q & 2) == 0 ? -0.7f : 0.7f;
+                    float px2 = x + dir2.X * ox + perp2.X * oz;
+                    float pz2 = z + dir2.Y * ox + perp2.Y * oz;
+                    EmitRod(barAcc, new Vector3(px2, gy + 0.1f, pz2),
+                        new Vector3(px2, gy + 2.15f, pz2), 0.05f, mc);
+                }
+                EmitBar(grid, barAcc, x, z, dir2, 1.35f, 1.05f,
+                    2.15f, 2.3f, md);
+            }
             res.PoiCount++;
             return;
         }
