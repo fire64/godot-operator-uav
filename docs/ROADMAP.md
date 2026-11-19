@@ -338,16 +338,16 @@ selftest +11 проверок (крыши, width/driveway/incline/layer, surface
 | Тег | Объектов | Что делать |
 |---|---|---|
 | tourism=hotel/guest_house (пути+узлы) | ~86 | объёмные примитивы корпусов + вывеска из name |
-| tourism=artwork | 35 | постамент/скульптура-болванка + табличка |
+| tourism=artwork | 35 | ✅ рендерится памятником с v0.14 (EmitMonument) |
 | office=company/government/ngo/harbour_master | 31 | вывеска (name уже в 5.5) |
 | shop=convenience/beverages/wine/tobacco | 24 | вывески; категория shop целиком не выделена |
-| leisure=slipway | 17 | слип: наклонная плита в воду |
+| leisure=slipway | 17 | ✅ EmitSlipway (v0.14) |
 | amenity=waste_disposal | 18 | контейнерная площадка: бокс + навес |
-| healthcare=doctor/pharmacy, amenity=doctors | 6 | вывески |
-| leaf_type/leaf_cycle (деревья-узлы) | 1439 | 2-3 формы крон (широколиств./хвойные) |
-| height на узлах столбов/мачт | ~200 | применять высоту узла вместо дефолта |
+| healthcare=doctor/pharmacy, amenity=doctors | 6 | ✅ подписи из 5.5 (v0.19) |
+| leaf_type/leaf_cycle (деревья-узлы) | 1439 | ✅ v0.33: needleleaf→сосна, broadleafed→лиственное, height→масштаб |
+| height на узлах столбов/мачт | ~200 | ✅ v0.33: TagHeight для man_made/street_lamp |
 | shelter_type=gazebo | 16 | форма навеса-беседки (двускат) |
-| entrance=yes/main | 51 | использовать для позиций дверей/вывесок (частично занято 5.5) |
+| entrance=yes/main | 51 | ✅ двери/таблички (5.5 + v0.22) |
 | boundary=administrative | 25 | низкий приоритет: полилинии границ |
 | backrest/material лавок, playground=cushion, resort=pension | шт. | атрибутные вариации — последними |
 

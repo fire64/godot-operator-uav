@@ -1126,7 +1126,7 @@ void fragment() {
                     barAcc.SetMaterial(mmN == "chimney"
                         ? "barriersurface/brick" : "barriersurface/metal");
                     EmitManMadeNode(mmN, (float)nx, (float)nz, lineDir,
-                        grid, barAcc);
+                        grid, barAcc, TagHeight(n.Tags));
                     Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "man_made");
                     if (mmN == "storage_tank") res.TankCount++;
                     else res.ServiceCount++;
@@ -4665,15 +4665,27 @@ void fragment() {
 
     /// <summary>Точечные man_made-объекты порта и города.</summary>
     private static void EmitManMadeNode(string kind, float cx, float cz,
-        Vector2 lineDir, TerrainData grid, Acc acc)
+        Vector2 lineDir, TerrainData grid, Acc acc, float heightIn = 0f)
     {
         float gy = grid.SampleClamped(cx, cz);
         var across = new Vector2(-lineDir.Y, lineDir.X);
+        // v0.33 (Ф6): height узла перекрывает дефолт вида (мачта 20 м,
+        // вышка 12, флагшток 12, антенна 15, маяк 12, труба 28, свая 6,
+        // створ 5)
+        float def = kind switch
+        {
+            "mast" => 20f, "flagpole" => 12f, "tower" => 12f,
+            "antenna" => 15f, "lighthouse" => 12f, "chimney" => 28f,
+            "column" => 6f, "beacon" => 5f,
+            _ => 0f,
+        };
+        float h = heightIn > 0 ? Math.Clamp(heightIn, 2f, 60f)
+            : def > 0 ? def : 0f;
         switch (kind)
         {
             case "mast":
                 EmitRod(acc, new Vector3(cx, gy - 0.3f, cz),
-                    new Vector3(cx, gy + 20f, cz), 0.15f, GateMetal);
+                    new Vector3(cx, gy + h, cz), 0.15f, GateMetal);
                 float baseAng = MathF.Atan2(lineDir.Y, lineDir.X);
                 for (int k = 0; k < 3; k++)
                 {
@@ -4681,7 +4693,7 @@ void fragment() {
                     float dx = MathF.Cos(ang) * 12f;
                     float dz = MathF.Sin(ang) * 12f;
                     float gy2 = grid.SampleClamped(cx + dx, cz + dz);
-                    EmitRod(acc, new Vector3(cx, gy + 18f, cz),
+                    EmitRod(acc, new Vector3(cx, gy + h * 0.9f, cz),
                         new Vector3(cx + dx, gy2, cz + dz), 0.03f, GateMetal);
                 }
                 break;
@@ -4703,33 +4715,33 @@ void fragment() {
                 break;
             case "column":
                 EmitRod(acc, new Vector3(cx, gy - 0.3f, cz),
-                    new Vector3(cx, gy + 6f, cz), 0.5f, GateMetal);
+                    new Vector3(cx, gy + h, cz), 0.5f, GateMetal);
                 break;
             case "flagpole":
                 EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
-                    new Vector3(cx, gy + 12f, cz), 0.08f, GateMetal);
+                    new Vector3(cx, gy + h, cz), 0.08f, GateMetal);
                 break;
             case "chimney":
-                EmitCylinder(acc, cx, cz, 1.3f, 1.0f, gy - 0.3f, gy + 28f,
+                EmitCylinder(acc, cx, cz, 1.3f, 1.0f, gy - 0.3f, gy + h,
                     ChimneyColor, 10, 1.2f);
                 break;
             case "tower":
                 EmitBar(grid, acc, cx, cz, across, 1.4f, 1.4f,
-                    0f, 12f, GateMetal);
+                    0f, h, GateMetal);
                 break;
             case "lighthouse":
-                EmitCylinder(acc, cx, cz, 2.2f, 1.4f, gy - 0.3f, gy + 12f,
+                EmitCylinder(acc, cx, cz, 2.2f, 1.4f, gy - 0.3f, gy + h,
                     LighthouseColor, 12, 0f);
-                EmitCylinder(acc, cx, cz, 1.1f, 1.1f, gy + 12f, gy + 13.6f,
+                EmitCylinder(acc, cx, cz, 1.1f, 1.1f, gy + h, gy + h + 1.6f,
                     BeaconColor, 10, 0.4f);
                 break;
             case "antenna":
                 EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
-                    new Vector3(cx, gy + 15f, cz), 0.06f, GateMetal);
+                    new Vector3(cx, gy + h, cz), 0.06f, GateMetal);
                 break;
             case "beacon":
                 EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
-                    new Vector3(cx, gy + 5f, cz), 0.1f, BeaconColor);
+                    new Vector3(cx, gy + h, cz), 0.1f, BeaconColor);
                 break;
             case "storage_tank":
                 EmitCylinder(acc, cx, cz, 4f, 4f, gy - 0.3f, gy + 8f,
@@ -4787,6 +4799,23 @@ void fragment() {
         h *= 0xC2B2AE35U;
         h ^= h >> 16;
         return (h & 0xFFFFFF) / (float)0xFFFFFF;
+    }
+
+    /// <summary>Высота из тега узла (height / building:height): «12»,
+    /// «12.5», «12 m», «12 м» → метры; 0 — нет тега.</summary>
+    private static float TagHeight(Dictionary<string, string> tags)
+    {
+        if (tags == null) return 0f;
+        foreach (var key in new[] { "height", "building:height" })
+        {
+            string raw = tags.GetValueOrDefault(key);
+            if (string.IsNullOrEmpty(raw)) continue;
+            raw = raw.Trim().TrimEnd('m', 'м', 'M', 'М', ' ').Trim();
+            if (float.TryParse(raw, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out float h) && h > 0.3f) return h;
+        }
+        return 0f;
     }
 
     private static void AddPoi(Result res, string name, bool useColors,
@@ -5171,11 +5200,21 @@ void fragment() {
     /// колонна из 3 блобов), ель (ярусы, темнее). Листва — текстура
     /// leaves с vertex-color тонированием per-tree.</summary>
     private static void AddTree(Acc acc, Result res, float x, float z,
-        TerrainData grid, long seed, float extraLift = 0f)
+        TerrainData grid, long seed, float extraLift = 0f,
+        int leafHint = 0, float heightHint = 0f)
     {
         float gy = grid.SampleClamped(x, z) + extraLift;
-        float s = 0.8f + 0.5f * Hash01(seed, 1);
-        int variant = (int)(Hash01(seed, 8) * 3f) % 3;
+        // v0.33 (Ф6): leaf_type/leaf_cycle из OSM — точный выбор кроны;
+        // height узла — масштаб дерева
+        float s = heightHint > 0
+            ? Math.Clamp(heightHint / 6.2f, 0.6f, 2.2f)
+            : 0.8f + 0.5f * Hash01(seed, 1);
+        int variant = leafHint switch
+        {
+            1 => Hash01(seed, 8) < 0.55f ? 0 : 1,   // широколиств./листопадн.
+            2 => 2,                                  // хвойное/вечнозелёное
+            _ => (int)(Hash01(seed, 8) * 3f) % 3,
+        };
         float trunkH = (variant == 1 ? 2.6f : variant == 2 ? 1.6f : 1.9f) * s;
         acc.SetMaterial("tree/bark");
         EmitCylinder(acc, x, z, 0.09f * s, 0.13f * s, gy - 0.2f, gy + trunkH,
@@ -5232,7 +5271,17 @@ void fragment() {
         float gy = grid.SampleClamped(x, z) + LanduseLiftAt(res, x, z);
         if (tags.TryGetValue("natural", out string nat) && nat == "tree")
         {
-            AddTree(barAcc, res, x, z, grid, id, gy - grid.SampleClamped(x, z));
+            // v0.33 (Ф6): leaf_type/leaf_cycle (1439 узлов в кеше) и
+            // height вместо дефолтного масштаба
+            int leafHint = 0;
+            string lt = (tags.GetValueOrDefault("leaf_type") + " " +
+                         tags.GetValueOrDefault("leaf_cycle")).ToLowerInvariant();
+            if (lt.Contains("needle") || lt.Contains("evergreen"))
+                leafHint = 2;
+            else if (lt.Contains("broad") || lt.Contains("deciduous"))
+                leafHint = 1;
+            AddTree(barAcc, res, x, z, grid, id,
+                gy - grid.SampleClamped(x, z), leafHint, TagHeight(tags));
             res.TreeCount++;
             res.PoiCount++;
             return;
@@ -5287,14 +5336,18 @@ void fragment() {
             var gray = new Color(0.30f, 0.31f, 0.33f);
             var lamp = new Color(0.85f, 0.82f, 0.70f);
             var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+            // v0.33 (Ф6): height узла фонаря (дефолт 6 м)
+            float lh = TagHeight(tags);
+            if (lh <= 0) lh = 6f;
+            lh = Math.Clamp(lh, 3f, 14f);
             EmitRod(barAcc, new Vector3(x, gy - 0.2f, z),
-                new Vector3(x, gy + 6f, z), 0.07f, gray);
-            EmitRod(barAcc, new Vector3(x, gy + 5.8f, z),
-                new Vector3(x + dir.X * 0.9f, gy + 5.8f, z + dir.Y * 0.9f),
-                0.05f, gray);
+                new Vector3(x, gy + lh, z), 0.07f, gray);
+            EmitRod(barAcc, new Vector3(x, gy + lh - 0.2f, z),
+                new Vector3(x + dir.X * 0.9f, gy + lh - 0.2f,
+                    z + dir.Y * 0.9f), 0.05f, gray);
             EmitBar(grid, barAcc, x + dir.X * 0.9f, z + dir.Y * 0.9f, dir,
-                0.20f, 0.09f, 5.55f, 5.85f, lamp);
-            res.LampHeads.Add(new Vector3(x + dir.X * 0.9f, gy + 5.7f,
+                0.20f, 0.09f, lh - 0.45f, lh - 0.15f, lamp);
+            res.LampHeads.Add(new Vector3(x + dir.X * 0.9f, gy + lh - 0.3f,
                 z + dir.Y * 0.9f));
             res.PoiCount++;
             return;

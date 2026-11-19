@@ -959,3 +959,18 @@ Selftest OK.
 - v0.32 мебель (бench/урны/баки процедурно).
 Каждая версия: рендер эталонной позы + selftest «ВСЕ ПРОВЕРКИ
 ПРОЙДЕНЫ» + push. Кадры — download/v025…v032_*.png.
+
+## v0.33 — leaf_type кроны + height узлов (Ф6, 2026-11-19)
+
+- leaf_type/leaf_cycle узлов natural=tree (1439 в кеше Ейска):
+  needleleaf/evergreen → сосна, broadleafed/deciduous → лиственное/
+  тополь; без тегов — прежний hash. height узла — масштаб дерева
+  (clamp 0.6–2.2, база 6.2 м).
+- TagHeight(): height/building:height «12», «12.5», «12 m/м» → метры.
+  Применено к man_made-узлам (мачта 20, флагшток 12, вышка 12,
+  антенна 15, маяк 12, труба 28, свая 6, створ 5 — дефолты) и
+  street_lamp (дефолт 6 м, clamp 3–14; головка фонаря смещается
+  вместе с высотой).
+- tourism=artwork/attraction проверен — уже рендерится памятником
+  (EmitMonument, v0.14).
+Selftest OK.
