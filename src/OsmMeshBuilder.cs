@@ -114,6 +114,9 @@ public static class OsmMeshBuilder
         // v0.24: ночная засветка окон — см. GlassNightMat().
         if (matPath is "buildingwindow/glass" or "buildingwindow/glass_lit")
             return GlassNightMat(matPath);
+        // v0.26: кроны деревьев — alpha-квады с текстурой листвы и
+        // ветром (шейдер, sway-weight в COLOR.a, тон в COLOR.rgb)
+        if (matPath.StartsWith("tree/leaves_")) return LeavesMat(matPath);
         if (MatCache.TryGetValue(matPath, out Material m)) return m;
         string path = "res://materials/" + matPath + ".tres";
         if (ResourceLoader.Exists(path))
@@ -121,6 +124,60 @@ public static class OsmMeshBuilder
         if (m == null) m = FallbackMat();   // headless/без импорта текстур
         MatCache[matPath] = m;
         return m;
+    }
+
+    private const string LeavesShader = @"
+shader_type spatial;
+render_mode cull_disabled;
+
+uniform sampler2D tex : source_color, filter_linear_mipmap;
+uniform float wind_strength = 0.075;
+
+varying vec3 v_col;
+
+void vertex() {
+    v_col = COLOR.rgb;
+    vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+    float ph = wpos.x * 0.11 + wpos.z * 0.09;
+    float sw = sin(TIME * 1.35 + ph) * wind_strength * COLOR.a;
+    VERTEX.x += sw;
+    VERTEX.z += cos(TIME * 0.9 + ph * 1.3) * wind_strength * COLOR.a * 0.7;
+}
+
+void fragment() {
+    vec4 c = texture(tex, UV);
+    if (c.a < 0.5) discard;
+    ALBEDO = c.rgb * v_col;
+    ROUGHNESS = 1.0;
+}
+";
+
+    private static readonly Dictionary<string, Material> _leavesMats = new();
+
+    private static Material LeavesMat(string key)
+    {
+        if (_leavesMats.TryGetValue(key, out Material m)) return m;
+        string texName = key switch
+        {
+            "tree/leaves_a" => "leaf_deciduous.png",
+            "tree/leaves_b" => "leaf_poplar.png",
+            _ => "leaf_pine.png",
+        };
+        var mat = new ShaderMaterial
+        {
+            Shader = new Shader { Code = LeavesShader },
+        };
+        var img = Image.LoadFromFile(ProjectSettings.GlobalizePath(
+            "res://assets/" + texName));
+        if (img != null)
+        {
+            if (!img.HasMipmaps()) img.GenerateMipmaps();
+            mat.SetShaderParameter("tex", ImageTexture.CreateFromImage(img));
+        }
+        else
+            GD.PrintErr("[leaves] текстура не найдена: ", texName);
+        _leavesMats[key] = mat;
+        return mat;
     }
 
     private static readonly Dictionary<string, Material> _propMats = new();
@@ -4588,6 +4645,38 @@ public static class OsmMeshBuilder
         }
     }
 
+    /// <summary>Вертикальный quad кроны (поворот вокруг оси дерева),
+    /// UV на весь тайл листвы. COLOR.a — вес покачивания ветром.</summary>
+    private static void EmitQuadV(Acc acc, float x, float z, float y0,
+        float y1, float w, float angDeg, Color col)
+    {
+        float a = angDeg * MathF.PI / 180f;
+        float ca = MathF.Cos(a), sa = MathF.Sin(a);
+        Vector3 P(float lx, float ly) => new(x + lx * ca, ly, z + lx * sa);
+        var n = new Vector3(-sa, 0, ca);
+        var b0 = P(-w / 2, y0); var b1 = P(w / 2, y0);
+        var t1 = P(w / 2, y1); var t0 = P(-w / 2, y1);
+        acc.Tri(b0, n, b1, n, t1, n, col,
+            new Vector2(0, 1), new Vector2(1, 1), new Vector2(1, 0));
+        acc.Tri(b0, n, t1, n, t0, n, col,
+            new Vector2(0, 1), new Vector2(1, 0), new Vector2(0, 0));
+    }
+
+    /// <summary>Горизонтальная «юбка» кроны.</summary>
+    private static void EmitQuadH(Acc acc, float x, float z, float y,
+        float w, Color col)
+    {
+        var n = Vector3.Up;
+        var p0 = new Vector3(x - w / 2, y, z - w / 2);
+        var p1 = new Vector3(x + w / 2, y, z - w / 2);
+        var p2 = new Vector3(x + w / 2, y, z + w / 2);
+        var p3 = new Vector3(x - w / 2, y, z + w / 2);
+        acc.Tri(p0, n, p1, n, p2, n, col,
+            new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1));
+        acc.Tri(p0, n, p2, n, p3, n, col,
+            new Vector2(0, 0), new Vector2(1, 1), new Vector2(0, 1));
+    }
+
     /// <summary>Дерево (v0.23): ствол-цилиндр + крона из блобов вместо
     /// MultiMesh-конусов. Три силуэта: лиственное (шар), тополь (узкая
     /// колонна из 3 блобов), ель (ярусы, темнее). Листва — текстура
@@ -4602,33 +4691,47 @@ public static class OsmMeshBuilder
         acc.SetMaterial("tree/bark");
         EmitCylinder(acc, x, z, 0.09f * s, 0.13f * s, gy - 0.2f, gy + trunkH,
             new Color(0.52f, 0.42f, 0.32f), 7);
-        acc.SetMaterial("tree/leaves");
+        // v0.26: крона — пересекающиеся alpha-квады с текстурой листвы
+        // (3 силуэта) вместо блобов. COLOR.a — вес sway (к верху сильнее).
+        string leafMat = variant == 1 ? "tree/leaves_b"
+                       : variant == 2 ? "tree/leaves_c"
+                       : "tree/leaves_a";
+        acc.SetMaterial(leafMat);
         var leaf = Color.FromHsv(0.26f + 0.10f * Hash01(seed, 5),
-            0.45f + 0.25f * Hash01(seed, 6),
-            0.45f + 0.25f * Hash01(seed, 7));
+            0.42f + 0.22f * Hash01(seed, 6),
+            0.72f + 0.20f * Hash01(seed, 7));
+        float cx = gy + trunkH;
         if (variant == 0)
         {
-            EmitBlob(acc, x, gy + trunkH + 1.1f * s, z,
-                1.3f * s, 1.05f * s, 1.3f * s, leaf, seed);
+            // лиственное: 3 вертикальных квада крест-накрест + юбка
+            float y0 = cx - 0.45f * s, y1 = cx + 1.55f * s;
+            var c = new Color(leaf, 0.75f);
+            EmitQuadV(acc, x, z, y0, y1, 2.7f * s, 0f, c);
+            EmitQuadV(acc, x, z, y0, y1, 2.7f * s, 60f, c);
+            EmitQuadV(acc, x, z, y0, y1, 2.7f * s, 120f, c);
+            EmitQuadH(acc, x, z, cx + 0.55f * s, 2.4f * s,
+                new Color(leaf, 0.9f));
         }
         else if (variant == 1)
         {
-            EmitBlob(acc, x, gy + trunkH + 0.9f * s, z,
-                0.78f * s, 0.85f * s, 0.78f * s, leaf, seed);
-            EmitBlob(acc, x, gy + trunkH + 2.1f * s, z,
-                0.64f * s, 0.8f * s, 0.64f * s, leaf, seed + 11);
-            EmitBlob(acc, x, gy + trunkH + 3.2f * s, z,
-                0.44f * s, 0.65f * s, 0.44f * s, leaf, seed + 22);
+            // тополь пирамидальный: узкая высокая крона
+            float y0 = cx - 0.35f * s, y1 = cx + 3.3f * s;
+            EmitQuadV(acc, x, z, y0, y1, 1.9f * s, 0f, new Color(leaf, 0.5f));
+            EmitQuadV(acc, x, z, y0, y1, 1.9f * s, 60f, new Color(leaf, 0.75f));
+            EmitQuadV(acc, x, z, y0, y1, 1.9f * s, 120f, new Color(leaf, 1f));
+            EmitQuadH(acc, x, z, cx + 1.6f * s, 1.3f * s,
+                new Color(leaf, 0.9f));
         }
         else
         {
+            // сосна: крест + ярусы-юбки, темнее
             var dark = leaf.Darkened(0.3f);
-            EmitBlob(acc, x, gy + trunkH + 0.55f * s, z,
-                1.2f * s, 0.8f * s, 1.2f * s, dark, seed);
-            EmitBlob(acc, x, gy + trunkH + 1.45f * s, z,
-                0.9f * s, 0.7f * s, 0.9f * s, dark, seed + 11);
-            EmitBlob(acc, x, gy + trunkH + 2.3f * s, z,
-                0.55f * s, 0.6f * s, 0.55f * s, dark, seed + 22);
+            float y0 = cx - 0.3f * s, y1 = cx + 3.4f * s;
+            EmitQuadV(acc, x, z, y0, y1, 2.5f * s, 0f, new Color(dark, 0.5f));
+            EmitQuadV(acc, x, z, y0, y1, 2.5f * s, 90f, new Color(dark, 1f));
+            EmitQuadH(acc, x, z, cx + 0.7f * s, 2.2f * s, new Color(dark, 0.5f));
+            EmitQuadH(acc, x, z, cx + 1.7f * s, 1.7f * s, new Color(dark, 0.75f));
+            EmitQuadH(acc, x, z, cx + 2.6f * s, 1.1f * s, new Color(dark, 0.95f));
         }
     }
 
