@@ -5138,9 +5138,24 @@ void fragment() {
                         MathF.Max(0.25f, span * 0.02f), wireCol, segs: 4);
                     spans++;
                 }
-                if (polesStreet < 3)
-                    GD.Print($"[power] уличная опора {polesStreet}: " +
-                             $"({pts[i].x:F0},{gy:F0},{pts[i].z:F0}) {hw}");
+                // v0.32 (Ф9.8): процедурная мебель у опор — в OSM Ейска
+                // bench/урн почти нет (16 shelter на всю сцену)
+                float dr = Hash01(w.Id + (long)i, 55);
+                if (dr < 0.4f)
+                {
+                    string cat = dr < 0.18f ? "bench"
+                        : dr < 0.30f ? "waste_basket" : "waste_disposal";
+                    float side = Hash01(w.Id + i * 3, 56) < 0.5f ? 1f : -1f;
+                    var rs = RoadSpec.Parse(w.Tags, hw);
+                    float edge = rs.FullWidth / 2f + 1.4f;
+                    var rot = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            MathF.Atan2(-dir.Y, dir.X))
+                        .Translated(new Vector3(
+                            pts[i].x - dir.Y * side * edge, gy,
+                            pts[i].z + dir.X * side * edge));
+                    AddPoi(res, cat, false, rot, new Color(1, 1, 1));
+                }
                 pinsPrev = pins;
                 polesStreet++;
             }
