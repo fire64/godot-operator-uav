@@ -49,6 +49,8 @@ public static class OsmMeshBuilder
         public List<ChunkOut> BuildingChunks, RoadChunks, BarrierChunks;
         public int PowerPoleCount, PowerSpanCount;
         public List<Vector3> LampHeads = new();   // головки фонарей (Ф5.3)
+        public List<Vector3> ChimneyTops = new(); // верха труб (v0.36: дым)
+        public int RoadLampCount;                 // фонари lit=yes (v0.36)
         public List<PoiGroup> Poi = new();
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
@@ -64,7 +66,7 @@ public static class OsmMeshBuilder
         public List<(List<P2> Ring, float MinX, float MinZ,
             float MaxX, float MaxZ)> LanduseRings = new();
         public string Summary =>
-            $"зданий:{BuildingCount} дорог:{RoadCount} вода:{WaterCount} " +
+            $"зданий:{BuildingCount} дорог:{RoadCount} вода:{WaterCount} фонари-lit:{RoadLampCount}  " +
             $"окна-ряды:{OsmMeshBuilder.WinRowsTotal} " +
             $"ландшафт:{LanduseCount} барьеры:{BarrierCount} | мультиполигонов:{MultipolygonCount} " +
             $"мостов:{Bridges} тоннелей-пропущено:{TunnelsSkipped} " +
@@ -730,6 +732,11 @@ void fragment() {
                 foreach (var run in runs)
                 {
                     BuildRibbonRun(run, st, grid, rAcc, res, true, bridge);
+                    // v0.36: lit=yes — процедурные фонари вдоль дороги
+                    if (!bridge &&
+                        w.Tags.GetValueOrDefault("lit") is "yes" or "true" or "1")
+                        EmitRoadLamps(run, rspec.FullWidth / 2f, grid,
+                            barAcc, res);
                     if (!bridge)
                     {
                         // v0.29: гравийная обочина по краям улиц жилой
@@ -1132,7 +1139,7 @@ void fragment() {
                     barAcc.SetMaterial(mmN == "chimney"
                         ? "barriersurface/brick" : "barriersurface/metal");
                     EmitManMadeNode(mmN, (float)nx, (float)nz, lineDir,
-                        grid, barAcc, TagHeight(n.Tags));
+                        grid, barAcc, TagHeight(n.Tags), res);
                     Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "man_made");
                     if (mmN == "storage_tank") res.TankCount++;
                     else res.ServiceCount++;
@@ -1765,7 +1772,7 @@ void fragment() {
 
         // v0.22: дверь на самом длинном крае (высотные башни — тоже).
         if (height > 2.4f)
-            AddDoor(acc, outer, wallBottom, center);
+            AddDoor(acc, outer, wallBottom, center, topY);
 
         // Кровля: формы roof:shape — только для простых 4-угольников без
         // дырок (сложные контуры → плоская крыша, ухищрения не масштабируем).
@@ -2038,7 +2045,7 @@ void fragment() {
     /// <summary>Дверь на самом длинном крае здания: тёмная панель +
     /// светлая наличник (рама). Точка входа из OSM — v0.23.</summary>
     private static void AddDoor(Acc acc, List<P2> ring, float baseY,
-        P2 center)
+        P2 center, float topY)
     {
         int n = ring.Count;
         int best = -1;
@@ -2070,9 +2077,13 @@ void fragment() {
         float t = bl / 2 - dw / 2;
         var c0 = a0 + dir * t;
         var c1 = a0 + dir * (t + dw);
-        // земля ≈ baseY + 1 м (стены утоплены в рельеф на 1 м)
-        float gy = baseY + 1.35f;
-        float y1 = gy + 2.0f;
+        // v0.36: земля ≈ baseY + 1.1 м; дверь не выше стены — верх на
+        // 0.3 м ниже topY, у низких одноэтажек дверь укорачивается
+        // (мин 1.4 м, ниже — не рисуем: торчала над крышей, скрин теста)
+        float gy = baseY + 1.1f;
+        float dh = MathF.Min(2.0f, (topY - 0.3f) - gy);
+        if (dh < 1.4f) return;
+        float y1 = gy + dh;
         acc.SetMaterial("buildingwindow/frame");
         var e0 = c0 - dir * 0.10f;
         var e1 = c1 + dir * 0.10f;
@@ -4706,7 +4717,8 @@ void fragment() {
 
     /// <summary>Точечные man_made-объекты порта и города.</summary>
     private static void EmitManMadeNode(string kind, float cx, float cz,
-        Vector2 lineDir, TerrainData grid, Acc acc, float heightIn = 0f)
+        Vector2 lineDir, TerrainData grid, Acc acc, float heightIn = 0f,
+        Result res = null)
     {
         float gy = grid.SampleClamped(cx, cz);
         var across = new Vector2(-lineDir.Y, lineDir.X);
@@ -4765,6 +4777,8 @@ void fragment() {
             case "chimney":
                 EmitCylinder(acc, cx, cz, 1.3f, 1.0f, gy - 0.3f, gy + h,
                     ChimneyColor, 10, 1.2f);
+                // v0.36: верх трубы — точка эмиттера дыма (Main)
+                res?.ChimneyTops.Add(new Vector3(cx, gy + h + 0.15f, cz));
                 break;
             case "tower":
                 EmitBar(grid, acc, cx, cz, across, 1.4f, 1.4f,
@@ -5406,23 +5420,14 @@ void fragment() {
         string hw = tags.GetValueOrDefault("highway");
         if (hw == "street_lamp")
         {
-            barAcc.SetMaterial("barriersurface/metal");
-            var gray = new Color(0.30f, 0.31f, 0.33f);
-            var lamp = new Color(0.85f, 0.82f, 0.70f);
-            var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
-            // v0.33 (Ф6): height узла фонаря (дефолт 6 м)
+            // v0.33 (Ф6): height узла фонаря (дефолт 6 м); v0.36 —
+            // геометрия вынесена в EmitStreetLamp (общая с lit=yes)
             float lh = TagHeight(tags);
             if (lh <= 0) lh = 6f;
             lh = Math.Clamp(lh, 3f, 14f);
-            EmitRod(barAcc, new Vector3(x, gy - 0.2f, z),
-                new Vector3(x, gy + lh, z), 0.07f, gray);
-            EmitRod(barAcc, new Vector3(x, gy + lh - 0.2f, z),
-                new Vector3(x + dir.X * 0.9f, gy + lh - 0.2f,
-                    z + dir.Y * 0.9f), 0.05f, gray);
-            EmitBar(grid, barAcc, x + dir.X * 0.9f, z + dir.Y * 0.9f, dir,
-                0.20f, 0.09f, lh - 0.45f, lh - 0.15f, lamp);
-            res.LampHeads.Add(new Vector3(x + dir.X * 0.9f, gy + lh - 0.3f,
-                z + dir.Y * 0.9f));
+            var dirL = lineDir.LengthSquared() > 1e-8f
+                ? lineDir : Vector2.Right;
+            EmitStreetLamp(barAcc, grid, x, z, gy, dirL, res, lh);
             res.PoiCount++;
             return;
         }
@@ -5531,6 +5536,60 @@ void fragment() {
             float sg = grid.SampleClamped(sx, sz);
             EmitRod(acc, new Vector3(sx, sg - 0.2f, sz),
                 new Vector3(sx, sg + 1.6f, sz), 0.06f, red);
+        }
+    }
+
+    /// <summary>v0.36: уличный фонарь — столб + кронштейн + головка;
+    /// головка в LampHeads для ночного режима. Общий для узлов
+    /// highway=street_lamp и дорог lit=yes.</summary>
+    private static void EmitStreetLamp(Acc acc, TerrainData grid,
+        float x, float z, float gy, Vector2 dir, Result res, float h)
+    {
+        acc.SetMaterial("barriersurface/metal");
+        var gray = new Color(0.30f, 0.31f, 0.33f);
+        var lamp = new Color(0.85f, 0.82f, 0.70f);
+        if (dir.LengthSquared() < 1e-8f) dir = Vector2.Right;
+        EmitRod(acc, new Vector3(x, gy - 0.2f, z),
+            new Vector3(x, gy + h, z), 0.07f, gray);
+        EmitRod(acc, new Vector3(x, gy + h - 0.2f, z),
+            new Vector3(x + dir.X * 0.9f, gy + h - 0.2f,
+                z + dir.Y * 0.9f), 0.05f, gray);
+        EmitBar(grid, acc, x + dir.X * 0.9f, z + dir.Y * 0.9f, dir,
+            0.20f, 0.09f, h - 0.45f, h - 0.15f, lamp);
+        res.LampHeads.Add(new Vector3(x + dir.X * 0.9f, gy + h - 0.3f,
+            z + dir.Y * 0.9f));
+    }
+
+    /// <summary>v0.36: фонари вдоль дороги с тегом lit=yes — шаг 35 м,
+    /// стороны чередуются, столб у кромки полотна (half + 0.7 м).</summary>
+    private static void EmitRoadLamps(List<Vector3> run, float half,
+        TerrainData grid, Acc barAcc, Result res)
+    {
+        const float step = 35f;
+        float next = step * 0.5f;
+        float cum = 0f;
+        for (int i = 0; i + 1 < run.Count; i++)
+        {
+            float ax = run[i].X, az = run[i].Z;
+            float bx = run[i + 1].X, bz = run[i + 1].Z;
+            float dx = bx - ax, dz = bz - az;
+            float len = MathF.Sqrt(dx * dx + dz * dz);
+            if (len < 1e-4f) continue;
+            var dir = new Vector2(dx / len, dz / len);
+            var perp = new Vector2(-dir.Y, dir.X);
+            while (next <= cum + len)
+            {
+                float t = next - cum;
+                float x = ax + dx * t, z = az + dz * t;
+                bool left = ((int)(next / step) & 1) == 0;
+                float off = (left ? 1f : -1f) * (half + 0.7f);
+                float lx = x + perp.X * off, lz = z + perp.Y * off;
+                EmitStreetLamp(barAcc, grid, lx, lz,
+                    grid.SampleClamped(lx, lz), dir, res, 6f);
+                res.RoadLampCount++;
+                next += step;
+            }
+            cum += len;
         }
     }
 

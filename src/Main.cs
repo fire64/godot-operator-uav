@@ -73,6 +73,7 @@ public partial class Main : Node3D
     private static readonly string SceneLoadDir =
         NormSceneDir(SysEnv("GOR_SCENE_LOAD", ""));          // Ф5.2
     private readonly List<Vector3> _cachedLamps = new();
+    private readonly List<Vector3> _cachedChimneys = new(); // v0.36: дым
     private int _cachedLabels;
     private double _westRef, _eastRef, _northRef, _southRef;
     private string _shotDirRef;
@@ -445,6 +446,14 @@ public partial class Main : Node3D
             GD.Print($"[9b] ночной режим: источников света {nl}");
         }
 
+        // v0.36: дым из труб man_made=chimney — CpuParticles3D
+        // (симуляция на CPU, работает и на llvmpipe), до 80 эмиттеров
+        var chimTops = sceneLoaded
+            ? _cachedChimneys
+            : osmMeshes?.ChimneyTops ?? new List<Vector3>();
+        int smokeN = AddChimneySmoke(chimTops);
+        if (smokeN > 0) GD.Print($"[9c] дым труб: эмиттеров {smokeN}");
+
         // Диагностика: простой красный плоский меш над центром ландшафта
         if (EnvS("GOR_TESTPLANE", "0") == "1")
         {
@@ -753,11 +762,18 @@ public partial class Main : Node3D
                 var grassCenters = new List<(float x, float z)>();
                 string gpS = EnvS("GOR_POSE", "");
                 var gp = gpS.Split(',');
+                Vector3 gcenter = center + poseShift;
                 if (gp.Length >= 2 &&
                     float.TryParse(gp[0], System.Globalization.CultureInfo.InvariantCulture, out float gpx) &&
                     float.TryParse(gp[1], System.Globalization.CultureInfo.InvariantCulture, out float gpz))
                     grassCenters.Add((gpx, gpz));
-                Vector3 gcenter = center + poseShift;
+                else if (!grassLowViews)
+                {
+                    // v0.36: свободный полёт без GOR_POSE — трава вокруг
+                    // центра сцены (раньше список центров оставался пуст
+                    // и слой не строился — «трава не растёт»)
+                    grassCenters.Add((gcenter.X, gcenter.Z));
+                }
                 // аэро-пресеты (высота ≥250 м) траву всё равно не видят —
                 // не тратим бюджет; при GOR_LOW_VIEWS=1 пресеты становятся
                 // уличными и нуждаются.
@@ -2421,6 +2437,10 @@ public partial class Main : Node3D
                 .Select(p => (object)new[]
                     { (double)p.X, (double)p.Y, (double)p.Z })
                 .ToList();
+            var chimArr = res.ChimneyTops
+                .Select(p => (object)new[]
+                    { (double)p.X, (double)p.Y, (double)p.Z })
+                .ToList();
             var meta = new Dictionary<string, object>
             {
                 ["version"] = 1,
@@ -2430,6 +2450,7 @@ public partial class Main : Node3D
                 ["nodes"] = nodes,
                 ["labels"] = labelsArr,
                 ["lamps"] = lampsArr,
+                ["chimneys"] = chimArr,
             };
             File.WriteAllText($"{g}/meta.json",
                 JsonSerializer.Serialize(meta));
@@ -2563,6 +2584,12 @@ public partial class Main : Node3D
                         (float)l[0].GetDouble(),
                         (float)l[1].GetDouble(),
                         (float)l[2].GetDouble()));
+            if (meta.TryGetProperty("chimneys", out var chim))
+                foreach (var c in chim.EnumerateArray())
+                    _cachedChimneys.Add(new Vector3(
+                        (float)c[0].GetDouble(),
+                        (float)c[1].GetDouble(),
+                        (float)c[2].GetDouble()));
             GD.Print($"[7] кеш сцены {dir}: меш-узлов {meshN}, " +
                      $"POI {poiN}, подписей {_cachedLabels}");
             return meshN > 0;
@@ -2600,6 +2627,64 @@ public partial class Main : Node3D
                 ShadowEnabled = false,
             });
             if (++n >= 150) break;
+        }
+        return n;
+    }
+
+    /// <summary>v0.36: дым из труб (man_made=chimney) — CpuParticles3D:
+    /// симуляция на CPU (llvmpipe-совместимо), квады-билборды с
+    /// градиентом альфы; до 80 эмиттеров, видны до 700 м.</summary>
+    private int AddChimneySmoke(List<Vector3> tops)
+    {
+        if (tops == null || tops.Count == 0) return 0;
+        var parent = new Node3D { Name = "osm_chimney_smoke" };
+        AddChild(parent);
+        var ramp = new Gradient
+        {
+            Colors = new[]
+            {
+                new Color(0.82f, 0.82f, 0.85f, 0.30f),
+                new Color(0.75f, 0.75f, 0.80f, 0.12f),
+                new Color(0.70f, 0.70f, 0.75f, 0f),
+            },
+            Offsets = new[] { 0f, 0.55f, 1f },
+        };
+        var curve = new Curve();
+        curve.AddPoint(new Vector2(0f, 0.35f));
+        curve.AddPoint(new Vector2(1f, 1.8f));
+        var mat = new StandardMaterial3D
+        {
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            BillboardMode = BaseMaterial3D.BillboardModeEnum.Enabled,
+            VertexColorUseAsAlbedo = true,
+        };
+        int n = 0;
+        foreach (var p in tops)
+        {
+            if (n >= 80) break;
+            var ps = new CpuParticles3D
+            {
+                Position = p,
+                Amount = 18,
+                Lifetime = 8f,
+                Mesh = new QuadMesh { Size = new Vector2(1.6f, 1.6f) },
+                EmissionShape = CpuParticles3D.EmissionShapeEnum.Sphere,
+                EmissionSphereRadius = 0.35f,
+                Direction = new Vector3(0, 1, 0),
+                Spread = 10f,
+                Gravity = new Vector3(0.30f, 1.05f, 0.06f),
+                InitialVelocityMin = 0.5f,
+                InitialVelocityMax = 1.0f,
+                ScaleAmountMin = 0.35f,
+                ScaleAmountMax = 0.75f,
+                ScaleAmountCurve = curve,
+                ColorRamp = ramp,
+                MaterialOverride = mat,
+                VisibilityRangeEnd = 700f,
+            };
+            parent.AddChild(ps);
+            n++;
         }
         return n;
     }
