@@ -632,14 +632,34 @@ void fragment() {
                     rspec.Layer <= -1 ? -0.4f : rspec.Lift,  // layer=-1 (Ф4.2)
                     rspec.InclineSm);
                 int s = rAcc.VertCount;
-                rAcc.SetMaterial("roadsurface/" + rspec.SurfaceKey);
+                // v0.29: изношенный асфальт с трещинами/заплатками —
+                // ~45% дорог по hash (детерминировано по way id)
+                string surfKey = rspec.SurfaceKey;
+                if (surfKey == "asphalt" && Hash01(w.Id, 71) < 0.45f)
+                    surfKey = "asphalt_worn";
+                rAcc.SetMaterial("roadsurface/" + surfKey);
                 foreach (var run in runs)
                 {
                     BuildRibbonRun(run, st, grid, rAcc, res, true, bridge);
                     if (!bridge)
                     {
-                        // Тротуары по sidewalk / sidewalk:both|left|right.
+                        // v0.29: гравийная обочина по краям улиц жилой
+                        // зоны без тротуара (пыльные края как в эталоне)
                         float half = rspec.FullWidth / 2f;
+                        bool urban = hw is "residential" or "unclassified"
+                            or "living_street" or "service" or "tertiary"
+                            or "secondary" or "primary" or "track";
+                        if (urban)
+                        {
+                            rAcc.SetMaterial(Hash01(w.Id, 93) < 0.5f
+                                ? "roadsurface/gravel" : "roadsurface/dirt");
+                            if (!rspec.SidewalkLeft)
+                                BuildShoulderRun(run, 1, half, 0.45f,
+                                    rspec.Lift, grid, rAcc);
+                            if (!rspec.SidewalkRight)
+                                BuildShoulderRun(run, -1, half, 0.45f,
+                                    rspec.Lift, grid, rAcc);
+                        }
                         rAcc.SetMaterial("roadsurface/concrete");
                         if (rspec.SidewalkLeft)
                             BuildSidewalkRun(run, 1, half, rspec.SwLeftWidth,
@@ -3038,11 +3058,15 @@ void fragment() {
             var b = c[i + 1];
             var dir = b - a;
             if (dir.LengthSquared() < 1e-8f) continue;
+            // v0.29: потёртость — яркость 0.55..0.95 по hash сегмента
+            float wear = 0.55f + 0.40f * Hash01(
+                (long)(a.X * 7 + a.Z * 13), 5);
+            var c2 = new Color(col.R * wear, col.G * wear, col.B * wear);
             dir = dir.Normalized();
             var perp = new Vector3(-dir.Z, 0, dir.X) *
                 RoadSpec.MarkingHalfWidth;
-            acc.TriUpN(a - perp, b - perp, b + perp, col);
-            acc.TriUpN(a - perp, b + perp, a + perp, col);
+            acc.TriUpN(a - perp, b - perp, b + perp, c2);
+            acc.TriUpN(a - perp, b + perp, a + perp, c2);
         }
     }
 
@@ -3128,6 +3152,40 @@ void fragment() {
     /// <summary>Тротуар: полоса вдоль дороги на стороне side (+1 лево,
     /// −1 право) от кромки проезда (halfRoad) наружу шириной width;
     /// приподнята на 0.12 м, с бордюром-ступенькой у проезда.</summary>
+    /// <summary>Обочина (v0.29): полоса без бордюра-ступеньки,
+    /// чуть ниже кромки проезда — пыльные края.</summary>
+    private static void BuildShoulderRun(List<Vector3> pts, int side,
+        float halfRoad, float width, float lift, TerrainData grid, Acc acc)
+    {
+        int m = pts.Count;
+        if (m < 2 || width <= 0.05f) return;
+        float shLift = lift - 0.02f;
+        var inner = new Vector3[m];
+        var outer = new Vector3[m];
+        for (int i = 0; i < m; i++)
+        {
+            Vector3 prev = pts[Math.Max(i - 1, 0)];
+            Vector3 next = pts[Math.Min(i + 1, m - 1)];
+            var dir = next - prev;
+            if (dir.LengthSquared() < 1e-8f) dir = Vector3.Forward;
+            dir = dir.Normalized();
+            var perp = new Vector3(-dir.Z, 0, dir.X);
+            Vector3 pin = pts[i] + perp * (side * halfRoad);
+            Vector3 pout = pts[i] + perp * (side * (halfRoad + width));
+            pin.Y = grid.SampleClamped(pin.X, pin.Z) + shLift;
+            pout.Y = grid.SampleClamped(pout.X, pout.Z) + shLift;
+            inner[i] = pin;
+            outer[i] = pout;
+        }
+        for (int i = 0; i < m - 1; i++)
+        {
+            acc.TriUpN(inner[i], inner[i + 1], outer[i + 1],
+                RoadSpec.SidewalkColor);
+            acc.TriUpN(inner[i], outer[i + 1], outer[i],
+                RoadSpec.SidewalkColor);
+        }
+    }
+
     private static void BuildSidewalkRun(List<Vector3> pts, int side,
         float halfRoad, float width, float lift, TerrainData grid, Acc acc)
     {
