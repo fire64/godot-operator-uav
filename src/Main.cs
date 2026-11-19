@@ -780,9 +780,13 @@ public partial class Main : Node3D
                     float.TryParse(pp[2], System.Globalization.CultureInfo.InvariantCulture, out float pyaw_))
                 {
                     float ph = pp.Length >= 4 && float.TryParse(pp[3], System.Globalization.CultureInfo.InvariantCulture, out float phh) ? phh : 18f;
+                    // v0.25.1: 5-й параметр — pitch вниз (градусы, минус =
+                    // вниз). Эталонный фотореалистичный ракурс снят с
+                    // наклоном ~16°, без него кадр «половина неба».
+                    float ppitch = pp.Length >= 5 && float.TryParse(pp[4], System.Globalization.CultureInfo.InvariantCulture, out float pit) ? pit : -8f;
                     float gy = grid.SampleClamped(px_, pz_);
                     _camera.Position = new Vector3(px_, gy + ph, pz_);
-                    _camera.RotationDegrees = new Vector3(0, pyaw_, 0);
+                    _camera.RotationDegrees = new Vector3(ppitch, pyaw_, 0);
                     await WaitFrames(3);
                     GD.Print($"[cam] pose_custom: pos={_camera.GlobalPosition} yaw={pyaw_} ground={gy:F1}");
                     await CaptureTo(Path.Combine(shotDir, "pose_custom.png"));
