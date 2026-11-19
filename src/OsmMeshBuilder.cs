@@ -118,12 +118,95 @@ public static class OsmMeshBuilder
         // v0.26: кроны деревьев — alpha-квады с текстурой листвы и
         // ветром (шейдер, sway-weight в COLOR.a, тон в COLOR.rgb)
         if (matPath.StartsWith("tree/leaves_")) return LeavesMat(matPath);
+        // v0.30 (Ф9.6): вода — процедурные нормали волн + fresnel;
+        // пена у кромки — мерцающий alpha-discard
+        if (matPath == "sea") return WaterMat();
+        if (matPath == "sea/foam") return FoamMat();
         if (MatCache.TryGetValue(matPath, out Material m)) return m;
         string path = "res://materials/" + matPath + ".tres";
         if (ResourceLoader.Exists(path))
             m = GD.Load<Material>(path);
         if (m == null) m = FallbackMat();   // headless/без импорта текстур
         MatCache[matPath] = m;
+        return m;
+    }
+
+    private const string WaterShader = @"
+shader_type spatial;
+render_mode cull_disabled;
+
+uniform vec3 deep_col : source_color = vec3(0.14, 0.21, 0.24);
+uniform vec3 sky_col : source_color = vec3(0.40, 0.52, 0.66);
+
+varying vec3 v_wpos;
+varying vec3 v_col;
+
+void vertex() {
+    v_col = COLOR.rgb;
+    vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+    wpos.y += sin(wpos.x * 0.9 + TIME * 1.6) * 0.03
+            + sin(wpos.z * 1.3 + TIME * 2.1) * 0.025;
+    VERTEX.y += sin(wpos.x * 0.9 + TIME * 1.6) * 0.03
+              + sin(wpos.z * 1.3 + TIME * 2.1) * 0.025;
+    v_wpos = wpos;
+}
+
+void fragment() {
+    float t = TIME;
+    float dx = 0.05 * cos(v_wpos.x * 1.1 + t * 1.7)
+             + 0.03 * cos((v_wpos.x + v_wpos.z) * 2.3 - t * 2.4);
+    float dz = 0.05 * cos(v_wpos.z * 1.4 + t * 1.3)
+             + 0.03 * cos((v_wpos.x - v_wpos.z) * 2.7 + t * 2.0);
+    vec3 N = normalize(vec3(dx, 1.0, dz));
+    float fres = pow(1.0 - clamp(dot(normalize(N), VIEW), 0.0, 1.0), 3.0);
+    vec3 base = deep_col * (0.85 + 0.3 * v_col.r);
+    ALBEDO = mix(base, sky_col, fres * 0.32);
+    ROUGHNESS = 0.32;
+    METALLIC = 0.02;
+    NORMAL = normalize((VIEW_MATRIX * vec4(N, 0.0)).xyz);
+}
+";
+
+    private const string FoamShader = @"
+shader_type spatial;
+render_mode cull_disabled;
+
+varying vec3 v_wpos;
+
+void vertex() {
+    v_wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+    VERTEX.y += 0.02;
+}
+
+void fragment() {
+    // мерцающая пена: дырки по процедурному шуму + дрейф полосы
+    float n = fract(sin(dot(floor(v_wpos.xz * 2.0),
+        vec2(12.9898, 78.233))) * 43758.5453);
+    float drift = sin(v_wpos.x * 0.35 + TIME * 1.2)
+                * cos(v_wpos.z * 0.4 + TIME * 0.9);
+    float a = n * 0.55 + 0.45 * (0.5 + 0.5 * drift);
+    if (a < 0.42) discard;
+    ALBEDO = vec3(0.88, 0.91, 0.93);
+    ROUGHNESS = 0.8;
+    ALPHA = 1.0;
+}
+";
+
+    private static readonly Dictionary<string, Material> _waterMats = new();
+
+    private static Material WaterMat()
+    {
+        if (_waterMats.TryGetValue("sea", out Material m)) return m;
+        m = new ShaderMaterial { Shader = new Shader { Code = WaterShader } };
+        _waterMats["sea"] = m;
+        return m;
+    }
+
+    private static Material FoamMat()
+    {
+        if (_waterMats.TryGetValue("foam", out Material m)) return m;
+        m = new ShaderMaterial { Shader = new Shader { Code = FoamShader } };
+        _waterMats["foam"] = m;
         return m;
     }
 
@@ -3968,6 +4051,90 @@ void fragment() {
     /// max(рельеф, 0) + 0.15 м — над дном залива плоско, над лиманом
     /// следует его рельефу, пляжи (landuse +0.45) остаются выше.
     /// Ступень 2 см между кольцами против z-fight на общих дугах.</summary>
+    /// <summary>Пена у кромки воды (полосы вдоль уреза, на суше
+    /// скрыты терреином) и брёвна-плавник на берегу.</summary>
+    private static void EmitCoastProps(List<P2> ring, TerrainData grid,
+        Acc acc, float lift)
+    {
+        // v0.30: пена отложена — без depth-fade полосы попадают на дамбы
+        // салин и рамочные дуги («крап» по воде на llvmpipe). Возврат в
+        // v0.33+ вместе с depth-texture фичей.
+        return;
+        // пена/плавник только у эталонной позы (GOR_POSE=x,z,...): салины
+        // с дамбами дают крап по всей воде, если не ограничить радиус
+        float fx = float.NaN, fz = float.NaN;
+        var fp = System.Environment.GetEnvironmentVariable("GOR_POSE");
+        if (!string.IsNullOrEmpty(fp))
+        {
+            var fpp = fp.Split(',');
+            if (fpp.Length >= 2 &&
+                float.TryParse(fpp[0], System.Globalization.CultureInfo
+                    .InvariantCulture, out fx) &&
+                float.TryParse(fpp[1], System.Globalization.CultureInfo
+                    .InvariantCulture, out fz))
+            { }
+        }
+        acc.SetMaterial("sea/foam");
+        var foamCol = new Color(1f, 1f, 1f);
+        float y = lift + 0.07f;
+        for (int i = 0; i + 1 < ring.Count; i++)
+        {
+            var a = ring[i];
+            var b = ring[i + 1];
+            float dx = (float)(b.X - a.X), dz = (float)(b.Z - a.Z);
+            float len = MathF.Sqrt(dx * dx + dz * dz);
+            if (len < 1e-3f) continue;
+            // пена только на реальном урезе воды: вершины у кромки
+            // низкие (рамочные дуги кольца идут по суше — скип)
+            float ga = grid.SampleClamped((float)a.X, (float)a.Z);
+            float gb = grid.SampleClamped((float)b.X, (float)b.Z);
+            // пена только у НАСТОЯЩЕГО уреза: суша (0..0.9) с одной
+            // стороны + глубокая вода (<-0.8) с другой. Дамбы салин
+            // и рамочные дуги (обе стороны мелко/глубоко) — скип.
+            if (len > 60f) continue;
+            bool shoreA = ga > -0.3f && ga < 0.9f;
+            bool shoreB = gb > -0.3f && gb < 0.9f;
+            bool deepA = ga < -0.55f, deepB = gb < -0.55f;
+            if (!((shoreA && deepB) || (shoreB && deepA))) continue;
+            float amx = (float)((a.X + b.X) / 2 - fx);
+            float amz = (float)((a.Z + b.Z) / 2 - fz);
+            if (amx * amx + amz * amz > 280f * 280f) continue;
+            float nx = -dz / len, nz = dx / len;
+            void Strip(float off)
+            {
+                var p0 = new Vector3((float)a.X + nx * off, y,
+                        (float)a.Z + nz * off);
+                var p1 = new Vector3((float)b.X + nx * off, y,
+                        (float)b.Z + nz * off);
+                var p2 = new Vector3((float)b.X - nx * off, y,
+                        (float)b.Z - nz * off);
+                var p3 = new Vector3((float)a.X - nx * off, y,
+                        (float)a.Z - nz * off);
+                acc.Tri(p0, Vector3.Up, p1, Vector3.Up, p2, Vector3.Up,
+                    foamCol);
+                acc.Tri(p0, Vector3.Up, p2, Vector3.Up, p3, Vector3.Up,
+                    foamCol);
+            }
+            Strip(0.9f);
+            Strip(2.0f);
+            // брёвна-плавник: выброшанные на берег стволы
+            if (Hash01((long)(a.X * 31 + a.Z * 17), 41) < 0.18f)
+            {
+                acc.SetMaterial(null);
+                var wood = new Color(0.42f, 0.34f, 0.26f);
+                var la = new Vector3((float)a.X + dx * 0.3f, y,
+                        (float)a.Z + dz * 0.3f);
+                var lb = new Vector3((float)a.X + dx * 0.7f, y,
+                        (float)a.Z + dz * 0.7f);
+                float gy = grid.SampleClamped((float)((a.X + b.X) / 2),
+                    (float)((a.Z + b.Z) / 2));
+                la.Y = gy + 0.14f; lb.Y = gy + 0.10f;
+                EmitBar(acc, la, lb, 0.12f, wood);
+                acc.SetMaterial("sea/foam");
+            }
+        }
+    }
+
     private static void BuildSeaArea(List<P2> ring, TerrainData grid,
         Acc acc, Result res, int ringIdx = 0)
     {
@@ -3985,6 +4152,8 @@ void fragment() {
             return;
         }
         float lift = SeaLevelY + ringIdx * 0.02f;
+        // v0.30 (Ф9.6): пена у кромки + брёвна-плавник на берегу
+        EmitCoastProps(ring, grid, acc, lift);
         var tris = PolyMath.Triangulate(ring, null, out var verts);
         float SeaY(int i)
         {
