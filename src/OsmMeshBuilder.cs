@@ -396,7 +396,9 @@ void fragment() {
         if (bufs.Count == 0) return null;
         int grid = 8;
         float cell = extent / grid;
-        var cells = new Dictionary<(int, int), List<ChunkBuf>>();
+        // v0.35 (Ф7.6): окна (стекло/рамы) — в СВОИ чанки: у их узлов
+        // RangeEnd 800 м — за 800 м стены видны, окна исчезают (LOD).
+        var cells = new Dictionary<(int, int, bool), List<ChunkBuf>>();
         foreach (var kv in bufs)
         {
             // "_plain" (разметка) — тоже рендерим: vertex-color материал.
@@ -405,13 +407,14 @@ void fragment() {
             var N = kv.Value.N;
             var C = kv.Value.C;
             var UV = kv.Value.Uv;
+            bool win = kv.Key.StartsWith("buildingwindow");
             for (int t = 0; t + 2 < V.Count; t += 3)
             {
                 var cen = (V[t] + V[t + 1] + V[t + 2]) / 3f;
                 int cx = Math.Clamp((int)(cen.X / cell), 0, grid - 1);
                 int cz = Math.Clamp((int)(cen.Z / cell), 0, grid - 1);
-                if (!cells.TryGetValue((cx, cz), out var mats))
-                    cells[(cx, cz)] = mats = new List<ChunkBuf>();
+                if (!cells.TryGetValue((cx, cz, win), out var mats))
+                    cells[(cx, cz, win)] = mats = new List<ChunkBuf>();
                 var buf = mats.Find(m => m.Mat == kv.Key);
                 if (buf == null)
                 {
@@ -452,11 +455,14 @@ void fragment() {
             if (mesh.GetSurfaceCount() == 0) continue;
             var center = new Vector3((kv.Key.Item1 + 0.5f) * cell, 0,
                 (kv.Key.Item2 + 0.5f) * cell);
+            // v0.35 (Ф7.6): оконные чанки скрываются дальше 800 м
+            float range = center.DistanceTo(sceneCen) + diag + 250f;
+            if (kv.Key.Item3) range = MathF.Min(range, 800f);
             list.Add(new ChunkOut
             {
                 Mesh = mesh,
                 Center = center,
-                RangeEnd = center.DistanceTo(sceneCen) + diag + 250f,
+                RangeEnd = range,
             });
         }
         return list.Count > 0 ? list : null;
