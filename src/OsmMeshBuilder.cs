@@ -1885,6 +1885,25 @@ void fragment() {
                     WindowFrameCol);
             }
         }
+        // v0.28 (Ф9.4): подоконники-отливы под окнами (вылет 9.5 см)
+        acc.SetMaterial("buildingwall/concrete");
+        var sillCol = new Color(0.72f, 0.72f, 0.70f);
+        for (int r = 1; r <= rows; r++)
+        {
+            float yc = bottomY + yStep * r;
+            float y0 = yc - wh / 2;
+            for (int k = 0; k < count; k++)
+            {
+                float t = start + k * step;
+                if (t + w > L - 0.3f) continue;
+                var c0 = a0 + dir * t;
+                var c1 = a0 + dir * (t + w);
+                var e0 = c0 - dir * 0.11f;
+                var e1 = c1 + dir * 0.11f;
+                AddStrip(acc, e0, e1, y0 - 0.17f, y0 - 0.10f, n, 0.095f,
+                    sillCol);
+            }
+        }
         // проход 2: стекло — v0.24: часть окон «горит» ночью (glass_lit).
         for (int r = 1; r <= rows; r++)
         {
@@ -5154,6 +5173,9 @@ void fragment() {
         var dark = new Color(0.14f, 0.14f, 0.15f);
         var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
         EmitBar(grid, acc, x, z, dir, 0.55f, 0.12f, 0.2f, 2.2f, dark);
+        // v0.28 (Ф9.4): козырёк над дверью
+        EmitBar(grid, acc, x, z, dir, 0.78f, 0.30f, 2.32f, 2.40f,
+            new Color(0.42f, 0.42f, 0.44f));
     }
 
     /// <summary>Слип (спуск к воде): наклонная бетонная плита.</summary>
