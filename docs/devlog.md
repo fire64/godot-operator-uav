@@ -915,3 +915,20 @@ Selftest OK.
 - Брёвна-плавник: стволы на берегу вдоль кромки (hash 18%, тёмное
   дерево). Волнорезы/молы — барьеры с v0.14.
 Selftest OK.
+
+## v0.31 — Небо и свет (Ф9.7, 2026-11-19)
+
+- Кучевые облака: Y-билборды на шейдере травяного паттерна
+  (cull_disabled, discard 0.38, лёгкий EMISSION), текстура
+  assets/cloud.png (scripts/cloud_texture.py). 9 облаков дальним
+  кольцом вокруг центра + 6 вокруг эталонной позы (с pitch-вниз
+  камерой небо видно узкой полосой — низкое кольцо у позы даёт
+  гарантированные облака в кадре). GOR_CLOUDS=0 — выключить.
+- **Грабли**: StandardMaterial3D+FixedY billboard не отрисовался;
+  первый вариант шейдера облаков имел uniform `tint : source_color
+  = 1.0` (source_color на float) — SHADER ERROR молча убивал
+  материал (все облака невидимы при «успешном» билде). Диагноз —
+  grep SHADER ERROR в логе. Правило: float uniform без source_color.
+- Дымка (GOR_FOG), bloom, тёплый послеполуденный свет (GOR_TIME=15),
+  SSAO/SSR Forward+ — уже в v0.20.
+Selftest OK.

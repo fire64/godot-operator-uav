@@ -843,6 +843,7 @@ public partial class Main : Node3D
         // v0.20: небо/солнце/постобработка вынесены в GfxEnvironment
         // (GOR_GFX=quality|fast, GOR_TIME, GOR_FOG, GOR_SKY, GOR_BLOOM...).
         var (env, sun) = GfxEnvironment.Build(Night, _tonemap, _shadows);
+        GfxEnvironment.AddClouds(this, Night);   // v0.31 (Ф9.7)
         AddChild(new WorldEnvironment { Environment = env });
         AddChild(sun);
         _sunRef = sun;

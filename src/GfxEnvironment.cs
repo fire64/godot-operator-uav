@@ -223,4 +223,143 @@ public static class GfxEnvironment
             vp.ScreenSpaceAA = Viewport.ScreenSpaceAAEnum.Fxaa;
         vp.UseDebanding = true;
     }
+/// <summary>v0.31 (Ф9.7): кучевые облака — Y-билборды с процедурной
+    /// текстурой на высоте 400-560 м вокруг сцены. GOR_CLOUDS=0 — выключить.</summary>
+    private const string CloudShader = @"
+shader_type spatial;
+render_mode unshaded, cull_disabled;
+
+uniform sampler2D tex : source_color, filter_linear_mipmap;
+
+void vertex() {
+    vec3 origin = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    vec2 to_cam = CAMERA_POSITION_WORLD.xz - origin.xz;
+    float cd = length(to_cam);
+    to_cam = cd > 0.001 ? to_cam / cd : vec2(0.0, -1.0);
+    vec2 right = vec2(to_cam.y, -to_cam.x);
+    // Y-билборд: смещение ±0.5 локально; scale придёт через
+    // MODEL_MATRIX сам (в шейдере его не дублируем)
+    VERTEX = vec3(right.x * VERTEX.x, VERTEX.y, right.y * VERTEX.x);
+}
+
+void fragment() {
+    vec4 c = texture(tex, UV);
+    if (c.a < 0.38) discard;
+    ALBEDO = c.rgb;
+    ALPHA = c.a;
+    EMISSION = c.rgb * 0.35;
+}
+";
+
+    private static Mesh CloudQuad()
+    {
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+        var v = new (Vector3 p, Vector2 uv)[]
+        {
+            (new Vector3(-0.5f, -0.5f, 0f), new Vector2(0f, 1f)),
+            (new Vector3(0.5f, -0.5f, 0f), new Vector2(1f, 1f)),
+            (new Vector3(0.5f, 0.5f, 0f), new Vector2(1f, 0f)),
+            (new Vector3(-0.5f, 0.5f, 0f), new Vector2(0f, 0f)),
+        };
+        for (int i = 0; i < v.Length; i++)
+        {
+            st.SetNormal(Vector3.Back);
+            st.SetUV(v[i].uv);
+            st.AddVertex(v[i].p);
+        }
+        st.AddIndex(0); st.AddIndex(1); st.AddIndex(2);
+        st.AddIndex(0); st.AddIndex(2); st.AddIndex(3);
+        return st.Commit();
+    }
+
+    /// <summary>v0.31 (Ф9.7): кучевые облака — Y-билборды на шейдере
+    /// травяного паттерна (StandardMaterial+FixedY в этом билде не
+    /// рендерится). Кольцо вокруг центра сцены + вокруг эталонной позы.
+    /// GOR_CLOUDS=0 — выключить.</summary>
+    public static void AddClouds(Node parent, bool night)
+    {
+        if (night || !Flag("GOR_CLOUDS", "1")) return;
+        string path = ProjectSettings.GlobalizePath("res://assets/cloud.png");
+        var img = Image.LoadFromFile(path);
+        if (img == null)
+        {
+            GD.PrintErr("[clouds] текстура не найдена: ", path);
+            return;
+        }
+        if (!img.HasMipmaps()) img.GenerateMipmaps();
+        var mat = new ShaderMaterial
+        {
+            Shader = new Shader { Code = CloudShader },
+        };
+        mat.SetShaderParameter("tex", ImageTexture.CreateFromImage(img));
+        var quad = CloudQuad();
+
+        float px = float.NaN, pz = float.NaN;
+        var ps = System.Environment.GetEnvironmentVariable("GOR_POSE");
+        if (!string.IsNullOrEmpty(ps))
+        {
+            var pp = ps.Split(',');
+            if (pp.Length >= 2 &&
+                float.TryParse(pp[0], System.Globalization.CultureInfo
+                    .InvariantCulture, out px) &&
+                float.TryParse(pp[1], System.Globalization.CultureInfo
+                    .InvariantCulture, out pz))
+            { }
+        }
+        uint seed = 31177u;
+        float Rnd()
+        {
+            seed = seed * 747796405u + 2891336453u;
+            seed = ((seed >> 15) ^ seed) * 2654435761u;
+            return (seed >> 16) / 65536f;
+        }
+        int made = 0;
+        // дальнее кольцо вокруг центра сцены
+        for (int i = 0; i < 9; i++)
+        {
+            float ang = Rnd() * MathF.Tau + i * 2.4f;
+            float rad = 1500f + Rnd() * 1400f;
+            float x = 1700f + MathF.Cos(ang) * rad;
+            float z = 1700f + MathF.Sin(ang) * rad;
+            float y = 400f + Rnd() * 160f;
+            float size = 200f + Rnd() * 220f;
+            var mm = new MeshInstance3D
+            {
+                Name = $"cloud_{i}",
+                Mesh = quad,
+                MaterialOverride = mat,
+                Position = new Vector3(x, y, z),
+                Scale = new Vector3(size, size * 0.62f, 1f),
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            };
+            parent.AddChild(mm, true);
+            made++;
+        }
+        // кольцо вокруг эталонной позы — гарантированно в кадре
+        if (!float.IsNaN(px))
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                float ang = Rnd() * MathF.Tau;
+                float rad = 320f + Rnd() * 480f;
+                float x = px + MathF.Cos(ang) * rad;
+                float z = pz + MathF.Sin(ang) * rad;
+                float y = 240f + Rnd() * 90f;
+                float size = 130f + Rnd() * 130f;
+                var mm = new MeshInstance3D
+                {
+                    Name = $"cloud_near_{i}",
+                    Mesh = quad,
+                    MaterialOverride = mat,
+                    Position = new Vector3(x, y, z),
+                    Scale = new Vector3(size, size * 0.62f, 1f),
+                    CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                };
+                parent.AddChild(mm, true);
+                made++;
+            }
+        }
+        GD.Print($"[clouds] {made} кучевых облаков");
+    }
 }
