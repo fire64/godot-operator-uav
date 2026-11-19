@@ -47,6 +47,7 @@ public static class OsmMeshBuilder
         public int PoiCount, TreeCount;
         public int CanopyCount, PedAreaCount;
         public List<ChunkOut> BuildingChunks, RoadChunks, BarrierChunks;
+        public int PowerPoleCount, PowerSpanCount;
         public List<Vector3> LampHeads = new();   // головки фонарей (Ф5.3)
         public List<PoiGroup> Poi = new();
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
@@ -1140,6 +1141,9 @@ void fragment() {
 
         res.BuildingsPick = bAcc.Commit();   // единый буфер для пикера
         res.RoadsPick = rAcc.Commit();
+        // v0.27 (Ф9.3): провода — OSM power=line + процедурные уличные
+        // линии вдоль дорог жилой зоны (в OSM Ейска низковольтных нет)
+        BuildPowerLines(osm, frame, extent, grid, barAcc, res);
         res.BarriersPick = barAcc.Commit();
         // Ф5.1: крупные категории — чанковый коммит (отсечение чанков);
         // Ф5.4: чанковая категория НЕ дублирует единый меш (пик памяти).
@@ -4675,6 +4679,230 @@ void fragment() {
             new Vector2(0, 0), new Vector2(1, 0), new Vector2(1, 1));
         acc.Tri(p0, n, p2, n, p3, n, col,
             new Vector2(0, 0), new Vector2(1, 1), new Vector2(0, 1));
+    }
+
+    // ------------------------------------------------------------------
+    // v0.27 (Ф9.3): провода. OSM power=line — порталы 110 кВ с 3
+    // проводами; улицы жилой зоны — деревянные А-опоры с 2 проводами
+    // (процедура: в OSM Ейска низковольтных линий нет, маркер эталона).
+    // ------------------------------------------------------------------
+
+    /// <summary>Брус между двумя точками (ноги опор, траверсы,
+    /// сегменты проводов).</summary>
+    private static void EmitBar(Acc acc, Vector3 a, Vector3 b, float hw,
+        Color col)
+    {
+        var u = b - a;
+        float len = u.Length();
+        if (len < 1e-4f) return;
+        u /= len;
+        var v = MathF.Abs(u.Y) > 0.95f ? Vector3.Right : Vector3.Up;
+        var w = u.Cross(v).Normalized();
+        v = w.Cross(u).Normalized();
+        Vector3 P(Vector3 base0, float dv, float dw) =>
+            base0 + v * dv + w * dw;
+        var corners = new Vector3[8];
+        corners[0] = P(a, -hw, -hw); corners[1] = P(a, hw, -hw);
+        corners[2] = P(a, hw, hw);  corners[3] = P(a, -hw, hw);
+        corners[4] = P(b, -hw, -hw); corners[5] = P(b, hw, -hw);
+        corners[6] = P(b, hw, hw);  corners[7] = P(b, -hw, hw);
+        void Q(int i0, int i1, int i2, int i3)
+        {
+            acc.Tri(corners[i0], Vector3.Up, corners[i1], Vector3.Up,
+                corners[i2], Vector3.Up, col);
+            acc.Tri(corners[i0], Vector3.Up, corners[i2], Vector3.Up,
+                corners[i3], Vector3.Up, col);
+        }
+        Q(0, 1, 5, 4); Q(1, 2, 6, 5); Q(2, 3, 7, 6);
+        Q(3, 0, 4, 7); Q(0, 3, 2, 1); Q(4, 5, 6, 7);
+    }
+
+    /// <summary>Catenary-провод между точками подвеса: полилиния с
+    /// провисом ~2-3% пролёта.</summary>
+    private static void EmitWire(Acc acc, Vector3 a, Vector3 b, float sag,
+        Color col, int segs = 4)
+    {
+        Vector3 prev = a;
+        for (int k = 1; k <= segs; k++)
+        {
+            float t = (float)k / segs;
+            var p = a.Lerp(b, t);
+            p.Y -= sag * 4f * t * (1f - t);
+            EmitBar(acc, prev, p, 0.045f, col);
+            prev = p;
+        }
+    }
+
+    /// <summary>Деревянная А-опора: ноги, траверса поперёк dir,
+    /// изоляторы. Возвращает точки подвеса проводов.</summary>
+    private static List<Vector3> EmitPole(Acc acc, float x, float z,
+        float gy, float h, float armHalf, Vector2 dir, bool topPin)
+    {
+        var wood = new Color(0.62f, 0.53f, 0.43f);
+        var woodDark = new Color(0.52f, 0.44f, 0.35f);
+        var insul = new Color(0.62f, 0.63f, 0.65f);
+        var wire = new Color(0.16f, 0.16f, 0.17f);
+        float lean = h * 0.10f;
+        Vector2 perp = new(-dir.Y, dir.X);
+        // ноги А-рамы
+        var top = new Vector3(x, gy + h, z);
+        EmitBar(acc, new Vector3(x - perp.X * 0.45f, gy - 0.2f,
+                z - perp.Y * 0.45f),
+            new Vector3(top.X - perp.X * lean * 0.2f, top.Y - 0.3f,
+                top.Z - perp.Y * lean * 0.2f),
+            0.11f, wood);
+        EmitBar(acc, new Vector3(x + perp.X * 0.45f, gy - 0.2f,
+                z + perp.Y * 0.45f),
+            new Vector3(top.X + perp.X * lean * 0.2f, top.Y - 0.3f,
+                top.Z + perp.Y * lean * 0.2f),
+            0.11f, wood);
+        // траверса поперёк линии
+        var aL = new Vector3(x - perp.X * armHalf, gy + h - 0.5f,
+                z - perp.Y * armHalf);
+        var aR = new Vector3(x + perp.X * armHalf, gy + h - 0.5f,
+                z + perp.Y * armHalf);
+        EmitBar(acc, aL, aR, 0.07f, woodDark);
+        var pins = new List<Vector3>();
+        if (topPin)
+        {
+            pins.Add(new Vector3(x, gy + h + 0.25f, z));
+            EmitBar(acc, top, new Vector3(x, gy + h + 0.25f, z), 0.05f,
+                woodDark);
+            EmitBar(acc, aL, new Vector3(aL.X, aL.Y + 0.22f, aL.Z),
+                0.05f, insul);
+            EmitBar(acc, aR, new Vector3(aR.X, aR.Y + 0.22f, aR.Z),
+                0.05f, insul);
+            pins.Add(new Vector3(aL.X, aL.Y + 0.22f, aL.Z));
+            pins.Add(new Vector3(aR.X, aR.Y + 0.22f, aR.Z));
+        }
+        else
+        {
+            // уличная: 2 провода на концах траверсы
+            EmitBar(acc, aL, new Vector3(aL.X, aL.Y + 0.15f, aL.Z),
+                0.05f, insul);
+            EmitBar(acc, aR, new Vector3(aR.X, aR.Y + 0.15f, aR.Z),
+                0.05f, insul);
+            pins.Add(new Vector3(aL.X, aL.Y + 0.15f, aL.Z));
+            pins.Add(new Vector3(aR.X, aR.Y + 0.15f, aR.Z));
+        }
+        return pins;
+    }
+
+    private static void BuildPowerLines(OsmData osm, OsmGeoFrame frame,
+        float extent, TerrainData grid, Acc acc, Result res)
+    {
+        var wireCol = new Color(0.16f, 0.16f, 0.17f);
+        int polesHv = 0, polesStreet = 0, spans = 0;
+
+        // --- 1. OSM power=line: порталы + 3 провода ---
+        var hvLines = new List<List<Vector3>>();
+        foreach (var w in osm.Ways)
+        {
+            if (w.Tags == null ||
+                !w.Tags.TryGetValue("power", out string pw) || pw != "line")
+                continue;
+            if (w.Geometry is not { Length: >= 2 }) continue;
+            foreach (var run in ClipToWorldRuns(w.Geometry, frame, extent))
+            {
+                if (run.Count < 2) continue;
+                var pts = new List<Vector3>();
+                foreach (var p in run)
+                    pts.Add(new Vector3(p.X,
+                        grid.SampleClamped(p.X, p.Z), p.Z));
+                hvLines.Add(pts);
+            }
+        }
+        foreach (var pts in hvLines)
+        {
+            var pins0 = new List<List<Vector3>>();
+            for (int i = 0; i < pts.Count; i++)
+            {
+                var p = pts[i];
+                Vector2 dir;
+                if (i == 0) dir = new Vector2(pts[1].X - p.X, pts[1].Z - p.Z);
+                else if (i == pts.Count - 1)
+                    dir = new Vector2(p.X - pts[i - 1].X, p.Z - pts[i - 1].Z);
+                else dir = new Vector2(pts[i + 1].X - pts[i - 1].X,
+                        pts[i + 1].Z - pts[i - 1].Z);
+                if (dir.LengthSquared() < 1e-6f) continue;
+                dir = dir.Normalized();
+                var pins = EmitPole(acc, p.X, p.Z, p.Y, 11.5f, 1.6f, dir,
+                    true);
+                pins0.Add(pins);
+                polesHv++;
+            }
+            for (int i = 1; i < pins0.Count; i++)
+            {
+                float span = pins0[i][0].DistanceTo(pins0[i - 1][0]);
+                float sag = MathF.Max(0.4f, span * 0.025f);
+                for (int k = 0; k < 3; k++)
+                {
+                    EmitWire(acc, pins0[i - 1][k], pins0[i][k], sag, wireCol,
+                        segs: 6);
+                }
+                spans++;
+            }
+        }
+
+        // --- 2. Процедурные уличные линии вдоль дорог жилой зоны ---
+        var streetClasses = new HashSet<string>
+        {
+            "primary", "secondary", "tertiary", "unclassified",
+            "residential", "living_street",
+        };
+        foreach (var w in osm.Ways)
+        {
+            if (w.Tags == null ||
+                !w.Tags.TryGetValue("highway", out string hw) ||
+                !streetClasses.Contains(hw))
+                continue;
+            if (w.Geometry is not { Length: >= 2 }) continue;
+            var pts = new List<(float x, float z)>();
+            foreach (var g in w.Geometry)
+            {
+                var (x, z) = frame.ToWorld(g[0], g[1]);
+                if (x < 0 || z < 0 || x > extent || z > extent) continue;
+                if (grid.SampleClamped(x, z) < -1.2f) continue; // вода
+                pts.Add((x, z));
+            }
+            if (pts.Count < 2) continue;
+            float cum = 0, next = 0;
+            Vector3 last = new(pts[0].x, 0, pts[0].z);
+            var pinsPrev = new List<Vector3>();
+            for (int i = 1; i < pts.Count; i++)
+            {
+                var p = new Vector3(pts[i].x, 0, pts[i].z);
+                cum += p.DistanceTo(last);
+                last = p;
+                if (cum < next) continue;
+                next = cum + 46f;
+                float gy = grid.SampleClamped(pts[i].x, pts[i].z);
+                Vector2 dir = new(pts[i].x - pts[i - 1].x,
+                    pts[i].z - pts[i - 1].z);
+                if (dir.LengthSquared() < 1e-6f) continue;
+                dir = dir.Normalized();
+                var pins = EmitPole(acc, pts[i].x, pts[i].z, gy, 8.6f,
+                    1.15f, dir, false);
+                if (pinsPrev.Count == 2)
+                {
+                    float span = pins[0].DistanceTo(pinsPrev[0]);
+                    EmitWire(acc, pinsPrev[0], pins[0],
+                        MathF.Max(0.25f, span * 0.02f), wireCol, segs: 4);
+                    EmitWire(acc, pinsPrev[1], pins[1],
+                        MathF.Max(0.25f, span * 0.02f), wireCol, segs: 4);
+                    spans++;
+                }
+                if (polesStreet < 3)
+                    GD.Print($"[power] уличная опора {polesStreet}: " +
+                             $"({pts[i].x:F0},{gy:F0},{pts[i].z:F0}) {hw}");
+                pinsPrev = pins;
+                polesStreet++;
+            }
+        }
+        res.PowerPoleCount = polesHv + polesStreet;
+        res.PowerSpanCount = spans;
+        GD.Print($"[power] опор {polesHv} OSM + {polesStreet} уличных, " +
+                 $"пролётов {spans}");
     }
 
     /// <summary>Дерево (v0.23): ствол-цилиндр + крона из блобов вместо
