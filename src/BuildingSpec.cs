@@ -41,6 +41,10 @@ internal static class BuildingSpec
         public float? RoofAngle;           // угол ската, градусы
         public float? RoofDirection;       // азимут, ° (0=N, по часовой)
         public int RoofOrientation;        // 0 — не задано, 1 along, 2 across
+        // v0.38: заданы ли OSM-теги (иначе ApplyVernacular ставит
+        // «народный набор» фасадов/крыш частного сектора)
+        public bool WallTagged;            // building:colour / material
+        public bool RoofTagged;            // roof:colour / roof:material
     }
 
     public const float LevelsPerMeter = 3.2f;
@@ -277,6 +281,7 @@ internal static class BuildingSpec
 
         // --- цвет и материал стен ---
         string wallColRaw = FirstTag(tags, "building:colour", "building:facade:colour", "colour");
+        bool wallTagged = wallColRaw != null;
         if (wallColRaw != null)
         {
             if (TryParseColor(wallColRaw, out Color wc)) sp.WallColor = wc;
@@ -286,6 +291,7 @@ internal static class BuildingSpec
         {
             string mat = FirstTag(tags, "building:material", "building:facade:material",
                 "building:cladding", "wall:material");
+            wallTagged = mat != null;
             if (mat != null)
             {
                 string key = mat.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
@@ -298,6 +304,8 @@ internal static class BuildingSpec
                     NotImplementedLog.Note("wall:material", mat);
             }
         }
+
+        sp.WallTagged = wallTagged;
 
         // --- цвет и материал крыши ---
         bool roofMatExplicit = false;
@@ -323,6 +331,8 @@ internal static class BuildingSpec
                     NotImplementedLog.Note("roof:material", rmat);
             }
         }
+
+        sp.RoofTagged = roofColRaw != null || roofMatExplicit;
 
         // --- форма крыши ---
         string shape = FirstTag(tags, "roof:shape", "building:roof:shape");
@@ -365,6 +375,10 @@ internal static class BuildingSpec
 
         return sp;
     }
+
+    /// <summary>«Домовой» тип здания (частная застройка, v0.38).</summary>
+    public static bool IsHouseLike(string building) =>
+        building != null && HouseLike.Contains(building);
 
     /// <summary>Материал стен → имя текстуры materials/buildingwall/.</summary>
     public static string WallTextureKey(string mat) => mat switch

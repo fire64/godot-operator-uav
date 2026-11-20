@@ -498,7 +498,7 @@ public partial class Main : Node3D
 
             _hint.Text =
                 "ЛКМ — обзор мышью / в прицеле — выделить OSM-объект · ПКМ — снять выделение\n" +
-                "WASD — полёт · Space/C — вверх/вниз · Shift — ускорение · колесо — скорость · N — пешеход/полёт · " +
+                "WASD — полёт · Space/C — вверх/вниз · Shift — ускорение · колесо — скорость · " +
                 "P — скриншот · Esc — отпустить мышь (повторно — выход)";
             _hint.Visible = true;
 
@@ -868,12 +868,6 @@ public partial class Main : Node3D
         // Near 0.5: глубина z-буфера — ~12 см на 1 км (было 24+); разметка,
         // приподнятая на 0.12 м, больше не проваливается под полотно.
         _camera = new FreeFlyCamera { FlyEnabled = _fly, Fov = 70f, Near = 0.5f, Far = 30000f, Current = true };
-        // v0.37: режим пешехода — сэмпл рельефа для уровня глаз 1.7 м;
-        // GOR_PED=1 — старт сразу в пешеходе (и для прогонов с GOR_POSE)
-        var flyCam = (FreeFlyCamera)_camera;
-        flyCam.GroundAt = (x, z) => _gridRef?.SampleClamped(x, z) ?? 0f;
-        if (EnvS("GOR_PED", "0") == "1")
-            flyCam.SetPedestrian(true);
         AddChild(_camera);
 
         var hud = _hud = new CanvasLayer();
@@ -1059,14 +1053,8 @@ public partial class Main : Node3D
         double lon = _westRef + p.X / _extentRef * (_eastRef - _westRef);
         double lat = _northRef - p.Z / _extentRef * (_northRef - _southRef);
         float alt = p.Y - _gridRef.SampleClamped(p.X, p.Z);
-        // v0.37: в пешеходе скорость в км/ч (ходьба 5 / бег 12), высота
-        // над рельефом держится ~1.7 м — видно прямо в HUD
-        var cam = (FreeFlyCamera)_camera;
-        string speedPart = cam.IsPedestrian
-            ? $"пешеход {cam.Speed * 3.6f:F1} км/ч"
-            : $"скорость {cam.Speed:F0} м/с";
-        SetStatus($"{speedPart} · " +
-                  $"высота над рельефом {alt:F1} м · " +
+        SetStatus($"скорость {((FreeFlyCamera)_camera).Speed:F0} м/с · " +
+                  $"высота над рельефом {alt:F0} м · " +
                   $"{Math.Abs(lat):F3}°{(lat >= 0 ? "N" : "S")} " +
                   $"{Math.Abs(lon):F3}°{(lon >= 0 ? "E" : "W")}");
     }

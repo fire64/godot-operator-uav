@@ -756,7 +756,7 @@ void fragment() {
                                 BuildShoulderRun(run, -1, half, 0.45f,
                                     rspec.Lift, grid, rAcc);
                         }
-                        rAcc.SetMaterial("roadsurface/concrete");
+                        rAcc.SetMaterial("roadsurface/prom_slabs");
                         if (rspec.SidewalkLeft)
                             BuildSidewalkRun(run, 1, half, rspec.SwLeftWidth,
                                 rspec.Lift, grid, rAcc);
@@ -1034,6 +1034,16 @@ void fragment() {
                     NotImplementedLog.Skip($"барьер '{bar}': тип не поддержан");
                     continue;
                 }
+                // v0.38: забор без уточнений — 45% профлист
+                // (частный сектор; цвет вшит в текстуру)
+                if (bar == "fence" && spec.MatKey == "wood" &&
+                    !w.Tags.ContainsKey("fence_type") &&
+                    !w.Tags.ContainsKey("material") &&
+                    Hash01(w.Id, 77) < 0.45f)
+                {
+                    spec.MatKey = "proflist";
+                    spec.Color = new Color(1f, 1f, 1f);
+                }
                 var pts = new List<double[]>(w.Geometry);
                 if (pts.Count > 3 && pts[0][0] == pts[^1][0] &&
                     pts[0][1] == pts[^1][1])
@@ -1053,7 +1063,18 @@ void fragment() {
                 if (ring == null) continue;
                 StoreLanduseRing(res, ring);
                 int s = lAcc.VertCount;
+                // v0.38: пляжи — фото-песок вместо плоского цвета
+                bool sandy = (w.Tags.TryGetValue("natural", out string natS) &&
+                              natS is "sand" or "beach") ||
+                             (w.Tags.TryGetValue("landuse", out string luS) &&
+                              luS == "sand");
+                if (sandy)
+                {
+                    lAcc.SetMaterial("terrain/sand");
+                    col = new Color(1f, 1f, 1f);
+                }
                 BuildAreaPolygon(ring, null, grid, col, lAcc, res);
+                if (sandy) lAcc.SetMaterial(null);
                 Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
             }
             }
@@ -1697,7 +1718,7 @@ void fragment() {
             }
             acc.SetMaterial("roadsurface/" + spec.SurfaceKey);
             BuildRibbonRun(run, st, grid, acc, res, true, false);
-            acc.SetMaterial("roadsurface/concrete");
+            acc.SetMaterial("roadsurface/prom_slabs");
             if (spec.SidewalkLeft)
                 BuildSidewalkRun(run, 1, spec.FullWidth / 2f, spec.SwLeftWidth,
                     spec.Lift, grid, acc);
@@ -1755,8 +1776,10 @@ void fragment() {
             ? baseY + Math.Clamp(spec.MinHeight, 0f, height - 1f)
             : baseY;
 
-        var roofCol = spec.RoofColor ?? spec.WallColor.Darkened(0.28f);
         var center = new P2(cx, cz);
+        // v0.38: безтеговые жилые дома — «народный набор» Ейска
+        ApplyVernacular(spec, tags, center);
+        var roofCol = spec.RoofColor ?? spec.WallColor.Darkened(0.28f);
 
         // Стены: внешнее кольцо — наружу, дырки — внутрь дырки (от полигона).
         // v0.22: высота этажа из building:levels / высоты — для окон.
@@ -2094,6 +2117,53 @@ void fragment() {
             WindowFrameCol);
         acc.SetMaterial("buildingwall/wood");
         AddStrip(acc, c0, c1, gy, y1, outN, 0.02f, new Color(0.30f, 0.24f, 0.20f));
+    }
+
+    /// <summary>v0.38: «народная застройка» — жилые дома без OSM-тегов
+    /// цвета/материала получают детерминированный (по центру) набор
+    /// фасадов и крыш Ейска: силикатный/оранжевый кирпич, штукатурка
+    /// беж/жёлт/серый; шифер, профлист, фальц. Цвета вшиты в текстуры —
+    /// tint белый.</summary>
+    private static readonly Color VernWhite = new(1f, 1f, 1f);
+    private static readonly Color VernRoofTint = new(0.88f, 0.90f, 0.92f);
+
+    private static void ApplyVernacular(BuildingSpec.Spec spec,
+        Dictionary<string, string> tags, P2 center)
+    {
+        if (!spec.WallTagged && BuildingSpec.IsHouseLike(
+                tags.GetValueOrDefault("building", "")))
+        {
+            float h1 = Hash01((long)center.X * 73856093 +
+                              (long)center.Z * 19349663, 41);
+            if (h1 < 0.28f)
+            { spec.WallMatKey = "plaster_beige"; spec.WallColor = VernWhite; }
+            else if (h1 < 0.40f)
+            { spec.WallMatKey = "plaster_yellow"; spec.WallColor = VernWhite; }
+            else if (h1 < 0.50f)
+            { spec.WallMatKey = "plaster_grey"; spec.WallColor = VernWhite; }
+            else if (h1 < 0.72f)
+            { spec.WallMatKey = "brick_white"; spec.WallColor = VernWhite; }
+            else if (h1 < 0.82f)
+            { spec.WallMatKey = "brick_orange"; spec.WallColor = VernWhite; }
+            // остальные ~18% — прежняя палитра + plaster
+        }
+        if (!spec.RoofTagged && spec.Shape is
+                BuildingSpec.RoofShape.Gable or BuildingSpec.RoofShape.Hip
+                or BuildingSpec.RoofShape.HalfHipped
+                or BuildingSpec.RoofShape.Gambrel
+                or BuildingSpec.RoofShape.Mansard
+                or BuildingSpec.RoofShape.Saltbox)
+        {
+            float h2 = Hash01((long)center.X * 19349663 +
+                              (long)center.Z * 83492791, 43);
+            if (h2 < 0.38f)
+            { spec.RoofMatKey = "slate"; spec.RoofColor = VernRoofTint; }
+            else if (h2 < 0.56f)
+            { spec.RoofMatKey = "proflist"; spec.RoofColor = VernRoofTint; }
+            else if (h2 < 0.66f)
+            { spec.RoofMatKey = "falz"; spec.RoofColor = VernRoofTint; }
+            // остальные — прежняя черепица с tint палитры
+        }
     }
 
     /// <summary>Труба + вент-блоки на плоской крыше (детерминированно
