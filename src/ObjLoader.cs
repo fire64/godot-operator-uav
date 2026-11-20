@@ -21,6 +21,7 @@ public static class ObjLoader
         public float Ns = 10f;              // блеск из mtl → roughness
         public float Alpha = 1f;            // d из mtl (<1 → прозрачность)
         public string TexPath;              // null → без текстуры
+        public bool HasAlphaTex;            // v0.39: map_d → alpha-scissor
         public readonly List<Vector3> V = new();    // позиции (по 3 на трис)
         public readonly List<Vector3> N = new();    // нормали граней
         public readonly List<Vector2> Uv = new();   // UV (0,0 если нет vt)
@@ -37,9 +38,16 @@ public static class ObjLoader
     public static ObjMesh Get(string name)
     {
         if (Cache.TryGetValue(name, out ObjMesh m)) return m;
+        // v0.39 (Ф7.3): группы категорий — "trees/deciduous" →
+        // res://props/trees/deciduous/deciduous.obj; без слэша — старый
+        // amenity-путь.
+        string leaf = name.Substring(name.LastIndexOf('/') + 1);
+        string path = name.Contains('/')
+            ? $"res://props/{name}/{leaf}.obj"
+            : $"res://props/amenity/{name}/{name}.obj";
         try
         {
-            m = Load($"res://props/amenity/{name}/{name}.obj");
+            m = Load(path);
         }
         catch (Exception e)
         {
@@ -148,6 +156,12 @@ public static class ObjLoader
                 string tex = line.Substring(7).Trim();
                 g.TexPath = dir + "/" + tex;
             }
+            else if (line.StartsWith("map_d "))
+            {
+                // v0.39: маска прозрачности — у наших моделей она в альфе
+                // той же PNG; включаем scissor-вырез в PropMat.
+                g.HasAlphaTex = true;
+            }
         }
     }
 
@@ -162,7 +176,7 @@ public static class ObjLoader
         foreach (string tok in body.Split(' ',
             StringSplitOptions.RemoveEmptyEntries))
         {
-            int vi = 0, ti = 0;
+            int vi = 0, ti = -1;   // -1: грани без vt (v-only) → UV (0,0)
             var parts = tok.Split('/');
             vi = ParseIdx(parts[0], verts.Count);
             if (parts.Length >= 2 && parts[1].Length > 0)

@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://dxfamllph7gqv"
+path="res://.godot/imported/gate_swing.obj-a3be6b109d8b25fb7a0c1e574ee34432.mesh"
+
+[deps]
+
+files=["res://.godot/imported/gate_swing.obj-a3be6b109d8b25fb7a0c1e574ee34432.mesh"]
+
+source_file="res://props/infra/gate_swing/gate_swing.obj"
+dest_files=["res://.godot/imported/gate_swing.obj-a3be6b109d8b25fb7a0c1e574ee34432.mesh", "res://.godot/imported/gate_swing.obj-a3be6b109d8b25fb7a0c1e574ee34432.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

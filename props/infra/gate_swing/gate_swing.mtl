@@ -1,0 +1,30 @@
+# Material library for infra/gate_swing
+
+newmtl hardware
+Ka 0.2280 0.2370 0.2460
+Kd 0.7600 0.7900 0.8200
+Ks 0.6000 0.6000 0.6500
+Ns 85.0
+d 1.0000
+
+newmtl proflist_back
+Ka 0.2100 0.2190 0.2250
+Kd 0.7000 0.7300 0.7500
+Ks 0.4200 0.4400 0.4600
+Ns 65.0
+d 1.0000
+
+newmtl proflist_front
+Ka 0.1080 0.1440 0.1260
+Kd 0.3600 0.4800 0.4200
+Ks 0.4000 0.4400 0.4200
+Ns 70.0
+d 1.0000
+
+newmtl steel_frame
+Ka 0.0600 0.0660 0.0750
+Kd 0.2000 0.2200 0.2500
+Ks 0.3000 0.3000 0.3400
+Ns 55.0
+d 1.0000
+

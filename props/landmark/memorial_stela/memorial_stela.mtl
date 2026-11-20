@@ -1,0 +1,23 @@
+# Material library for landmark/memorial_stela
+
+newmtl bronze_relief
+Ka 0.1560 0.1320 0.0900
+Kd 0.5200 0.4400 0.3000
+Ks 0.4500 0.4000 0.3000
+Ns 65.0
+d 1.0000
+
+newmtl stone_dark
+Ka 0.1440 0.1410 0.1380
+Kd 0.4800 0.4700 0.4600
+Ks 0.1800 0.1800 0.1800
+Ns 25.0
+d 1.0000
+
+newmtl stone_light
+Ka 0.2340 0.2310 0.2220
+Kd 0.7800 0.7700 0.7400
+Ks 0.1200 0.1200 0.1200
+Ns 18.0
+d 1.0000
+

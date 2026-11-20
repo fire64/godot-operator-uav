@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://8t82qiboyvl0"
+path="res://.godot/imported/deciduous.obj-d0f7b861cf659c48060bc7c5c65b4641.mesh"
+
+[deps]
+
+files=["res://.godot/imported/deciduous.obj-d0f7b861cf659c48060bc7c5c65b4641.mesh"]
+
+source_file="res://props/trees/deciduous/deciduous.obj"
+dest_files=["res://.godot/imported/deciduous.obj-d0f7b861cf659c48060bc7c5c65b4641.mesh", "res://.godot/imported/deciduous.obj-d0f7b861cf659c48060bc7c5c65b4641.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

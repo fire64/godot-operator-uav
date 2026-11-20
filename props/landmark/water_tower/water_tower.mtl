@@ -1,0 +1,30 @@
+# Material library for landmark/water_tower
+
+newmtl brick_orange
+Ka 0.2160 0.1260 0.0900
+Kd 0.7200 0.4200 0.3000
+Ks 0.1000 0.0800 0.0800
+Ns 16.0
+d 1.0000
+
+newmtl roof_metal
+Ka 0.0960 0.1140 0.1260
+Kd 0.3200 0.3800 0.4200
+Ks 0.4000 0.4200 0.4500
+Ns 65.0
+d 1.0000
+
+newmtl stone_trim
+Ka 0.2460 0.2400 0.2280
+Kd 0.8200 0.8000 0.7600
+Ks 0.1200 0.1200 0.1200
+Ns 20.0
+d 1.0000
+
+newmtl window_dark
+Ka 0.0360 0.0450 0.0570
+Kd 0.1200 0.1500 0.1900
+Ks 0.5500 0.6000 0.6500
+Ns 90.0
+d 1.0000
+

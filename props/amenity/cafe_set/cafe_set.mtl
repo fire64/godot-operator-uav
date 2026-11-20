@@ -1,0 +1,32 @@
+# Material library for amenity/cafe_set
+
+newmtl canopy
+Ka 0.2880 0.2880 0.2880
+Kd 0.9600 0.9600 0.9600
+Ks 0.0800 0.0800 0.0800
+Ns 12.0
+d 1.0000
+map_Kd umbrella_canopy.png
+map_d umbrella_canopy.png
+
+newmtl chair_wood
+Ka 0.2160 0.1560 0.0960
+Kd 0.7200 0.5200 0.3200
+Ks 0.1800 0.1600 0.1200
+Ns 25.0
+d 1.0000
+
+newmtl metal_frame
+Ka 0.0840 0.0900 0.1020
+Kd 0.2800 0.3000 0.3400
+Ks 0.4500 0.4500 0.4800
+Ns 65.0
+d 1.0000
+
+newmtl table_top
+Ka 0.2580 0.2520 0.2400
+Kd 0.8600 0.8400 0.8000
+Ks 0.2500 0.2500 0.2500
+Ns 35.0
+d 1.0000
+
