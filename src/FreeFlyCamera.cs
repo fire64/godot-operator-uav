@@ -11,8 +11,12 @@ namespace GodotOsmRender;
 ///   Shift  — ускорение ×4, колесо мыши — базовая скорость,
 ///   P      — сохранить скриншот, Esc — отпустить мышь,
 ///   Esc ещё раз — выход.
+/// Режим пешехода (v0.37, переключение клавишей N или GOR_PED=1):
+///   камера всегда на уровне глаз 1.7 м над рельефом, WASD — ходьба
+///   5 км/ч, Shift — бег 12 км/ч, Space/C/колесо не действуют.
 /// При FlyEnabled=false (автоматические прогоны GOR_FLY=0) узел ведёт себя
-/// как обычная Camera3D и ничего не перехватывает.
+/// как обычная Camera3D: полёт не перехватывается, но пешеходная посадка
+/// на рельеф сохраняется (GOR_PED=1 + GOR_POSE — кадр с уровня глаз).
 /// </summary>
 public partial class FreeFlyCamera : Camera3D
 {
@@ -25,15 +29,28 @@ public partial class FreeFlyCamera : Camera3D
     /// <summary>Текущая сглаженная скорость, м/с (для HUD).</summary>
     public float Speed => _velocity.Length();
 
+    /// <summary>Камера в режиме пешехода (для HUD).</summary>
+    public bool IsPedestrian => _ped;
+
+    /// <summary>Сэмпл рельефа (Main: grid.SampleClamped; null → 0).</summary>
+    public Func<float, float, float> GroundAt;
+
     private float _baseSpeed = 80f;
     private Vector3 _velocity = Vector3.Zero;
     private float _yaw, _pitch;
     private bool _captured;
+    private bool _ped;
 
     private const float MouseSens = 0.0025f;   // рад на пиксель
     private const float SpeedMin = 5f;
     private const float SpeedMax = 3000f;
     private const float Boost = 4f;
+
+    // --- Пешеход (v0.37): уровень глаз, скорости ходьбы/бега ---
+    private const float EyeHeight = 1.7f;                 // уровень глаз, м
+    private const float WalkSpeed = 5f / 3.6f;            // 5 км/ч → м/с
+    private const float RunSpeed = 12f / 3.6f;            // 12 км/ч → м/с
+    private const float GroundMin = 0.18f;                // не ниже зеркала моря
 
     public override void _UnhandledInput(InputEvent e)
     {
@@ -48,9 +65,9 @@ public partial class FreeFlyCamera : Camera3D
                     _captured = true;
                     Input.MouseMode = Input.MouseModeEnum.Captured;
                 }
-                else if (mb.ButtonIndex == MouseButton.WheelUp)
+                else if (mb.ButtonIndex == MouseButton.WheelUp && !_ped)
                     SetBaseSpeed(_baseSpeed * 1.3f);
-                else if (mb.ButtonIndex == MouseButton.WheelDown)
+                else if (mb.ButtonIndex == MouseButton.WheelDown && !_ped)
                     SetBaseSpeed(_baseSpeed / 1.3f);
                 break;
 
@@ -74,33 +91,82 @@ public partial class FreeFlyCamera : Camera3D
                 }
                 else if (k.Keycode == Key.P)
                     ScreenshotRequested?.Invoke();
+                else if (k.Keycode == Key.N)
+                    SetPedestrian(!_ped);
                 break;
         }
     }
 
     public override void _Process(double delta)
     {
+        float dt = (float)delta;
+
+        if (_ped)
+        {
+            // Пешеход: WASD — ходьба/бег в плоскости взгляда (только yaw),
+            // вертикаль не управляется — камера прижата к рельефу.
+            if (FlyEnabled)
+            {
+                Vector3 dir = Vector3.Zero;
+                if (Input.IsKeyPressed(Key.W)) dir -= Basis.Z;
+                if (Input.IsKeyPressed(Key.S)) dir += Basis.Z;
+                if (Input.IsKeyPressed(Key.A)) dir -= Basis.X;
+                if (Input.IsKeyPressed(Key.D)) dir += Basis.X;
+                dir.Y = 0;
+                float spd = Input.IsKeyPressed(Key.Shift)
+                    ? RunSpeed : WalkSpeed;
+                Vector3 target = dir == Vector3.Zero
+                    ? Vector3.Zero : dir.Normalized() * spd;
+                // то же экспоненциальное сглаживание, что в полёте
+                _velocity = _velocity.Lerp(target,
+                    1f - Mathf.Exp(-10f * dt));
+                GlobalPosition += _velocity * dt;
+            }
+            // Посадка на уровень глаз работает и при FlyEnabled=false —
+            // чтобы GOR_PED=1 с автоматическими прогонами/GOR_POSE давал
+            // кадр с уровня глаз.
+            var p = GlobalPosition;
+            GlobalPosition = new Vector3(p.X, PedGround(p.X, p.Z), p.Z);
+            return;
+        }
+
         if (!FlyEnabled)
             return;
 
         // Направление относительно взгляда; вверх/вниз — мировая ось Y.
-        Vector3 dir = Vector3.Zero;
-        if (Input.IsKeyPressed(Key.W)) dir -= Basis.Z;
-        if (Input.IsKeyPressed(Key.S)) dir += Basis.Z;
-        if (Input.IsKeyPressed(Key.A)) dir -= Basis.X;
-        if (Input.IsKeyPressed(Key.D)) dir += Basis.X;
-        if (Input.IsKeyPressed(Key.Space)) dir += Vector3.Up;
-        if (Input.IsKeyPressed(Key.C)) dir -= Vector3.Up;
+        Vector3 fdir = Vector3.Zero;
+        if (Input.IsKeyPressed(Key.W)) fdir -= Basis.Z;
+        if (Input.IsKeyPressed(Key.S)) fdir += Basis.Z;
+        if (Input.IsKeyPressed(Key.A)) fdir -= Basis.X;
+        if (Input.IsKeyPressed(Key.D)) fdir += Basis.X;
+        if (Input.IsKeyPressed(Key.Space)) fdir += Vector3.Up;
+        if (Input.IsKeyPressed(Key.C)) fdir -= Vector3.Up;
 
         float mult = Input.IsKeyPressed(Key.Shift) ? Boost : 1f;
-        Vector3 target = dir == Vector3.Zero
+        Vector3 ftarget = fdir == Vector3.Zero
             ? Vector3.Zero
-            : dir.Normalized() * _baseSpeed * mult;
+            : fdir.Normalized() * _baseSpeed * mult;
 
         // Экспоненциальное сглаживание: разгон и торможение без рывков.
-        _velocity = _velocity.Lerp(target, 1f - Mathf.Exp(-8f * (float)delta));
-        GlobalPosition += _velocity * (float)delta;
+        _velocity = _velocity.Lerp(ftarget, 1f - Mathf.Exp(-8f * dt));
+        GlobalPosition += _velocity * dt;
     }
+
+    /// <summary>Включить/выключить пешеходный режим (клавиша N, GOR_PED=1).
+    /// Мгновенная посадка: Y = рельеф + 1.7 м (не ниже зеркала моря).</summary>
+    public void SetPedestrian(bool on)
+    {
+        _ped = on;
+        _velocity = Vector3.Zero;
+        var p = GlobalPosition;
+        float y = PedGround(p.X, p.Z);
+        GlobalPosition = new Vector3(p.X, y, p.Z);
+        GD.Print($"[cam] пешеход {(on ? "вкл" : "выкл")} (клавиша N/GOR_PED): " +
+                 $"посадка y={y:F1} (глаза {EyeHeight:F1} м над рельефом)");
+    }
+
+    private float PedGround(float x, float z) =>
+        MathF.Max(GroundAt?.Invoke(x, z) ?? 0f, GroundMin) + EyeHeight;
 
     /// <summary>Синхронизирует углы обзора с текущим Transform (после LookAt).</summary>
     public void SyncAngles()
