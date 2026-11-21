@@ -1,0 +1,9 @@
+# Material library for landmark/animal_horse
+
+newmtl body
+Ka 0.1440 0.1140 0.0840
+Kd 0.4800 0.3800 0.2800
+Ks 0.3500 0.3000 0.2400
+Ns 55.0
+d 1.0000
+

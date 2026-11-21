@@ -875,8 +875,9 @@ void fragment() {
                 {
                     var runs = ClipToWorldRuns(w.Geometry, frame, extent);
                     int s = rAcc.VertCount;
+                    // v0.41 (заявка №5): фото-балласт; заброшка — земля.
                     rAcc.SetMaterial(rsp.Kind == RailwaySpec.Kind.Disused
-                        ? "roadsurface/dirt" : "roadsurface/gravel");
+                        ? "roadsurface/dirt" : "rail/ballast");
                     foreach (var run in runs)
                         BuildRailwayRun(run, rsp, grid, rAcc);
                     Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "railway");
@@ -915,6 +916,15 @@ void fragment() {
                     Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "parking");
                     res.ParkingCount++;
                 }
+            }
+            else if (w.Tags.TryGetValue("attraction", out string atM) &&
+                     (atM == "big_wheel" || atM == "carousel" ||
+                      (atM == "animal" && !w.Tags.ContainsKey("building"))))
+            {
+                // v0.41 (заявка №5): аттракционы без корпуса — колесо
+                // обозрения, карусель, загоны с фигурами животных.
+                // Вольеры/павильоны с building=* рендерятся как здания.
+                EmitAttraction(barAcc, w, frame, extent, grid, res);
             }
             else if (w.Tags.TryGetValue("natural", out string ntwRow) &&
                      ntwRow == "tree_row")
@@ -3834,8 +3844,10 @@ void fragment() {
         if (m < 2) return;
         float ballastLift = sp.Kind == RailwaySpec.Kind.Disused
             ? 0.40f : sp.Lift;
+        // v0.41 (заявка №5): активный балласт — фото-текстура без затемнения;
+        // заброшка — прежний зелёно-бурый тон поверх dirt.
         var ballastCol = sp.Kind == RailwaySpec.Kind.Disused
-            ? DisusedBallastColor : BallastColor;
+            ? DisusedBallastColor : new Color(1f, 1f, 1f);
         BuildRailBand(pts, sp.BallastHalf, ballastCol, ballastLift, grid, acc);
         if (sp.Kind == RailwaySpec.Kind.Disused) return;   // рельсы сняты
 
@@ -3846,11 +3858,11 @@ void fragment() {
         float railH = mini ? 0.05f : 0.15f;
         float step = mini ? 1.2f : 4.0f;           // шаг шпал (память сцены)
         float half = sp.Gauge / 2f;
-        var sleeperCol = new Color(0.34f, 0.27f, 0.19f); // пропитанное дерево
+        var sleeperCol = new Color(1f, 1f, 1f); // фото-шпалы, тон в текстуре
         var wireCol = new Color(0.20f, 0.21f, 0.23f);
 
         // --- шпалы: коробки по накопленной длине пути ---
-        acc.SetMaterial(null);   // шпалы/рельсы/опоры — чистый vertex color
+        acc.SetMaterial("rail/sleeper"); // v0.41: фото-шпалы
         float carry = step * 0.5f;   // первая шпала не на самом краю
         for (int i = 1; i < m; i++)
         {
@@ -3872,6 +3884,7 @@ void fragment() {
             carry = s - segLen;
             if (_sleeperBudget <= 0) break;
         }
+        acc.SetMaterial(null);   // рельсы/опоры — чистый vertex color
 
         // --- рельсы: две нити 3D (стенки + верх) по полилинии ---
         float railBase = ballastLift + sleeperH;
@@ -6080,6 +6093,10 @@ void fragment() {
         ["amenity\u0001taxi"] = ("infra/taxi_sign", 2),
         ["amenity\u0001smoking_area"] = ("infra/smoking_bin", 0),
         ["amenity\u0001bicycle_rental"] = ("park/bike_station", 0),
+        // v0.41 (заявка №5, партия 3)
+        ["amenity\u0001weighbridge"] = ("infra/weighbridge", 0),
+        ["amenity\u0001shower"] = ("beach/shower_cabin", 0),
+        ["amenity\u0001parking"] = ("infra/sign_parking", 2),
         ["leisure\u0001fitness_station"] = ("park/fitness_rig", 0),
         ["leisure\u0001picnic_table"] = ("park/picnic_table", 0),
         ["leisure\u0001bandstand"] = ("park/bandstand", 0),
@@ -6300,6 +6317,50 @@ void fragment() {
                 grid.SampleClamped(cx, cz) + 0.02f, cz));
         EmitObj(acc, "park/amusement_ride", t);
         res.PoiCount++;
+    }
+
+    /// <summary>v0.41 (заявка №5): аттракционы без корпуса — колесо
+    /// обозрения, карусель-конус, фигуры животных в загонах (по 2 шт
+    /// лошадь/олень, выбор по хешу). Вызывается для ways с attraction=*
+    /// и без building=*.</summary>
+    private static void EmitAttraction(Acc acc, OsmWay w, OsmGeoFrame frame,
+        float extent, TerrainData grid, Result res)
+    {
+        string at = w.Tags["attraction"];
+        string m1 = at == "big_wheel" ? "park/big_wheel"
+            : at == "carousel" ? "park/carousel_zoo"
+            : (Hash01(w.Id, 91) < 0.5f
+                ? "landmark/animal_horse" : "landmark/animal_deer");
+        if (ObjLoader.Get(m1) == null) return;
+        var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+            frame, extent, res, out _);
+        if (ring == null) return;
+        float cx = 0, cz = 0;
+        foreach (var p in ring) { cx += (float)p.X; cz += (float)p.Z; }
+        int n = Math.Max(1, ring.Count);
+        cx /= n; cz /= n;
+        // v0.41.1: острова зверинца в лимане не замаплены coastline'ом —
+        // над водой проп не ставим (утонет в морской плоскости).
+        if (grid.SampleClamped(cx, cz) < SeaLevelY - 0.4f) return;
+        var t = Transform3D.Identity
+            .Rotated(Vector3.Up, Hash01(w.Id, 81) * MathF.Tau)
+            .Translated(new Vector3(cx,
+                grid.SampleClamped(cx, cz) + 0.02f, cz));
+        EmitObj(acc, m1, t);
+        res.PoiCount++;
+        if (at == "animal")
+        {
+            // второй зверь со сдвигом 3 м, другой вид и разворот
+            string m2 = m1 == "landmark/animal_horse"
+                ? "landmark/animal_deer" : "landmark/animal_horse";
+            if (ObjLoader.Get(m2) == null) return;
+            var t2 = Transform3D.Identity
+                .Rotated(Vector3.Up, Hash01(w.Id, 92) * MathF.Tau)
+                .Translated(new Vector3(cx + 3f,
+                    grid.SampleClamped(cx + 3f, cz), cz));
+            EmitObj(acc, m2, t2);
+            res.PoiCount++;
+        }
     }
 
     /// <summary>v0.40 (Ф8): линия «столбики с цепью» — тайлы модели

@@ -1,0 +1,9 @@
+# Material library for landmark/animal_deer
+
+newmtl body
+Ka 0.1680 0.1290 0.0900
+Kd 0.5600 0.4300 0.3000
+Ks 0.3200 0.2800 0.2200
+Ns 50.0
+d 1.0000
+

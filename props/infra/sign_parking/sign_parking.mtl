@@ -1,0 +1,17 @@
+# Material library for infra/sign_parking
+
+newmtl plate
+Ka 0.2880 0.2880 0.2880
+Kd 0.9600 0.9600 0.9600
+Ks 0.2200 0.2200 0.2500
+Ns 35.0
+d 1.0000
+map_Kd sign_p.png
+
+newmtl post
+Ka 0.1860 0.1920 0.1980
+Kd 0.6200 0.6400 0.6600
+Ks 0.3500 0.3500 0.3800
+Ns 50.0
+d 1.0000
+

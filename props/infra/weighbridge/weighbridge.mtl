@@ -1,0 +1,16 @@
+# Material library for infra/weighbridge
+
+newmtl cabin
+Ka 0.2400 0.2460 0.2520
+Kd 0.8000 0.8200 0.8400
+Ks 0.2000 0.2000 0.2200
+Ns 30.0
+d 1.0000
+
+newmtl plate
+Ka 0.1260 0.1350 0.1440
+Kd 0.4200 0.4500 0.4800
+Ks 0.4000 0.4000 0.4400
+Ns 55.0
+d 1.0000
+

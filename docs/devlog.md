@@ -1164,3 +1164,36 @@ GOR_TOKENS_FILE=/tmp/my-project/secrets/mapbox_tokens.json,
 GOR_FLY=0 + GOR_POSE=x,z,yaw,h,pitch → авто-screenshot + Quit; вместе с
 GOR_PED высоту задавать 5-м параметром позы (2 м). Мониторный сброс
 Roslyn-сервера (dotnet build-server shutdown) — −320 МБ baseline.
+
+## v0.41 — Партия пропов №3 (заявка №5) + ЖД-текстуры (2026-11-21)
+
+Приёмка yeysk_props_v3.zip: 7 моделей — validate_props_v3.py 7/7 OK
+(big_wheel 2752 tri/H34.5/Ø32.3; weighbridge 240; shower_cabin 276;
+carousel_zoo 852; animal_horse 468; animal_deer 460; sign_parking 94,
+текстура sign_p.png). Текстуры rail: ballast.jpg 512² бесшовная,
+sleeper.jpg 256². props/ 66→73.
+
+Подключение:
+- POI-таблица: amenity=weighbridge → infra/weighbridge (5 узлов, 1
+  внутри корпуса — ок), amenity=shower → beach/shower_cabin (6),
+  amenity=parking → infra/sign_parking (mode 2; у узлов lineDir пуст —
+  хеш-yaw, пластина может встать ребром — не баг).
+- Спец-ветка ways attraction без building: big_wheel (в сцене 1 из 3 —
+  парк, остальные за краем), carousel (1 «Вертолетик»; остальные —
+  здания/бассейн), animal (2 загона; вольеры с building=* — здания).
+  EmitAttraction: центр кольца, хеш-yaw, у animal — 2 фигуры
+  (horse/deer) со сдвигом 3 м.
+- v0.41.1 guard: проп аттракциона не ставится при
+  grid.SampleClamped(cx,cz) < SeaLevelY−0.4 — острова зверинца в
+  лимане не замаплены coastline'ом (рендер даёт воду, проп бы утонул).
+- ЖД: балласт → materials/rail/ballast.tres (triplanar world, uv1_scale
+  0.7 — крупный камень при 0.3 читался как брусчатка; vertex-tint
+  белый), шпалы → rail/sleeper.tres (0.5) с возвратом
+  SetMaterial(null) перед рельсами; заброшка без изменений (dirt).
+  BallastColor (0.46,0.44,0.41) больше не используется.
+
+Проверка: selftest 153/153 OK; кадры verify_v3_* (park — колесо с
+кабинками + карусель «Вертолетик», rail/weigh/signp — пересъёмка без
+травы GOR_GRASS=0, weigh вертикально сверху). POI:2150→2184. Урок:
+yaw в Godot — не компас: yaw 90 = ЗАПАД (dir = −sinθ, −cosθ);
+повторить при ручных позах. notimplemented.txt пуст.
