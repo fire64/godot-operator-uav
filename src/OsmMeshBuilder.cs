@@ -1990,7 +1990,14 @@ void fragment() {
                     BuildMansardRoof(outer, topY, spec, roofCol, acc);
                     break;
                 case BuildingSpec.RoofShape.Round:
-                    BuildRoundRoof(outer, topY, spec, roofCol, acc);
+                    // v0.42.2: контуры из 5+ вершин (барабаны-ротонды,
+                    // N-угольники башен) — полусферой (N-независимый
+                    // BuildDomeRoof); прежний свод BuildRoundRoof рассчитан
+                    // на 4-угольник и на барабанах давал «паруса».
+                    if (outer.Count >= 5)
+                        BuildDomeRoof(outer, topY, spec, roofCol, acc);
+                    else
+                        BuildRoundRoof(outer, topY, spec, roofCol, acc);
                     break;
                 case BuildingSpec.RoofShape.Onion:
                     BuildOnionRoof(outer, topY, spec, roofCol, acc);
@@ -3019,6 +3026,11 @@ void fragment() {
 
     /// <summary>Луковичный купол (onion): три кольца с «талией» и
     /// заострённым шпилем над центром контура.</summary>
+    /// <summary>Луковичный купол (onion): N-независимый — контур
+    /// пересемплируется по периметру (как в BuildDomeRoof), профиль
+    /// «талия → луковица → шпиль». v0.42.2: прежняя версия читала
+    /// только pts[0..3], и на 9/17-угольных барабанах башен Лавры
+    /// (551897948, 446687178…) давала перекошенные «паруса».</summary>
     private static void BuildOnionRoof(List<P2> pts, float topY,
         BuildingSpec.Spec spec, Color roofCol, Acc acc)
     {
@@ -3037,35 +3049,66 @@ void fragment() {
         float h = BuildingSpec.ResolveRoofHeight(spec,
             BuildingSpec.RoofShape.Onion, spec.Height, (float)rad);
         var c2 = new Vector2((float)cx, (float)cz);
-        var spike = new Vector3((float)cx, topY + h, (float)cz);
 
-        // три кольца: база → талия (0.55, 45%) → «луковица» (0.62, 80%).
-        var base8 = new Vector3[8];
-        var neck8 = new Vector3[8];
-        var bulb8 = new Vector3[8];
-        for (int i = 0; i < 4; i++)
+        // Пересемплирование контура по периметру: базовые точки + все
+        // исходные вершины (углы не срезаются — основание без щелей).
+        int n = pts.Count;
+        double[] cum = new double[n + 1];
+        for (int i = 0; i < n; i++)
+            cum[i + 1] = cum[i] + Len(i, (i + 1) % n, pts);
+        double perim = cum[n];
+        if (perim < 1e-6) return;
+        const int Base = 20;
+        var ring = new List<(Vector2 p, double d)>(Base + n);
+        int seg = 0;
+        for (int k = 0; k < Base; k++)
         {
-            var corner = new Vector2((float)pts[i].X, (float)pts[i].Z);
-            var edge = Mid(i, (i + 1) % 4, pts);
-            base8[i * 2] = new Vector3(corner.X, topY, corner.Y);
-            base8[i * 2 + 1] = new Vector3(edge.X, topY, edge.Y);
-            var n0 = c2 + (corner - c2) * 0.55f;
-            var n1 = c2 + (edge - c2) * 0.55f;
-            neck8[i * 2] = new Vector3(n0.X, topY + h * 0.45f, n0.Y);
-            neck8[i * 2 + 1] = new Vector3(n1.X, topY + h * 0.45f, n1.Y);
-            var b0 = c2 + (corner - c2) * 0.62f;
-            var b1 = c2 + (edge - c2) * 0.62f;
-            bulb8[i * 2] = new Vector3(b0.X, topY + h * 0.8f, b0.Y);
-            bulb8[i * 2 + 1] = new Vector3(b1.X, topY + h * 0.8f, b1.Y);
+            double target = k / (double)Base * perim;
+            while (seg < n - 1 && cum[seg + 1] < target) seg++;
+            double segLen = cum[seg + 1] - cum[seg];
+            double t = segLen > 1e-9 ? (target - cum[seg]) / segLen : 0;
+            var a = new Vector2((float)pts[seg].X, (float)pts[seg].Z);
+            var b = new Vector2((float)pts[(seg + 1) % n].X,
+                (float)pts[(seg + 1) % n].Z);
+            ring.Add((a + (b - a) * (float)t, target));
         }
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < n; i++)
+            ring.Add((new Vector2((float)pts[i].X, (float)pts[i].Z), cum[i]));
+        ring.Sort((u, v) => u.d.CompareTo(v.d));
+        int ringN = ring.Count;
+
+        // Профиль луковицы: (доля высоты, множитель радиуса). Перехват
+        // («талия») на 40%, максимальный раздува на 72%, дальше сужение.
+        (float t, float s)[] prof =
         {
-            int j = (i + 1) % 8;
-            acc.TriUpN(base8[i], base8[j], neck8[i], roofCol);
-            acc.TriUpN(base8[j], neck8[j], neck8[i], roofCol);
-            acc.TriUpN(neck8[i], neck8[j], bulb8[i], roofCol);
-            acc.TriUpN(neck8[j], bulb8[j], bulb8[i], roofCol);
-            acc.TriUpN(bulb8[i], bulb8[j], spike, roofCol);
+            (0.18f, 0.86f), (0.40f, 0.72f),
+            (0.72f, 0.98f), (0.90f, 0.62f), (0.97f, 0.30f),
+        };
+        var prev = new Vector3[ringN];
+        for (int i = 0; i < ringN; i++)
+            prev[i] = new Vector3(ring[i].p.X, topY, ring[i].p.Y);
+        foreach (var (t, s) in prof)
+        {
+            var cur = new Vector3[ringN];
+            for (int i = 0; i < ringN; i++)
+            {
+                var p = c2 + (ring[i].p - c2) * s;
+                cur[i] = new Vector3(p.X, topY + h * t, p.Y);
+            }
+            for (int i = 0; i < ringN; i++)
+            {
+                int j = (i + 1) % ringN;
+                acc.TriUpN(prev[i], prev[j], cur[i], roofCol);
+                acc.TriUpN(prev[j], cur[j], cur[i], roofCol);
+            }
+            prev = cur;
+        }
+        // Шпиль над луковицей.
+        var spike = new Vector3((float)cx, topY + h * 1.12f, (float)cz);
+        for (int i = 0; i < ringN; i++)
+        {
+            int j = (i + 1) % ringN;
+            acc.TriUpN(prev[i], prev[j], spike, roofCol);
         }
     }
 
