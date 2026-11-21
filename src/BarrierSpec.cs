@@ -90,7 +90,7 @@ internal static class BarrierSpec
     /// <summary>barrier:material → текстура barriersurface/ (Ф4.4).</summary>
     private static string BMaterialKey(string m) => m switch
     {
-        "metal" or "corrugated_metal" or "steel" => "metal",
+        "metal" or "corrugated_metal" or "steel" or "metal_bars" => "metal",
         "wood" or "timber" => "wood",
         "brick" or "bricks" => "brick",
         "stone" => "stone",

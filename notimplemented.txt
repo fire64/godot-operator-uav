@@ -1,6 +1,14 @@
 # notimplemented.txt — что рендер ещё не поддерживает
-# 2026-11-21 10:56 UTC
+# 2026-11-21 19:45 UTC
 
 ## Неизвестные значения: категория | значение | объектов | пример OSM
+roof:shape | half-dome | 17 | 
+roof:shape | zakomar | 4 | 
+wall:colour | motley | 2 | way 277544964
+barrier:material | metal_bars | 1 | way 718457301
+roof:shape | cross_gabled | 1 | 
+wall:colour | sienna | 1 | way 36888077
+wall:colour | cadetblue | 1 | 
 
 ## Скипнутые объекты: причина [объект]
+жд 'abandoned': тип не поддержан [way 1082336346]

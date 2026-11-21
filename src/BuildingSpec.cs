@@ -445,8 +445,8 @@ internal static class BuildingSpec
             "mansard" or "gambrel_high" => RoofShape.Mansard,
             "round" or "cylindrical" or "half_cylinder" => RoofShape.Round,
             "onion" => RoofShape.Onion,
-            "saltbox" or "catslide" => RoofShape.Saltbox,
-            "hipped" or "hipped2" => RoofShape.Hip,
+            "saltbox" or "catslide" or "crosspitched" => RoofShape.Saltbox,
+            "hipped" or "hipped2" or "side_hipped" => RoofShape.Hip,
             "pyramidal" or "pyramid" => RoofShape.Pyramid,
             "skillion" or "flat_slope" or "shed" => RoofShape.Skillion,
             "dome" or "round" or "onion" or "halfonion" or "salient"

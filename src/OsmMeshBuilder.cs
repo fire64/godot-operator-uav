@@ -1278,7 +1278,10 @@ void fragment() {
             if (rel.Tags == null) continue;
             if (rel.Tags.TryGetValue("type", out string rtB) && rtB == "building")
                 continue; // parts отрендерены в way-цикле выше
-            bool isBuilding = rel.Tags.ContainsKey("building");
+            // v0.42: building:part-мультиполигоны (части соборов Лавры:
+            // height/min_height на отношении) — строим как здания.
+            bool isBuilding = rel.Tags.ContainsKey("building") ||
+                rel.Tags.ContainsKey("building:part");
             bool isWater = IsWaterArea(rel.Tags) ||
                 (rel.Tags.TryGetValue("waterway", out string wwb) && wwb == "riverbank");
             Color lcol = default;
@@ -1842,30 +1845,59 @@ void fragment() {
             return;
         }
 
-        // Основание: минимум рельефа по всем кольцам (погружение в склон на 1 м).
-        float baseY = float.MaxValue;
+        // v0.42 (регион Сергиев Посад): на склонах стены следуют рельефу —
+        // низ каждой вершины = местная земля − 0.6 м, крыша плоская над
+        // самой высокой точкой + height. Прежний «минимум кольца − 1 м»
+        // закапывал постройки в склоны Лавры: купола торчали из земли
+        // без стен, дома-«монолиты» на косогорах.
+        int vn = outer.Count;
+        var grounds = new float[vn];
+        float minG = float.MaxValue, maxG = float.MinValue;
         float cx = 0, cz = 0;
-        foreach (var p in outer)
+        for (int i = 0; i < vn; i++)
         {
-            baseY = Math.Min(baseY, grid.SampleClamped((float)p.X, (float)p.Z));
-            cx += (float)p.X; cz += (float)p.Z;
+            float gy = grid.SampleClamped((float)outer[i].X, (float)outer[i].Z);
+            grounds[i] = gy;
+            if (gy < minG) minG = gy;
+            if (gy > maxG) maxG = gy;
+            cx += (float)outer[i].X; cz += (float)outer[i].Z;
         }
-        cx /= outer.Count; cz /= outer.Count;
         if (holes != null)
             foreach (var h in holes)
                 foreach (var p in h)
-                    baseY = Math.Min(baseY, grid.SampleClamped((float)p.X, (float)p.Z));
-        baseY -= 1.0f;
+                {
+                    float gy = grid.SampleClamped((float)p.X, (float)p.Z);
+                    if (gy < minG) minG = gy;
+                    if (gy > maxG) maxG = gy;
+                }
+        float baseY = minG - 0.6f;
+        cx /= vn; cz /= vn;
 
         // Полная спецификация здания по тегам OSM (v0.7).
         var spec = BuildingSpec.Parse(tags, BuildingColor(tags));
+        // Культовое здание без height/levels: стены собора много выше
+        // бытового дефолта 5 м — иначе барабаны с min_height «висят».
+        bool worship =
+            (tags.GetValueOrDefault("building") is string bld &&
+                (bld == "cathedral" || bld == "church" || bld == "temple" ||
+                 bld == "monastery" || bld == "basilica")) ||
+            tags.GetValueOrDefault("amenity") == "place_of_worship";
+        if (worship &&
+            !(tags.ContainsKey("height") || tags.ContainsKey("levels") ||
+              tags.ContainsKey("building:levels") ||
+              tags.ContainsKey("building:height")))
+            spec.Height = 22f;
         float height = spec.Height;
-        float topY = baseY + height;
-        // Высота начала строения: min_height / building:min_level / min_level.
+        float topY = maxG + height;
+        // Высота начала строения НАД МЕСТНОЙ землёй: min_height / min_level.
         // У навесов/мусорных контуров height < 1 — clamp снизу не валиден.
-        float wallBottom = height > 1f
-            ? baseY + Math.Clamp(spec.MinHeight, 0f, height - 1f)
-            : baseY;
+        float mhLocal = height > 1f
+            ? Math.Clamp(spec.MinHeight, 0f, height - 1f)
+            : 0f;
+        // Пер-вершинные низы стен: местная земля − 0.6 м + min_height.
+        var bottoms = new float[vn];
+        for (int i = 0; i < vn; i++)
+            bottoms[i] = grounds[i] - 0.6f + mhLocal;
 
         var center = new P2(cx, cz);
         // v0.38: безтеговые жилые дома — «народный набор» Ейска
@@ -1877,16 +1909,22 @@ void fragment() {
         float floorH = MathF.Max(2.4f,
             height / Math.Max(1, (int)MathF.Round(height / 3.2f)));
         acc.SetMaterial("buildingwall/" + spec.WallMatKey);
-        AddRingWalls(outer, wallBottom, topY, center, spec.WallColor, acc,
+        AddRingWalls(outer, bottoms, topY, center, spec.WallColor, acc,
             hole: false, spec: spec, floorH: floorH);
         if (holes != null)
             foreach (var h in holes)
-                AddRingWalls(h, wallBottom, topY, PolyMath.Centroid(h),
+            {
+                var hb = new float[h.Count];
+                for (int i = 0; i < h.Count; i++)
+                    hb[i] = grid.SampleClamped((float)h[i].X, (float)h[i].Z)
+                        - 0.6f + mhLocal;
+                AddRingWalls(h, hb, topY, PolyMath.Centroid(h),
                     spec.WallColor, acc, hole: true);
+            }
 
         // v0.22: дверь на самом длинном крае (высотные башни — тоже).
         if (height > 2.4f)
-            AddDoor(acc, outer, wallBottom, center, topY);
+            AddDoor(acc, outer, baseY + mhLocal, center, topY);
 
         // Кровля: формы roof:shape — только для простых 4-угольников без
         // дырок (сложные контуры → плоская крыша, ухищрения не масштабируем).
@@ -1986,7 +2024,10 @@ void fragment() {
     internal static readonly bool RoofPropsEnabled =
         System.Environment.GetEnvironmentVariable("GOR_ROOFPROPS") != "0";
 
-    private static void AddRingWalls(List<P2> ring, float baseY, float topY,
+    /// <summary>Стены кольца: низ по пер-вершинным высотам bottoms[i]
+    /// (v0.42 — следование склону), верх плоский topY. Для дырок spec
+    /// не передаётся — окна только на наружных стенах.</summary>
+    private static void AddRingWalls(List<P2> ring, float[] bottoms, float topY,
         P2 center, Color col, Acc acc, bool hole,
         BuildingSpec.Spec spec = null, float floorH = 3.2f)
     {
@@ -2011,30 +2052,37 @@ void fragment() {
             }
 
             var off = outN * WallSeparation;
-            var a0 = new Vector3((float)p0.X, baseY, (float)p0.Z) + off;
-            var b0 = new Vector3((float)p1.X, baseY, (float)p1.Z) + off;
+            float b0v = bottoms[i], b1v = bottoms[(i + 1) % n];
+            float wallLow = Math.Min(b0v, b1v);
+            float wallHigh = Math.Max(b0v, b1v);
+            var a0 = new Vector3((float)p0.X, b0v, (float)p0.Z) + off;
+            var b0 = new Vector3((float)p1.X, b1v, (float)p1.Z) + off;
             var a1 = new Vector3((float)p0.X, topY, (float)p0.Z) + off;
             var b1 = new Vector3((float)p1.X, topY, (float)p1.Z) + off;
             acc.Tri(a0, outN, b0, outN, b1, outN, col);
             acc.Tri(a0, outN, b1, outN, a1, outN, col);
             // v0.24: цокольная полоса — тёмная нижняя полоса по периметру.
-            if (topY - baseY > 2.2f)
+            // На крутом склоне (перепад в стене > 1.2 м) горизонтальный
+            // цоколь «висит» — не рисуем.
+            if (topY - wallLow > 2.2f && wallHigh - wallLow < 1.2f)
             {
                 acc.SetMaterial("buildingwall/plinth");
-                AddStrip(acc, a0, b0, baseY, baseY + 0.55f, outN, 0.03f,
+                AddStrip(acc, a0, b0, wallLow, wallLow + 0.55f, outN, 0.03f,
                     new Color(0.55f, 0.54f, 0.52f));
                 PlinthSegs++;
             }
             // v0.22: окна на фасадах — только наружные стены (не дырки).
             // Нормаль стен после коррекции смотрит ВНУТРЬ кольца, окнам
             // нужен наружный бок: смещаем по -outN (наружу от стены).
+            // Низ окон — верхняя точка фундамента (угол с местной землёй
+            // выше), иначе на склоне ряды «висят» в воздухе.
             if (WindowsEnabled && spec != null && !hole &&
-                topY - baseY > 4.2f)
+                topY - wallLow > 4.2f)
             {
                 long wseed = (long)(a0.X * 73856093f)
                            ^ (long)(a0.Z * 19349663f);
-                AddWallWindows(acc, a0, b0, -outN, baseY, topY, spec, floorH,
-                    wseed);
+                AddWallWindows(acc, a0, b0, -outN, wallHigh, topY, spec,
+                    floorH, wseed);
             }
         }
     }
@@ -3107,6 +3155,21 @@ void fragment() {
         }
     }
 
+    /// <summary>v0.42: те же треугольники с пер-вершинными высотами
+    /// (вода на склонах следует рельефу).</summary>
+    private static void EmitFlatTris(List<int> tris, List<P2> verts,
+        float[] ys, Color col, Acc acc)
+    {
+        for (int t = 0; t + 2 < tris.Count; t += 3)
+        {
+            int ia = tris[t], ib = tris[t + 1], ic = tris[t + 2];
+            P2 a = verts[ia], b = verts[ib], c = verts[ic];
+            acc.TriUp(new Vector3((float)a.X, ys[ia], (float)a.Z),
+                      new Vector3((float)b.X, ys[ib], (float)b.Z),
+                      new Vector3((float)c.X, ys[ic], (float)c.Z), col);
+        }
+    }
+
     private static void FanFallback(List<P2> ring, float y, Color col, Acc acc)
     {
         var first = new Vector3((float)ring[0].X, y, (float)ring[0].Z);
@@ -3114,6 +3177,26 @@ void fragment() {
         {
             var p1 = new Vector3((float)ring[i].X, y, (float)ring[i].Z);
             var p2 = new Vector3((float)ring[i + 1].X, y, (float)ring[i + 1].Z);
+            acc.TriUp(first, p1, p2, col);
+        }
+    }
+
+    /// <summary>v0.42: веер по рельефу (вода-фолбэк на склонах).</summary>
+    private static void FanFallback(List<P2> ring, TerrainData grid,
+        Color col, Acc acc)
+    {
+        var first = new Vector3((float)ring[0].X,
+            Math.Max(grid.SampleClamped((float)ring[0].X, (float)ring[0].Z)
+                + WaterLiftLevel, SeaLevelY), (float)ring[0].Z);
+        for (int i = 1; i < ring.Count - 1; i++)
+        {
+            var p1 = new Vector3((float)ring[i].X,
+                Math.Max(grid.SampleClamped((float)ring[i].X, (float)ring[i].Z)
+                    + WaterLiftLevel, SeaLevelY), (float)ring[i].Z);
+            var p2 = new Vector3((float)ring[i + 1].X,
+                Math.Max(grid.SampleClamped((float)ring[i + 1].X,
+                        (float)ring[i + 1].Z) + WaterLiftLevel, SeaLevelY),
+                (float)ring[i + 1].Z);
             acc.TriUp(first, p1, p2, col);
         }
     }
@@ -3583,31 +3666,31 @@ void fragment() {
     {
         if (outer.Count < 3) return;
 
-        // Вода плоская: уровень = минимум берега (не всплывает над рельефом).
-        float y = float.MaxValue;
-        foreach (var p in outer)
-            y = Math.Min(y, grid.SampleClamped((float)p.X, (float)p.Z));
-        if (holes != null)
-            foreach (var h in holes)
-                foreach (var p in h)
-                    y = Math.Min(y, grid.SampleClamped((float)p.X, (float)p.Z));
-        y += WaterLiftLevel;  // выше landuse: парки поверх прудов воду прятали
-        // Дноуглубление/порты: минимум кольца ниже нуля — вода не должна
-        // опускаться под уровень моря (иначе «дыра» в морской поверхности).
-        if (y < SeaLevelY) y = SeaLevelY;
-
+        // v0.42 (регион Сергиев Посад): вода полигона следует рельефу —
+        // реки на склонах текут вниз. Прежний «плоский минимум берега»
+        // топил водоёмы: на косогорах зеркало оставалось у нижней точки.
+        // Морская поверхность (coastline) — отдельный путь, плоская.
         var tris = PolyMath.Triangulate(outer, holes, out var verts);
+        int n = verts.Count;
+        var ys = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            float gy = grid.SampleClamped((float)verts[i].X, (float)verts[i].Z)
+                + WaterLiftLevel;
+            // выше уровня моря не опускаемся (дыры в морской глади)
+            ys[i] = Math.Max(gy, SeaLevelY);
+        }
         if (tris.Count == 0 || TriangulationIsBad(outer, holes, tris, verts, "wat"))
         {
             res.TriFallbacks++;
             if (System.Environment.GetEnvironmentVariable("GOR_DUMP_BAD") == "1")
                 GD.Print($"[fallback-wat] кольцо {outer.Count}в");
-            
-            FanFallback(outer, y, WaterAreaColor, acc);
+
+            FanFallback(outer, grid, WaterAreaColor, acc);
         }
         else
         {
-            EmitFlatTris(tris, verts, y, WaterAreaColor, acc);
+            EmitFlatTris(tris, verts, ys, WaterAreaColor, acc);
         }
 
         res.WaterCount++;
