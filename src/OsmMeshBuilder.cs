@@ -1887,6 +1887,17 @@ void fragment() {
               tags.ContainsKey("building:levels") ||
               tags.ContainsKey("building:height")))
             spec.Height = 22f;
+        // v0.42.1 (регион-тест СП, правила окон — запрос пользователя):
+        // башни, крепостные стены (barrier=* / building=city_wall) и
+        // культовые здания с их частями — оконная сетка не рисуется
+        // (городская стена с окнами жилого дома — артефакт).
+        bool windowless = worship ||
+            (tags.GetValueOrDefault("building") is string bldW &&
+                (bldW == "tower" || bldW == "city_wall")) ||
+            tags.ContainsKey("barrier") ||
+            (tags.GetValueOrDefault("building:part") is string bpW &&
+                (bpW == "apse" || bpW == "tower" || bpW == "dome" ||
+                 bpW == "drum" || bpW == "bell_tower"));
         float height = spec.Height;
         float topY = maxG + height;
         // Высота начала строения НАД МЕСТНОЙ землёй: min_height / min_level.
@@ -1908,9 +1919,10 @@ void fragment() {
         // v0.22: высота этажа из building:levels / высоты — для окон.
         float floorH = MathF.Max(2.4f,
             height / Math.Max(1, (int)MathF.Round(height / 3.2f)));
-        acc.SetMaterial("buildingwall/" + spec.WallMatKey);
+        string wallMat = "buildingwall/" + spec.WallMatKey;
         AddRingWalls(outer, bottoms, topY, center, spec.WallColor, acc,
-            hole: false, spec: spec, floorH: floorH);
+            hole: false, wallMat: wallMat,
+            spec: windowless ? null : spec, floorH: floorH);
         if (holes != null)
             foreach (var h in holes)
             {
@@ -1919,7 +1931,7 @@ void fragment() {
                     hb[i] = grid.SampleClamped((float)h[i].X, (float)h[i].Z)
                         - 0.6f + mhLocal;
                 AddRingWalls(h, hb, topY, PolyMath.Centroid(h),
-                    spec.WallColor, acc, hole: true);
+                    spec.WallColor, acc, hole: true, wallMat: wallMat);
             }
 
         // v0.22: дверь на самом длинном крае (высотные башни — тоже).
@@ -1930,10 +1942,15 @@ void fragment() {
         // дырок (сложные контуры → плоская крыша, ухищрения не масштабируем).
         bool quad = (holes == null || holes.Count == 0) && outer.Count == 4 &&
             area >= 40 && IsConvexQuad(outer);
-        // Купола и пирамиды ставятся и на многоугольные ротонды (N >= 4):
-        // раньше требовался строго 4-угольник и купол молча падал в плоскую.
+        // Купола/пирамиды/луковицы/цилиндры ставятся и на многоугольные
+        // ротонды (N >= 4): раньше требовался строго 4-угольник и купол
+        // молча падал в плоскую. v0.42.1: Onion и Round тоже — апсиды и
+        // барабаны соборов Лавры (17-угольные кольца, roof:shape=onion,
+        // way 447825212) прежде получали плоскую крышу.
         bool domeLike = spec.Shape is BuildingSpec.RoofShape.Dome
-            or BuildingSpec.RoofShape.Pyramid;
+            or BuildingSpec.RoofShape.Pyramid
+            or BuildingSpec.RoofShape.Onion
+            or BuildingSpec.RoofShape.Round;
         bool roofable = domeLike
             ? (holes == null || holes.Count == 0) && outer.Count >= 4 &&
               // 10 м2: узкие башни-ротонды (way 1067655673 — 10.2 м2)
@@ -2026,32 +2043,46 @@ void fragment() {
 
     /// <summary>Стены кольца: низ по пер-вершинным высотам bottoms[i]
     /// (v0.42 — следование склону), верх плоский topY. Для дырок spec
-    /// не передаётся — окна только на наружных стенах.</summary>
+    /// не передаётся — окна только на наружных стенах. wallMat — материал
+    /// стен: v0.42.1 восстанавливается НА КАЖДОМ ребре, потому что окна
+    /// предыдущего ребра (AddWallWindows) переключали буфер на стекло,
+    /// и стены уезжали в «стеклянный» материал — тёмно-синие фасады
+    /// («половина здания чёрная», городская стена Лавры).</summary>
     private static void AddRingWalls(List<P2> ring, float[] bottoms, float topY,
-        P2 center, Color col, Acc acc, bool hole,
+        P2 center, Color col, Acc acc, bool hole, string wallMat,
         BuildingSpec.Spec spec = null, float floorH = 3.2f)
     {
         int n = ring.Count;
         for (int i = 0; i < n; i++)
         {
+            acc.SetMaterial(wallMat);
             P2 p0 = ring[i], p1 = ring[(i + 1) % n];
             var outN = new Vector3((float)(p1.Z - p0.Z), 0, -(float)(p1.X - p0.X));
+            // Наружу от центра кольца (outer) / внутрь двора (дырка);
+            // у вырожденных рёбер — Forward, ребро считаем «флипнутым».
+            bool flip;
             if (outN.LengthSquared() > 1e-8f)
             {
                 var toMid = new Vector3(
                     (float)((p0.X + p1.X) / 2 - center.X), 0,
                     (float)((p0.Z + p1.Z) / 2 - center.Z));
                 bool away = outN.Dot(toMid) >= 0;
-                // outer: наружу от центра; дырка: внутрь кольца (от полигона).
-                if (hole ? !away : away) outN = -outN;
-                outN = outN.Normalized();
+                flip = hole ? !away : away;
             }
             else
             {
-                outN = Vector3.Forward;
+                flip = true;
             }
+            if (flip) outN = -outN;
+            outN = outN.Normalized();
 
             var off = outN * WallSeparation;
+            // v0.42.1 (регион-тест СП): на ВОГНУТЫХ контурах (Г- и
+            // П-образные дома, крепостная стена 551734630) часть рёбер
+            // не флипается (outN уже наружу) — прежняя обмотка делала их
+            // лицевой стороной ВНУТРЬ здания. Материалы стен —
+            // cull_disabled, так что это было не заметно, но согласуем
+            // обмотку треугольников с направлением нормали.
             float b0v = bottoms[i], b1v = bottoms[(i + 1) % n];
             float wallLow = Math.Min(b0v, b1v);
             float wallHigh = Math.Max(b0v, b1v);
@@ -2059,8 +2090,16 @@ void fragment() {
             var b0 = new Vector3((float)p1.X, b1v, (float)p1.Z) + off;
             var a1 = new Vector3((float)p0.X, topY, (float)p0.Z) + off;
             var b1 = new Vector3((float)p1.X, topY, (float)p1.Z) + off;
-            acc.Tri(a0, outN, b0, outN, b1, outN, col);
-            acc.Tri(a0, outN, b1, outN, a1, outN, col);
+            if (flip)
+            {
+                acc.Tri(a0, outN, b0, outN, b1, outN, col);
+                acc.Tri(a0, outN, b1, outN, a1, outN, col);
+            }
+            else
+            {
+                acc.Tri(b0, outN, a0, outN, a1, outN, col);
+                acc.Tri(b0, outN, a1, outN, b1, outN, col);
+            }
             // v0.24: цокольная полоса — тёмная нижняя полоса по периметру.
             // На крутом склоне (перепад в стене > 1.2 м) горизонтальный
             // цоколь «висит» — не рисуем.

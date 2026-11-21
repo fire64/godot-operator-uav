@@ -59,7 +59,7 @@ internal static class BarrierSpec
         "stone" => Stone,
         "gabion" => new(0.50f, 0.49f, 0.47f),
         "concrete" => Concrete,
-        "metal" or "steel" or "iron" or "aluminium" => Steel,
+        "metal" or "steel" or "iron" or "aluminium" or "metal_bars" => Steel,
         "corrugated_metal" => Steel,      // Ф4.4 (nilog-хвост)
         "timber" => Wood,                 // Ф4.4
         "plastic" => new(0.60f, 0.60f, 0.60f),
@@ -203,7 +203,8 @@ internal static class BarrierSpec
                 "brick" => "brick",
                 "stone" => "stone",
                 "concrete" => "concrete",
-                "metal" or "steel" or "corrugated_metal" => "metal",
+                "metal" or "steel" or "corrugated_metal" or "metal_bars"
+                    or "iron" or "aluminium" => "metal",
                 // v0.21: свои текстуры из Unity-архива (ASSETS.md)
                 "gabion" => "gabion",
                 "plastic" => "plastic",

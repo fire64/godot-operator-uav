@@ -83,6 +83,8 @@ internal static class BuildingSpec
             ["violet"] = (238, 130, 238), ["magenta"] = (220, 60, 200),
             ["plum"] = (221, 160, 221), ["orchid"] = (218, 112, 214),
             ["pink"] = (255, 192, 203), ["rose"] = (255, 120, 150),
+            ["sienna"] = (160, 82, 45), ["cadetblue"] = (95, 158, 160),
+            ["maroon"] = (128, 40, 40),
             ["white"] = (245, 245, 245), ["ivory"] = (255, 255, 240),
             ["silver"] = (192, 192, 192), ["grey"] = (128, 128, 128),
             ["gray"] = (128, 128, 128), ["lightgrey"] = (211, 211, 211),
@@ -443,10 +445,14 @@ internal static class BuildingSpec
             "half_hipped" or "halfhipped" => RoofShape.HalfHipped,
             "gambrel" => RoofShape.Gambrel,
             "mansard" or "gambrel_high" => RoofShape.Mansard,
-            "round" or "cylindrical" or "half_cylinder" => RoofShape.Round,
+            "round" or "cylindrical" or "half_cylinder" or "half_dome" => RoofShape.Round,
+            // v0.42.1: закомара — полукруглая арка над апсидой (Лавра
+            // Сергиева Посада, 4 шт) — по силуэту ближе всего полуцилиндр.
+            "zakomar" or "zacomara" => RoofShape.Round,
             "onion" => RoofShape.Onion,
             "saltbox" or "catslide" or "crosspitched" => RoofShape.Saltbox,
             "hipped" or "hipped2" or "side_hipped" => RoofShape.Hip,
+            "gabled" or "cross_gabled" => RoofShape.Gable,
             "pyramidal" or "pyramid" => RoofShape.Pyramid,
             "skillion" or "flat_slope" or "shed" => RoofShape.Skillion,
             "dome" or "round" or "onion" or "halfonion" or "salient"

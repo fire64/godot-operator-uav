@@ -22,6 +22,12 @@ public static class GfxEnvironment
         System.Environment.GetEnvironmentVariable(name) is string s && s.Length > 0
             ? s : def;
 
+    private static float EnvF(string name, float def) =>
+        float.TryParse(Env(name, ""),
+            System.Globalization.NumberStyles.Any,
+            System.Globalization.CultureInfo.InvariantCulture, out float v)
+            ? v : def;
+
     private static bool Flag(string name, string def) =>
         Env(name, def) is "1" or "true" or "yes";
 
@@ -132,11 +138,18 @@ public static class GfxEnvironment
         {
             BackgroundMode = Godot.Environment.BGMode.Sky,
             Sky = new Sky { SkyMaterial = skyMat },
-            AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-            AmbientLightEnergy = night ? 0.55f : (quality ? 0.85f : 0.8f),
+            // v0.42.1 (регион-тест СП): ambient ЦВЕТОМ, не из неба.
+            // Sky-радианс в gl_compatibility/llvmpipe давал слишком тёмные
+            // теневые фасады («чёрная стена» Лавры с теневой стороны,
+            // «половина/половина» от тени соседа). Плоский серо-голубой
+            // ambient гарантирован на всех рендерерах; GOR_AMBIENT_E —
+            // ручная подстройка энергии.
+            AmbientLightSource = Godot.Environment.AmbientSource.Color,
+            AmbientLightEnergy = EnvF("GOR_AMBIENT_E",
+                night ? 0.55f : 1.0f),
             AmbientLightColor = night
                 ? new Color(0.45f, 0.55f, 0.75f)
-                : Colors.White,
+                : new Color(0.56f, 0.61f, 0.70f),
             TonemapMode = tonemap == "aces"
                 ? Godot.Environment.ToneMapper.Aces
                 : Godot.Environment.ToneMapper.Linear,

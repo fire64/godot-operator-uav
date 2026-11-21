@@ -2,7 +2,7 @@
 
 [resource]
 resource_name = "glass"
-albedo_color = Color(0.10, 0.14, 0.18, 1)
+albedo_color = Color(0.2, 0.25, 0.31, 1)
 roughness = 0.35
 metallic = 0.0
 cull_mode = 2
