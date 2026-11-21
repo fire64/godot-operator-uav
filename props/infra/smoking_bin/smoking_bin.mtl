@@ -1,0 +1,16 @@
+# Material library for infra/smoking_bin
+
+newmtl ashtray_steel
+Ka 0.2040 0.2100 0.2220
+Kd 0.6800 0.7000 0.7400
+Ks 0.6500 0.6500 0.7000
+Ns 90.0
+d 1.0000
+
+newmtl metal_dark
+Ka 0.0600 0.0660 0.0750
+Kd 0.2000 0.2200 0.2500
+Ks 0.3800 0.3800 0.4200
+Ns 55.0
+d 1.0000
+

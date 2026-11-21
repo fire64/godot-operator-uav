@@ -1408,6 +1408,9 @@ public partial class Main : Node3D
     private static int RunSelfTest()
     {
         int fails = 0;
+        // v0.40: проверки крыш/пикера ходят через OsmMeshBuilder.Build —
+        // им нужны пикерные буферы (в рендере отключаются GOR_PICK=0)
+        OsmMeshBuilder.CollectPicks = true;
         void Check(string name, double got, double want, double tol)
         {
             bool ok = Math.Abs(got - want) <= tol;
@@ -2082,8 +2085,10 @@ public partial class Main : Node3D
         double MaxYOf(OsmData od)
         {
             var r = OsmMeshBuilder.Build(od, gridW, frameW);
+            // v0.40: пикерные буферы собираются только при CollectPicks —
+            // для высоты крыши годится любой из мешей (порядок не важен)
+            var va = VertArray(r.BuildingsPick ?? r.Buildings);
             float m = float.MinValue;
-            var va = VertArray(r.BuildingsPick);
             foreach (var v in va) m = Math.Max(m, v.Y);
             return m;
         }

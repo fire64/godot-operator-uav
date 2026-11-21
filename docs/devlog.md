@@ -1125,3 +1125,42 @@ EmitManMadeNode (узлы man_made; water_tower добавлен в список
 нет. Эмиссия головок фонарей ночью требует точечной позы у lit-улицы —
 v0.39.1.
 
+
+### v0.40 — пропы заявки №4: 37 OBJ-моделей подключены (партия №2)
+
+Поставка yeysk_props_v2.zip: знаки перехода/уступи, гидрант, светофор,
+вышка сотовой связи, шлагбаум, жд-тупиковый упор, будка ТП, труба с
+полосами, флагшток с alpha-флагом, статуя, обзорная башня, мачта
+освещения, маяк, ВЛ 35-110, банкомат, сити-стела, билборд, бетонный
+блок, воркаут, ёмкость-силос, пожарный бак, спасательная вышка, стойка
+с кругом, турникет, цепь, аттракцион, инфощит, камеры, крест, столы,
+раковина, такси, велопрокат, урна. Валидация ТТХ: 35 OK + 2 WARN
+приняты по ТТХ заявки (cctv_cam — голова на стойку, lift_gate — стрела
+30°) — scripts/validate_props_v2.py.
+
+Код: таблица PoiPropTable (24 простые замены, ориентация 0/1/2),
+перекрёстки — sign_ped/traffic_light у зебры, переезды + шлагбаум,
+барьеры (block/turnstile/lift_gate → OBJ), EmitManMadeNode (mast/
+chimney/flagpole/tower по tower:type/lighthouse/storage_tank → OBJ),
+EmitPowerNode → будка, EmitHVPole — pylon_35 с точками подвеса
+(15.5/17.6 м), chain-линии тайлами, аттракционы по центрам полигонов,
+статуя для artwork и memorial=bust/statue. isPoiTag расширен
+(traffic_signals/give_way/stop/speed_camera/buffer_stop/advertising/
+attraction/sport; man_made: surveillance/cross).
+
+Память (OOM llvmpipe 4 ГБ): barAcc пересёк удвоение списков 4M→8M —
+пресайз Acc(capHint) + SkipMainColor (цвета/UV не дублируются в главные
+списки barAcc, пикер читает позиции+нормали) + пикерные меши только при
+CollectPicks (GOR_PICK=0 −0.13 ГБ). Selftest: CollectPicks=true в
+RunSelfTest (MaxYOf через BuildingsPick ?? Buildings).
+
+Проверка: selftest 153/153 OK; кадры v0.40_frames (эталон центра 21 м +
+3 уровня глаз): деревья/кран/стела; [dbg] accs: bar=4.31M; POI:2150
+(+105 новых объектов); notimplemented.txt пуст.
+
+Процедура кадров в пересобранной песочнице: инструменты в
+/tmp/my-project/tools (godot 4.7.2 mono + dotnet), DISPLAY=:99 (Xvfb),
+GOR_TOKENS_FILE=/tmp/my-project/secrets/mapbox_tokens.json,
+GOR_FLY=0 + GOR_POSE=x,z,yaw,h,pitch → авто-screenshot + Quit; вместе с
+GOR_PED высоту задавать 5-м параметром позы (2 м). Мониторный сброс
+Roslyn-сервера (dotnet build-server shutdown) — −320 МБ baseline.

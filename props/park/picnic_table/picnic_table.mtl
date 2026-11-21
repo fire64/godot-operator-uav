@@ -1,0 +1,16 @@
+# Material library for park/picnic_table
+
+newmtl wood_frame
+Ka 0.1620 0.1140 0.0660
+Kd 0.5400 0.3800 0.2200
+Ks 0.1400 0.1200 0.1000
+Ns 20.0
+d 1.0000
+
+newmtl wood_plank
+Ka 0.2160 0.1560 0.0900
+Kd 0.7200 0.5200 0.3000
+Ks 0.1400 0.1200 0.1000
+Ns 20.0
+d 1.0000
+

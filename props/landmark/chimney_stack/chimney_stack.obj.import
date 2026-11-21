@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://ol6pdsclktw1"
+path="res://.godot/imported/chimney_stack.obj-8771a2eba36b18b73fb62c02d08d223b.mesh"
+
+[deps]
+
+files=["res://.godot/imported/chimney_stack.obj-8771a2eba36b18b73fb62c02d08d223b.mesh"]
+
+source_file="res://props/landmark/chimney_stack/chimney_stack.obj"
+dest_files=["res://.godot/imported/chimney_stack.obj-8771a2eba36b18b73fb62c02d08d223b.mesh", "res://.godot/imported/chimney_stack.obj-8771a2eba36b18b73fb62c02d08d223b.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

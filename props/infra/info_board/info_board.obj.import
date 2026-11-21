@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://dvf4dhtd5ovq8"
+path="res://.godot/imported/info_board.obj-2982c0b280e04d0888cb98891e66e7dd.mesh"
+
+[deps]
+
+files=["res://.godot/imported/info_board.obj-2982c0b280e04d0888cb98891e66e7dd.mesh"]
+
+source_file="res://props/infra/info_board/info_board.obj"
+dest_files=["res://.godot/imported/info_board.obj-2982c0b280e04d0888cb98891e66e7dd.mesh", "res://.godot/imported/info_board.obj-2982c0b280e04d0888cb98891e66e7dd.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

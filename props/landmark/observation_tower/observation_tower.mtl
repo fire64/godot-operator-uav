@@ -1,0 +1,23 @@
+# Material library for landmark/observation_tower
+
+newmtl roof_green
+Ka 0.0840 0.1320 0.1020
+Kd 0.2800 0.4400 0.3400
+Ks 0.3000 0.3400 0.3200
+Ns 45.0
+d 1.0000
+
+newmtl steel_frame
+Ka 0.1020 0.1110 0.1200
+Kd 0.3400 0.3700 0.4000
+Ks 0.3500 0.3500 0.3800
+Ns 50.0
+d 1.0000
+
+newmtl tower_wood
+Ka 0.1740 0.1320 0.0900
+Kd 0.5800 0.4400 0.3000
+Ks 0.1500 0.1300 0.1000
+Ns 22.0
+d 1.0000
+

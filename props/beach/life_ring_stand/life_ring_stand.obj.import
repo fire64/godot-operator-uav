@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://cxshflquw3mae"
+path="res://.godot/imported/life_ring_stand.obj-45e7875737fa9c87c084426c5c8b9889.mesh"
+
+[deps]
+
+files=["res://.godot/imported/life_ring_stand.obj-45e7875737fa9c87c084426c5c8b9889.mesh"]
+
+source_file="res://props/beach/life_ring_stand/life_ring_stand.obj"
+dest_files=["res://.godot/imported/life_ring_stand.obj-45e7875737fa9c87c084426c5c8b9889.mesh", "res://.godot/imported/life_ring_stand.obj-45e7875737fa9c87c084426c5c8b9889.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

@@ -1,0 +1,23 @@
+# Material library for infra/sign_give_way
+
+newmtl pole_steel
+Ka 0.1860 0.1920 0.1980
+Kd 0.6200 0.6400 0.6600
+Ks 0.3500 0.3500 0.3800
+Ns 50.0
+d 1.0000
+
+newmtl sign_red
+Ka 0.2460 0.0480 0.0480
+Kd 0.8200 0.1600 0.1600
+Ks 0.2500 0.2200 0.2200
+Ns 40.0
+d 1.0000
+
+newmtl sign_white
+Ka 0.2820 0.2850 0.2880
+Kd 0.9400 0.9500 0.9600
+Ks 0.2000 0.2000 0.2000
+Ns 30.0
+d 1.0000
+

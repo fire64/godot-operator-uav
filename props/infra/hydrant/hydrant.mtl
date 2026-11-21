@@ -1,0 +1,16 @@
+# Material library for infra/hydrant
+
+newmtl hydrant_red
+Ka 0.2160 0.0450 0.0360
+Kd 0.7200 0.1500 0.1200
+Ks 0.3500 0.2500 0.2500
+Ns 55.0
+d 1.0000
+
+newmtl metal_cap
+Ka 0.1350 0.1410 0.1500
+Kd 0.4500 0.4700 0.5000
+Ks 0.4500 0.4500 0.4800
+Ns 65.0
+d 1.0000
+

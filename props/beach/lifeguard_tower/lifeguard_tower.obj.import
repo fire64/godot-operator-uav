@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://c0n2gjl4qrjs2"
+path="res://.godot/imported/lifeguard_tower.obj-2c91b24de1d6c904d65e0a65b5790187.mesh"
+
+[deps]
+
+files=["res://.godot/imported/lifeguard_tower.obj-2c91b24de1d6c904d65e0a65b5790187.mesh"]
+
+source_file="res://props/beach/lifeguard_tower/lifeguard_tower.obj"
+dest_files=["res://.godot/imported/lifeguard_tower.obj-2c91b24de1d6c904d65e0a65b5790187.mesh", "res://.godot/imported/lifeguard_tower.obj-2c91b24de1d6c904d65e0a65b5790187.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

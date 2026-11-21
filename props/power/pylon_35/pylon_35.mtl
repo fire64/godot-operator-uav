@@ -1,0 +1,16 @@
+# Material library for power/pylon_35
+
+newmtl insulator
+Ka 0.2580 0.2640 0.2700
+Kd 0.8600 0.8800 0.9000
+Ks 0.6500 0.6500 0.7000
+Ns 90.0
+d 1.0000
+
+newmtl steel_galv
+Ka 0.1920 0.2010 0.2100
+Kd 0.6400 0.6700 0.7000
+Ks 0.4000 0.4000 0.4400
+Ns 55.0
+d 1.0000
+

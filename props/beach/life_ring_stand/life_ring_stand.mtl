@@ -1,0 +1,23 @@
+# Material library for beach/life_ring_stand
+
+newmtl base_grey
+Ka 0.1260 0.1320 0.1380
+Kd 0.4200 0.4400 0.4600
+Ks 0.2500 0.2500 0.2800
+Ns 35.0
+d 1.0000
+
+newmtl post_white
+Ka 0.2700 0.2700 0.2640
+Kd 0.9000 0.9000 0.8800
+Ks 0.2000 0.2000 0.2000
+Ns 30.0
+d 1.0000
+
+newmtl ring_red
+Ka 0.2520 0.0480 0.0420
+Kd 0.8400 0.1600 0.1400
+Ks 0.3000 0.2500 0.2500
+Ns 45.0
+d 1.0000
+

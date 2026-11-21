@@ -1,0 +1,16 @@
+# Material library for infra/block_barrier
+
+newmtl concrete
+Ka 0.1650 0.1650 0.1620
+Kd 0.5500 0.5500 0.5400
+Ks 0.1000 0.1000 0.1000
+Ns 15.0
+d 1.0000
+
+newmtl rebar_steel
+Ka 0.1020 0.1050 0.1110
+Kd 0.3400 0.3500 0.3700
+Ks 0.4000 0.4000 0.4200
+Ns 55.0
+d 1.0000
+

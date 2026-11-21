@@ -544,6 +544,26 @@ void fragment() {
         // v0.23: UV для OBJ-пропов (текстурированные стены их не читают —
         // triplanar, поэтому для не-пропов остаются нулевые).
         public readonly List<Vector2> Uv = new();
+
+        /// <summary>v0.40: пресайз под финальный объём вершин — исключает
+        /// удвоение списков 4M→8M (транзиентный пик ~+0.4 ГБ, OOM).</summary>
+        public Acc(int capHint = 0)
+        {
+            if (capHint > 0)
+            {
+                V.Capacity = capHint;
+                N.Capacity = capHint;
+                C.Capacity = capHint;
+                Uv.Capacity = capHint;
+            }
+        }
+
+        /// <summary>v0.40: не дублировать цвета/UV в главных списках — для
+        /// acc, которые уходят ТОЛЬКО в текстурированные чанки (барьеры/
+        /// пропы/деревья): пикерный меш читает позиции+нормали, цвета
+        /// рендерятся из per-material буферов. Экономия ~0.24 ГБ.</summary>
+        public bool SkipMainColor;
+
         public int VertCount => V.Count;
 
         // --- per-material буферы (текстурированные поверхности) ---
@@ -584,10 +604,14 @@ void fragment() {
             Vector3 c, Vector3 nc, Color col,
             Vector2 uva = default, Vector2 uvb = default, Vector2 uvc = default)
         {
-            V.Add(a); N.Add(na); C.Add(col);
-            V.Add(b); N.Add(nb); C.Add(col);
-            V.Add(c); N.Add(nc); C.Add(col);
-            Uv.Add(uva); Uv.Add(uvb); Uv.Add(uvc);
+            V.Add(a); N.Add(na);
+            V.Add(b); N.Add(nb);
+            V.Add(c); N.Add(nc);
+            if (!SkipMainColor)
+            {
+                C.Add(col); C.Add(col); C.Add(col);
+                Uv.Add(uva); Uv.Add(uvb); Uv.Add(uvc);
+            }
             if (_matV.TryGetValue(_matKey, out var mv))
             {
                 mv.Add(a); mv.Add(b); mv.Add(c);
@@ -634,7 +658,10 @@ void fragment() {
             arrays.Resize((int)Mesh.ArrayType.Max);
             arrays[(int)Mesh.ArrayType.Vertex] = V.ToArray();
             arrays[(int)Mesh.ArrayType.Normal] = N.ToArray();
-            arrays[(int)Mesh.ArrayType.Color] = C.ToArray();
+            // v0.40: при SkipMainColor цветов меньше вершин — пикерный
+            // меш без цвета (используется только для луча)
+            if (C.Count == V.Count)
+                arrays[(int)Mesh.ArrayType.Color] = C.ToArray();
             var mesh = new ArrayMesh();
             mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
             return mesh;
@@ -650,7 +677,10 @@ void fragment() {
         var res = new Result();
         var bAcc = new Acc();
         var rAcc = new Acc();
-        var barAcc = new Acc();
+        // v0.40: barAcc — только текстурированные чанки (барьеры/пропы/
+        // деревья); пикерные списки без цветов/UV, пресайз 4.6M против
+        // удвоения 4M→8M (транзиентный пик ~+0.4 ГБ — OOM llvmpipe)
+        var barAcc = new Acc(4_600_000) { SkipMainColor = true };
         var wAcc = new Acc();
         var lAcc = new Acc();
         float extent = grid.StepX * (grid.W - 1);
@@ -1045,6 +1075,10 @@ void fragment() {
             }
             else if (w.Tags.TryGetValue("barrier", out string bar))
             {
+                // v0.40 (Ф8): цепь на столбиках — тайлы модели вдоль линии
+                if (bar == "chain" &&
+                    EmitChainLine(barAcc, w, frame, grid, res))
+                    continue;
                 // Линейные барьеры (v0.9): заборы, стены, изгороди.
                 var spec = BarrierSpec.Parse(w.Tags);
                 if (spec.Kind == BarrierSpec.Kind.Unknown)
@@ -1100,6 +1134,9 @@ void fragment() {
                 else if (w.Tags.TryGetValue("leisure", out string lp) &&
                          lp == "playground")
                     EmitPlaygroundEquip(barAcc, ring, grid, w.Id, res);
+                else if (w.Tags.TryGetValue("attraction", out string atW) &&
+                         atW == "amusement_ride")
+                    EmitAmusementRide(barAcc, ring, grid, w.Id, res);
                 Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
             }
             }
@@ -1128,12 +1165,14 @@ void fragment() {
             // и power (трансформаторные короба) рядом с барьерами.
             bool isBarrier = n.Tags.TryGetValue("barrier", out string nb) &&
                 (nb == "gate" || nb == "lift_gate" || nb == "bollard" ||
-                 nb == "cycle_barrier" || nb == "block");
+                 nb == "cycle_barrier" || nb == "block" ||
+                 nb == "turnstile");
             bool isManMade = n.Tags.TryGetValue("man_made", out string mmN) &&
                 (mmN == "mast" || mmN == "crane" || mmN == "column" ||
                  mmN == "flagpole" || mmN == "chimney" || mmN == "tower" ||
                  mmN == "lighthouse" || mmN == "antenna" || mmN == "beacon" ||
-                 mmN == "storage_tank" || mmN == "water_tower");
+                 mmN == "storage_tank" || mmN == "water_tower" ||
+                 mmN == "surveillance" || mmN == "cross");
             bool isPower = n.Tags.TryGetValue("power", out string pwN) &&
                 (pwN == "transformer" || pwN == "substation");
             bool isPoiTag = n.Tags.ContainsKey("amenity") ||
@@ -1145,9 +1184,18 @@ void fragment() {
                 (n.Tags.TryGetValue("natural", out string ntN) && ntN == "tree") ||
                 (n.Tags.TryGetValue("highway", out string hwN) &&
                  (hwN == "crossing" || hwN == "street_lamp" ||
-                  hwN == "bus_stop")) ||
+                  hwN == "bus_stop" || hwN == "traffic_signals" ||
+                  hwN == "give_way" || hwN == "stop" ||
+                  hwN == "speed_camera")) ||
                 (n.Tags.TryGetValue("railway", out string rwN) &&
-                 rwN == "level_crossing");
+                 (rwN == "level_crossing" || rwN == "buffer_stop")) ||
+                (n.Tags.TryGetValue("advertising", out string adN) &&
+                 (adN == "column" || adN == "totem" ||
+                  adN == "billboard")) ||
+                (n.Tags.TryGetValue("attraction", out string atN) &&
+                 atN == "amusement_ride") ||
+                (n.Tags.TryGetValue("sport", out string spN) &&
+                 spN == "table_tennis");
             if (!isBarrier && !isManMade && !isPower && !isPoiTag) continue;
             var (nx, nz) = frame.ToWorld(n.Lat, n.Lon);
             // Ориентация: у дороги — створ поперёк, у забора — вдоль линии.
@@ -1185,7 +1233,7 @@ void fragment() {
                     barAcc.SetMaterial(mmN == "chimney"
                         ? "barriersurface/brick" : "barriersurface/metal");
                     EmitManMadeNode(mmN, (float)nx, (float)nz, lineDir,
-                        grid, barAcc, TagHeight(n.Tags), res);
+                        grid, barAcc, TagHeight(n.Tags), res, n.Tags);
                     Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "man_made");
                     if (mmN == "storage_tank") res.TankCount++;
                     else res.ServiceCount++;
@@ -1301,17 +1349,25 @@ void fragment() {
             if (anyBuilt) res.MultipolygonCount++;
         }
 
-        res.BuildingsPick = bAcc.Commit();   // единый буфер для пикера
-        res.RoadsPick = rAcc.Commit();
+        // v0.40: пикерные меши — только при включённом пикере
+        // (GOR_PICK=0 экономит ~0.13 ГБ копий позиций/нормалей)
+        res.BuildingsPick = CollectPicks
+            ? bAcc.Commit() : null;   // единый буфер для пикера
+        res.RoadsPick = CollectPicks ? rAcc.Commit() : null;
         // v0.27 (Ф9.3): провода — OSM power=line + процедурные уличные
         // линии вдоль дорог жилой зоны (в OSM Ейска низковольтных нет)
         BuildPowerLines(osm, frame, extent, grid, barAcc, res);
-        res.BarriersPick = barAcc.Commit();
+        res.BarriersPick = CollectPicks ? barAcc.Commit() : null;
         // Ф5.1: крупные категории — чанковый коммит (отсечение чанков);
         // Ф5.4: чанковая категория НЕ дублирует единый меш (пик памяти).
         bool chunkB = bAcc.VertCount > 150000;
         bool chunkR = rAcc.VertCount > 150000;
         bool chunkBar = barAcc.VertCount > 150000;
+        // v0.40: диагностика памяти acc (пресайз vs удвоения)
+        System.Console.WriteLine(
+            $"[dbg] accs: bld={bAcc.VertCount} roads={rAcc.VertCount} " +
+            $"bar={barAcc.VertCount} water={wAcc.VertCount} " +
+            $"land={lAcc.VertCount}");
         if (chunkB) res.BuildingChunks = CommitChunked(bAcc, extent);
         if (chunkR) res.RoadChunks = CommitChunked(rAcc, extent);
         if (chunkBar) res.BarrierChunks = CommitChunked(barAcc, extent);
@@ -4447,12 +4503,39 @@ void fragment() {
                     1.0f, 1.15f, GateMetal);
                 break;
             case "lift_gate":
+                // v0.40 (Ф8): шлагбаум из OBJ (стрела поднята 30°);
+                // фолбэк — столбы со стрелой
+                if (ObjLoader.Get("infra/lift_gate") != null)
+                {
+                    var tl = Transform3D.Identity
+                        .Rotated(Vector3.Up, MathF.Atan2(-bar.Y, bar.X))
+                        .Translated(new Vector3(cx,
+                            grid.SampleClamped(cx, cz) - 0.02f, cz));
+                    EmitObj(acc, "infra/lift_gate", tl);
+                    break;
+                }
                 EmitPost(grid, acc, cx + bar.X * 2.2f, cz + bar.Y * 2.2f,
                     1.0f, GateMetal);
                 EmitPost(grid, acc, cx - bar.X * 2.2f, cz - bar.Y * 2.2f,
                     1.0f, GateMetal);
                 EmitBar(grid, acc, cx, cz, bar, 2.2f, 0.05f,
                     0.75f, 0.92f, LiftGateColor);
+                break;
+            case "turnstile":
+                // v0.40 (Ф8): пляжный турникет-вертушка
+                if (ObjLoader.Get("beach/turnstile") != null)
+                {
+                    var tt = Transform3D.Identity
+                        .Rotated(Vector3.Up, MathF.Atan2(-bar.Y, bar.X))
+                        .Translated(new Vector3(cx,
+                            grid.SampleClamped(cx, cz) - 0.02f, cz));
+                    EmitObj(acc, "beach/turnstile", tt);
+                    break;
+                }
+                EmitPost(grid, acc, cx + bar.X * 0.7f, cz + bar.Y * 0.7f,
+                    1.2f, GateMetal);
+                EmitPost(grid, acc, cx - bar.X * 0.7f, cz - bar.Y * 0.7f,
+                    1.2f, GateMetal);
                 break;
             case "bollard":
                 EmitPost(grid, acc, cx, cz, 0.85f, BollardColor);
@@ -4468,6 +4551,16 @@ void fragment() {
                     0.80f, 0.90f, GateMetal);
                 break;
             case "block":
+                // v0.40 (Ф8): бетонный блок из OBJ; фолбэк — бокс
+                if (ObjLoader.Get("infra/block_barrier") != null)
+                {
+                    var tb = Transform3D.Identity
+                        .Rotated(Vector3.Up, MathF.Atan2(-bar.Y, bar.X))
+                        .Translated(new Vector3(cx,
+                            grid.SampleClamped(cx, cz), cz));
+                    EmitObj(acc, "infra/block_barrier", tb);
+                    break;
+                }
                 EmitBar(grid, acc, cx, cz, bar, 0.6f, 0.45f,
                     0f, 0.8f, BlockColor);
                 break;
@@ -4831,7 +4924,7 @@ void fragment() {
     /// <summary>Точечные man_made-объекты порта и города.</summary>
     private static void EmitManMadeNode(string kind, float cx, float cz,
         Vector2 lineDir, TerrainData grid, Acc acc, float heightIn = 0f,
-        Result res = null)
+        Result res = null, Dictionary<string, string> tags = null)
     {
         float gy = grid.SampleClamped(cx, cz);
         var across = new Vector2(-lineDir.Y, lineDir.X);
@@ -4850,6 +4943,17 @@ void fragment() {
         switch (kind)
         {
             case "mast":
+                // v0.40 (Ф8): решётчатая вышка сотовой связи из OBJ
+                // (18-24 м, антенны); фолбэк — палка с 3 оттяжками
+                if (ObjLoader.Get("infra/cell_tower") != null)
+                {
+                    var tMT = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 7f + cz * 13f), 66) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy, cz));
+                    EmitObj(acc, "infra/cell_tower", tMT);
+                    break;
+                }
                 EmitRod(acc, new Vector3(cx, gy - 0.3f, cz),
                     new Vector3(cx, gy + h, cz), 0.15f, GateMetal);
                 float baseAng = MathF.Atan2(lineDir.Y, lineDir.X);
@@ -4912,20 +5016,75 @@ void fragment() {
                     new Color(0.58f, 0.40f, 0.32f), 10);
                 break;
             case "flagpole":
+                // v0.40 (Ф8): флагшток с флагом (alpha-png) из OBJ;
+                // фолбэк — голый столб
+                if (ObjLoader.Get("landmark/flagpole") != null)
+                {
+                    var tFP = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 9f + cz * 3f), 67) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy, cz));
+                    EmitObj(acc, "landmark/flagpole", tFP);
+                    break;
+                }
                 EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
                     new Vector3(cx, gy + h, cz), 0.08f, GateMetal);
                 break;
             case "chimney":
+                // v0.40 (Ф8): труба с полосами из OBJ (H 25, масштаб под
+                // тег height); фолбэк — цилиндр
+                if (ObjLoader.Get("landmark/chimney_stack") != null)
+                {
+                    float sCH = h > 0 ? Math.Clamp(h / 25f, 0.75f, 1.4f) : 1f;
+                    var tCH = Transform3D.Identity
+                        .Scaled(Vector3.One * sCH)
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 3f + cz * 17f), 68) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy, cz));
+                    EmitObj(acc, "landmark/chimney_stack", tCH);
+                    res?.ChimneyTops.Add(new Vector3(cx,
+                        gy + 25f * sCH + 0.15f, cz));
+                    break;
+                }
                 EmitCylinder(acc, cx, cz, 1.3f, 1.0f, gy - 0.3f, gy + h,
                     ChimneyColor, 10, 1.2f);
                 // v0.36: верх трубы — точка эмиттера дыма (Main)
                 res?.ChimneyTops.Add(new Vector3(cx, gy + h + 0.15f, cz));
                 break;
             case "tower":
+                // v0.40 (Ф8): профиль по tower:type — обзорная вышка,
+                // мачта освещения, вышка связи; фолбэк — бокс-ствол
+                string tt2 = tags != null &&
+                    tags.TryGetValue("tower:type", out string ttv)
+                    ? ttv : null;
+                string towerModel =
+                    tt2 == "observation" ? "landmark/observation_tower" :
+                    tt2 == "lighting" ? "landmark/light_tower" :
+                    tt2 == "communication" || tt2 == "radio"
+                        ? "infra/cell_tower" : null;
+                if (towerModel != null && ObjLoader.Get(towerModel) != null)
+                {
+                    var tTW = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 11f + cz * 7f), 69) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy, cz));
+                    EmitObj(acc, towerModel, tTW);
+                    break;
+                }
                 EmitBar(grid, acc, cx, cz, across, 1.4f, 1.4f,
                     0f, h, GateMetal);
                 break;
             case "lighthouse":
+                // v0.40 (Ф8): маяк из OBJ; фолбэк — цилиндры
+                if (ObjLoader.Get("landmark/lighthouse") != null)
+                {
+                    var tLH = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 5f + cz * 19f), 70) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy, cz));
+                    EmitObj(acc, "landmark/lighthouse", tLH);
+                    break;
+                }
                 EmitCylinder(acc, cx, cz, 2.2f, 1.4f, gy - 0.3f, gy + h,
                     LighthouseColor, 12, 0f);
                 EmitCylinder(acc, cx, cz, 1.1f, 1.1f, gy + h, gy + h + 1.6f,
@@ -4940,16 +5099,75 @@ void fragment() {
                     new Vector3(cx, gy + h, cz), 0.1f, BeaconColor);
                 break;
             case "storage_tank":
+                // v0.40 (Ф8): ёмкость/силос из OBJ (масштаб под height);
+                // фолбэк — цилиндр
+                if (ObjLoader.Get("landmark/tank_silo") != null)
+                {
+                    float sTK = h > 0 ? Math.Clamp(h / 10f, 0.7f, 1.4f) : 1f;
+                    var tTK = Transform3D.Identity
+                        .Scaled(Vector3.One * sTK)
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 13f + cz * 5f), 71) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy, cz));
+                    EmitObj(acc, "landmark/tank_silo", tTK);
+                    break;
+                }
                 EmitCylinder(acc, cx, cz, 4f, 4f, gy - 0.3f, gy + 8f,
                     TankMetalColor, 14, 0.7f);
+                break;
+            case "surveillance":
+                // v0.40 (Ф8): камера наблюдения на стойке 3.5 м
+                if (ObjLoader.Get("infra/cctv_cam") != null)
+                {
+                    float py = gy + 3.5f;
+                    EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
+                        new Vector3(cx, py, cz), 0.05f, GateMetal);
+                    var tSV = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 7f + cz * 23f), 72) * MathF.Tau)
+                        .Translated(new Vector3(cx, py, cz));
+                    EmitObj(acc, "infra/cctv_cam", tSV);
+                    break;
+                }
+                EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
+                    new Vector3(cx, gy + 3.5f, cz), 0.05f, GateMetal);
+                break;
+            case "cross":
+                // v0.40 (Ф8): обетный крест из OBJ; фолбэк — столб с
+                // перекладиной
+                if (ObjLoader.Get("landmark/wayside_cross") != null)
+                {
+                    var tCR2 = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 3f + cz * 31f), 73) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy, cz));
+                    EmitObj(acc, "landmark/wayside_cross", tCR2);
+                    break;
+                }
+                EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
+                    new Vector3(cx, gy + 3f, cz), 0.08f, GateMetal);
+                EmitBar(acc, new Vector3(cx, gy + 2.2f, cz),
+                    new Vector3(cx + 0.7f, gy + 2.2f, cz), 0.08f, GateMetal);
+                EmitBar(acc, new Vector3(cx, gy + 2.2f, cz),
+                    new Vector3(cx, gy + 2.2f, cz + 0.7f), 0.08f, GateMetal);
                 break;
         }
     }
 
-    /// <summary>Трансформаторный короб (power=transformer/substation).</summary>
+    /// <summary>Трансформаторный короб (power=transformer/substation):
+    /// v0.40 (Ф8) — будка из OBJ (жалюзи, жёлтая полоса); фолбэк — бокс.</summary>
     private static void EmitPowerNode(string kind, float cx, float cz,
         TerrainData grid, Acc acc)
     {
+        if (ObjLoader.Get("infra/transformer_box") != null)
+        {
+            var t = Transform3D.Identity
+                .Rotated(Vector3.Up,
+                    Hash01((long)(cx * 17f + cz * 9f), 74) * MathF.Tau)
+                .Translated(new Vector3(cx, grid.SampleClamped(cx, cz), cz));
+            EmitObj(acc, "infra/transformer_box", t);
+            return;
+        }
         EmitBar(grid, acc, cx, cz, Vector2.Right, 1.4f, 1.1f,
             0.2f, 2.6f, TransformerColor);
     }
@@ -4978,6 +5196,9 @@ void fragment() {
             float t = lo + (hi - lo) * (0.25f + 0.25f * k);
             float px = alongX ? t : cross;
             float pz = alongX ? cross : t;
+            // v0.40: полигоны подстанций остаются процедурными (185
+            // площадок × 3 OBJ-короба = +0.55 млн вершин — OOM llvmpipe);
+            // OBJ-будка — только на узлах power=*
             EmitBar(grid, acc, px, pz, axis, 1.7f, 1.2f, 0.2f, 2.6f,
                 TransformerColor);
         }
@@ -5285,6 +5506,30 @@ void fragment() {
         return pins;
     }
 
+    /// <summary>v0.40 (Ф8): ВЛ-опора 35-110 кВ из OBJ (17.5 м, траверса
+    /// ±3.0 на 15.5 м, штырь-вершина) или СВ-95-фолбэк. Точки подвеса
+    /// 3 проводов.</summary>
+    private static List<Vector3> EmitHVPole(Acc acc, float x, float z,
+        float gy, Vector2 dir)
+    {
+        if (ObjLoader.Get("power/pylon_35") != null)
+        {
+            var perp = new Vector2(-dir.Y, dir.X);
+            var t = Transform3D.Identity
+                .Rotated(Vector3.Up, MathF.Atan2(-perp.Y, perp.X))
+                .Translated(new Vector3(x, gy - 0.05f, z));
+            EmitObj(acc, "power/pylon_35", t);
+            float half = 3.0f, py = gy + 15.5f;
+            return new List<Vector3>
+            {
+                new(x, gy + 17.6f, z),
+                new(x - perp.X * half, py, z - perp.Y * half),
+                new(x + perp.X * half, py, z + perp.Y * half),
+            };
+        }
+        return EmitPole(acc, x, z, gy, 11.5f, 1.6f, dir, true);
+    }
+
     private static void BuildPowerLines(OsmData osm, OsmGeoFrame frame,
         float extent, TerrainData grid, Acc acc, Result res)
     {
@@ -5323,8 +5568,7 @@ void fragment() {
                         pts[i + 1].Z - pts[i - 1].Z);
                 if (dir.LengthSquared() < 1e-6f) continue;
                 dir = dir.Normalized();
-                var pins = EmitPole(acc, p.X, p.Z, p.Y, 11.5f, 1.6f, dir,
-                    true);
+                var pins = EmitHVPole(acc, p.X, p.Z, p.Y, dir);
                 pins0.Add(pins);
                 polesHv++;
             }
@@ -5604,9 +5848,20 @@ void fragment() {
         }
         if (tags.GetValueOrDefault("emergency") == "fire_hydrant")
         {
-            barAcc.SetMaterial("barriersurface/metal");
-            EmitCylinder(barAcc, x, z, 0.12f, 0.10f, gy - 0.1f, gy + 0.75f,
-                new Color(0.72f, 0.15f, 0.12f), 8, 0.08f);
+            // v0.40 (Ф8): гидрант из OBJ; фолбэк — красный цилиндр
+            if (ObjLoader.Get("infra/hydrant") != null)
+            {
+                var tHY = Transform3D.Identity
+                    .Rotated(Vector3.Up, Hash01(id, 76) * MathF.Tau)
+                    .Translated(new Vector3(x, gy, z));
+                EmitObj(barAcc, "infra/hydrant", tHY);
+            }
+            else
+            {
+                barAcc.SetMaterial("barriersurface/metal");
+                EmitCylinder(barAcc, x, z, 0.12f, 0.10f, gy - 0.1f,
+                    gy + 0.75f, new Color(0.72f, 0.15f, 0.12f), 8, 0.08f);
+            }
             res.PoiCount++;
             return;
         }
@@ -5651,6 +5906,37 @@ void fragment() {
         if (hw == "crossing")
         {
             EmitZebra(rAcc, x, z, lineDir, grid);
+            // v0.40 (Ф8): знак перехода на тротуаре (или светофор на
+            // оборудованном переходе); тротуар — вдоль пешеходной линии
+            var road2 = new Vector2(-lineDir.Y, lineDir.X);
+            float side = Hash01(id, 77) < 0.5f ? 1f : -1f;
+            if (tags.GetValueOrDefault("crossing") == "traffic_signals")
+            {
+                if (ObjLoader.Get("infra/traffic_light") != null)
+                {
+                    float fx2 = x + road2.X * 3.6f * side
+                        + lineDir.X * 1.2f;
+                    float fz2 = z + road2.Y * 3.6f * side
+                        + lineDir.Y * 1.2f;
+                    var tTL = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            MathF.Atan2(road2.X * side, road2.Y * side))
+                        .Translated(new Vector3(fx2,
+                            grid.SampleClamped(fx2, fz2), fz2));
+                    EmitObj(barAcc, "infra/traffic_light", tTL);
+                }
+            }
+            else if (ObjLoader.Get("infra/sign_ped") != null)
+            {
+                float sx2 = x + lineDir.X * 3.4f * side;
+                float sz2 = z + lineDir.Y * 3.4f * side;
+                var tSP = Transform3D.Identity
+                    .Rotated(Vector3.Up,
+                        MathF.Atan2(-road2.X, -road2.Y))
+                    .Translated(new Vector3(sx2,
+                        grid.SampleClamped(sx2, sz2), sz2));
+                EmitObj(barAcc, "infra/sign_ped", tSP);
+            }
             res.PoiCount++;
             return;
         }
@@ -5695,17 +5981,21 @@ void fragment() {
             res.PoiCount++;
             return;
         }
-        // v0.39 (Ф7.3): стела из OBJ (мемориалы и монументы);
-        // без модели — процедурный памятник
+        // v0.39 (Ф7.3): стела из OBJ (мемориалы и монументы); v0.40:
+        // memorial=bust/statue — фигура вместо стелы. Без моделей —
+        // процедурный памятник
         if (tags.TryGetValue("historic", out string hist) &&
             hist is "memorial" or "monument")
         {
-            if (ObjLoader.Get("landmark/memorial_stela") != null)
+            string memModel =
+                tags.GetValueOrDefault("memorial") is "bust" or "statue"
+                ? "landmark/statue" : "landmark/memorial_stela";
+            if (ObjLoader.Get(memModel) != null)
             {
                 var tST = Transform3D.Identity
                     .Rotated(Vector3.Up, Hash01(id, 24) * MathF.Tau)
                     .Translated(new Vector3(x, gy, z));
-                EmitObj(barAcc, "landmark/memorial_stela", tST);
+                EmitObj(barAcc, memModel, tST);
             }
             else
                 EmitMonument(barAcc, x, z, lineDir, grid, true);
@@ -5715,11 +6005,93 @@ void fragment() {
         if (tags.TryGetValue("tourism", out string tour) &&
             (tour == "artwork" || tour == "attraction"))
         {
-            EmitMonument(barAcc, x, z, lineDir, grid, false);
+            // v0.40 (Ф8): statue/sculpture — фигура на постаменте из OBJ;
+            // прочие арт-объекты и аттракционы — процедурный памятник
+            string artType = tags.GetValueOrDefault("artwork_type");
+            if (tour == "artwork" && artType != "bust" &&
+                ObjLoader.Get("landmark/statue") != null)
+            {
+                var tAR = Transform3D.Identity
+                    .Rotated(Vector3.Up, Hash01(id, 78) * MathF.Tau)
+                    .Translated(new Vector3(x, gy, z));
+                EmitObj(barAcc, "landmark/statue", tAR);
+            }
+            else
+                EmitMonument(barAcc, x, z, lineDir, grid, false);
+            res.PoiCount++;
+            return;
+        }
+        // v0.40 (Ф8): таблица простых пропов партии №2 —
+        // «ключ\u0001значение» -> (модель, ориентация: 0 хеш,
+        // 1 +X вдоль линии, 2 лицевая −Z вдоль линии)
+        foreach (var pk in PoiPropKeys)
+        {
+            if (!tags.TryGetValue(pk, out string pv)) continue;
+            if (!PoiPropTable.TryGetValue(pk + "\u0001" + pv,
+                    out (string model, int mode) pm) ||
+                ObjLoader.Get(pm.model) == null) continue;
+            float yawP = pm.mode switch
+            {
+                1 => lineDir.LengthSquared() > 1e-8f
+                    ? MathF.Atan2(-lineDir.Y, lineDir.X)
+                    : Hash01(id, 83) * MathF.Tau,
+                2 => lineDir.LengthSquared() > 1e-8f
+                    ? MathF.Atan2(-lineDir.X, -lineDir.Y)
+                    : Hash01(id, 83) * MathF.Tau,
+                _ => Hash01(id, 83) * MathF.Tau,
+            };
+            float pxP = x, pzP = z;
+            if (pk == "highway" && lineDir.LengthSquared() > 1e-8f)
+            {
+                // дорожные знаки/светофоры — обочина поперёк линии
+                var perpP = new Vector2(-lineDir.Y, lineDir.X);
+                float sideP = Hash01(id, 84) < 0.5f ? 1f : -1f;
+                pxP += perpP.X * 2.6f * sideP;
+                pzP += perpP.Y * 2.6f * sideP;
+            }
+            var tP = Transform3D.Identity
+                .Rotated(Vector3.Up, yawP)
+                .Translated(new Vector3(pxP,
+                    grid.SampleClamped(pxP, pzP), pzP));
+            EmitObj(barAcc, pm.model, tP);
             res.PoiCount++;
             return;
         }
     }
+
+    // v0.40 (Ф8): ключи и таблица простых пропов (заявка №4, партия 2)
+    private static readonly string[] PoiPropKeys =
+    {
+        "highway", "railway", "advertising", "amenity", "leisure",
+        "sport", "tourism", "emergency", "attraction", "historic",
+    };
+    private static readonly Dictionary<string, (string model, int mode)>
+        PoiPropTable = new()
+    {
+        ["highway\u0001give_way"] = ("infra/sign_give_way", 2),
+        ["highway\u0001stop"] = ("infra/sign_give_way", 2),
+        ["highway\u0001traffic_signals"] = ("infra/traffic_light", 2),
+        ["highway\u0001speed_camera"] = ("infra/traffic_camera", 2),
+        ["railway\u0001buffer_stop"] = ("infra/buffer_stop", 1),
+        ["advertising\u0001column"] = ("infra/city_column", 0),
+        ["advertising\u0001totem"] = ("infra/city_column", 2),
+        ["advertising\u0001billboard"] = ("infra/billboard", 2),
+        ["amenity\u0001atm"] = ("infra/atm", 2),
+        ["amenity\u0001taxi"] = ("infra/taxi_sign", 2),
+        ["amenity\u0001smoking_area"] = ("infra/smoking_bin", 0),
+        ["amenity\u0001bicycle_rental"] = ("park/bike_station", 0),
+        ["leisure\u0001fitness_station"] = ("park/fitness_rig", 0),
+        ["leisure\u0001picnic_table"] = ("park/picnic_table", 0),
+        ["leisure\u0001bandstand"] = ("park/bandstand", 0),
+        ["sport\u0001table_tennis"] = ("park/table_tennis", 0),
+        ["tourism\u0001information"] = ("infra/info_board", 2),
+        ["tourism\u0001viewpoint"] = ("infra/info_board", 0),
+        ["emergency\u0001water_tank"] = ("infra/fire_water_tank", 0),
+        ["emergency\u0001lifeguard"] = ("beach/lifeguard_tower", 0),
+        ["emergency\u0001life_ring"] = ("beach/life_ring_stand", 0),
+        ["attraction\u0001amusement_ride"] = ("park/amusement_ride", 0),
+        ["historic\u0001wayside_cross"] = ("landmark/wayside_cross", 0),
+    };
 
     /// <summary>«Зебра» на дороге: 6 полос поперёк пешеходного пути.</summary>
     private static void EmitZebra(Acc acc, float x, float z, Vector2 lineDir,
@@ -5768,6 +6140,16 @@ void fragment() {
             2.2f, 0.18f, 0.05f, 0.22f, wood);
         EmitBar(grid, acc, x + dir.X * 0.7f, z + dir.Y * 0.7f, across,
             2.2f, 0.18f, 0.05f, 0.22f, wood);
+        // v0.40 (Ф8): шлагбаум переезда поперёк дороги (OBJ)
+        if (ObjLoader.Get("infra/lift_gate") != null)
+        {
+            float gx = x + across.X * 3.4f, gz = z + across.Y * 3.4f;
+            var tLC = Transform3D.Identity
+                .Rotated(Vector3.Up, MathF.Atan2(-across.Y, across.X))
+                .Translated(new Vector3(gx,
+                    grid.SampleClamped(gx, gz) - 0.02f, gz));
+            EmitObj(acc, "infra/lift_gate", tLC);
+        }
         for (int s = -1; s <= 1; s += 2)
         {
             float sx = x + across.X * 2.6f * s;
@@ -5900,6 +6282,60 @@ void fragment() {
             placed++;
         }
         res.PlayEquipPlaced += placed;
+    }
+
+    /// <summary>v0.40 (Ф8): парковый аттракцион (чашечная карусель) —
+    /// 1 модель в центре полигона.</summary>
+    private static void EmitAmusementRide(Acc acc, List<P2> ring,
+        TerrainData grid, long id, Result res)
+    {
+        if (ObjLoader.Get("park/amusement_ride") == null) return;
+        float cx = 0, cz = 0;
+        foreach (var p in ring) { cx += (float)p.X; cz += (float)p.Z; }
+        int n = Math.Max(1, ring.Count);
+        cx /= n; cz /= n;
+        var t = Transform3D.Identity
+            .Rotated(Vector3.Up, Hash01(id, 81) * MathF.Tau)
+            .Translated(new Vector3(cx,
+                grid.SampleClamped(cx, cz) + 0.02f, cz));
+        EmitObj(acc, "park/amusement_ride", t);
+        res.PoiCount++;
+    }
+
+    /// <summary>v0.40 (Ф8): линия «столбики с цепью» — тайлы модели
+    /// каждые ~4.1 м вдоль way.</summary>
+    private static bool EmitChainLine(Acc acc, OsmWay w, OsmGeoFrame frame,
+        TerrainData grid, Result res)
+    {
+        if (ObjLoader.Get("beach/chain_line") == null) return false;
+        if (w.Geometry is not { Length: >= 2 }) return false;
+        var pts = new List<(float x, float z)>();
+        foreach (var g in w.Geometry)
+        {
+            var (px, pz) = frame.ToWorld(g[0], g[1]);
+            pts.Add((px, pz));
+        }
+        for (int i = 1; i < pts.Count; i++)
+        {
+            var (x0, z0) = pts[i - 1];
+            var (x1, z1) = pts[i];
+            float dx = x1 - x0, dz = z1 - z0;
+            float len = MathF.Sqrt(dx * dx + dz * dz);
+            if (len < 0.3f) continue;
+            int nC = Math.Max(1, (int)(len / 4.1f));
+            for (int k = 0; k < nC; k++)
+            {
+                float t = (k + 0.5f) / nC;
+                float px = x0 + dx * t, pz = z0 + dz * t;
+                var tC = Transform3D.Identity
+                    .Rotated(Vector3.Up, MathF.Atan2(-dz, dx))
+                    .Translated(new Vector3(px,
+                        grid.SampleClamped(px, pz), pz));
+                EmitObj(acc, "beach/chain_line", tC);
+            }
+            res.BarrierCount++;
+        }
+        return true;
     }
 
     /// <summary>Вход в здание: тёмная дверная панель на стене.</summary>
