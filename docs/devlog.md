@@ -1331,3 +1331,38 @@ BuildRoundRoof (цилиндрический свод) тоже квадро-с�
 selftest 153/153; кадр на позе скриншота пользователя (sp_r3): синие
 луковицы на белых барабанах собора, «паруса» исчезли; Ейск (sp_rc) —
 парк/колесо/карусель без регрессий.
+
+## 2026-11-22 — Восстановление песочницы: сборка и selftest зелёные; блокер — токен Mapbox
+
+Песочница пересоздана: в /home/z/my-project уцелел только git-репозиторий;
+tools/, secrets/, tile_cache/ и скрипты песочницы потеряны. Восстановлено.
+
+### Окружение
+- Установлен **.NET 8 SDK 8.0.428** → /home/z/my-project/tools/dotnet
+  (scripts/install_dotnet.sh, dotnet-install.sh --channel 8.0).
+- Установлен **Godot 4.7.2-stable .NET (mono)** с официального релиза
+  godotengine/godot → tools/godot/ (scripts/install_godot.sh; бинарник ищется
+  на глубине 2 — zip кладёт его в подкаталог Godot_v4.7.2-stable_mono_linux_x86_64/).
+- Восстановлены скрипты песочницы (в репозиторий не входят):
+  scripts/env.sh (DOTNET_ROOT/GODOT_BIN, GOR_CACHE_DIR=/home/z/my-project/tile_cache,
+  LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe), scripts/run_stage1.sh
+  (чистка obj → build → --headless --import → Xvfb :99 -ac напрямую, без
+  xvfb-run — xauth в образе по-прежнему нет), scripts/verify_shots.py.
+- secrets/gh_token — токен пуша; clone/push по https://x-access-token:…@github.com.
+
+### Проверки
+- Чистая сборка (rm -rf .godot/mono/temp/obj bin obj — урок v0.42.1): OK,
+  0 ошибок, 4 предупреждения (CS0162 OsmMeshBuilder.cs:4411, CS0649
+  GrassLayer.Ring2.Poly/Margin, CS8321 ObjLoader.Cur — все известные).
+- godot --headless --import: OK.
+- Selftest GOR_SELFTEST=1 (headless): ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ (153), exit 0.
+
+### Блокер (правило «остановиться и запросить»)
+Полный визуальный прогон невозможен: secrets/mapbox_tokens.json и
+tile_cache/ потеряны при пересоздании песочницы. LoadTokens() (Main.cs:2746)
+падает до старта пайплайна — высоты terrain-rgb нужны всегда. Запрошено
+у пользователя: бесплатный pk-токен Mapbox (файл
+/home/z/my-project/secrets/mapbox_tokens.json, формат {"tokens": ["pk.eyJ1…"]})
+либо одобрение фолбэка открытых источников (AWS elevation-tiles-prod/terrarium
+для высот, ESRI World Imagery для спутника) — отдельной задачей.
+Пометка в ROADMAP (блокер 2026-11-22); код и стенд не тронуты.
