@@ -650,14 +650,18 @@ aeroway-МП за краем городской выгрузки (включит
 | fitness_station=* | 11 (horizontal_bar 4, parallel_bars 1…) | то же |
 | information=guidepost | 7 | столбик-указатель |
 
-Заявка №6 (черновик ТТХ): bench, cafe_table, vending_machine, swing,
-slide, sandpit, horizontal_bar, guidepost — 8 позиций.
+Заявка №6 — **отправлена 2026-11-22** (`docs/props_request_v4.md`):
+P0 sandpit + vending_machine + 4 текстуры restriction-знаков; P1
+guidepost, springy, horizontal_bar; P2 structure_multi, cushion.
+Состав сверён с реестром props/ — bench/cafe_set/swing/slide/
+fitness_rig/sign_parking уже поставлены (подключение — кодом по тегам).
 
 ### 10.4 Знаки ограничений из relations (S–M, 207)
 rels type=restriction: no_u_turn 124, no_left_turn 55,
 no_straight_on 15, no_right_turn 10, only_* 4 → знак на via-узле
 (первый обработчик отношений в пайплайне). Таблички — 4 текстуры
-(3.20/3.24/3.25/3.11) поверх модели типа sign_parking — заявка №6.
+(3.20/3.24/3.25/3.11) поверх модели sign_parking — заявка №6
+отправлена (props_request_v4.md).
 
 ### 10.5 Лежачие полицейские (S, 57)
 traffic_calming=bump 49 + hump/chicane 8: полоса поперёк проезда
