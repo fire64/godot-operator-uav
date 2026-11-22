@@ -2355,6 +2355,42 @@ public partial class Main : Node3D
                 ? new Color(0, 1, 0) : new Color(1, 0, 0),
             new Color(0, 1, 0));
 
+        // v0.45.0 (Ф10.2): ClassifyAreaRel — роли мультиполигонов.
+        void CheckKind(string name, OsmMeshBuilder.AreaRelKind got,
+            OsmMeshBuilder.AreaRelKind want)
+        {
+            bool ok = got == want;
+            GD.Print($"[selftest] {(ok ? "OK  " : "FAIL")} {name}: {got} " +
+                     $"(ожидалось {want})");
+            if (!ok) fails++;
+        }
+        CheckKind("Ф10.2: МП amenity=parking → Parking",
+            OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
+                { ["amenity"] = "parking" }), OsmMeshBuilder.AreaRelKind.Parking);
+        CheckKind("Ф10.2: МП подземная парковка → None",
+            OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
+                { ["amenity"] = "parking", ["location"] = "underground" }),
+            OsmMeshBuilder.AreaRelKind.None);
+        CheckKind("Ф10.2: МП area:highway=pedestrian → Paving",
+            OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
+                { ["area:highway"] = "pedestrian" }), OsmMeshBuilder.AreaRelKind.Paving);
+        CheckKind("Ф10.2: МП aeroway=apron → Aeroway",
+            OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
+                { ["aeroway"] = "apron" }), OsmMeshBuilder.AreaRelKind.Aeroway);
+        CheckKind("Ф10.2: МП natural=beach → Landuse (фото-песок)",
+            OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
+                { ["natural"] = "beach" }), OsmMeshBuilder.AreaRelKind.Landuse);
+        CheckKind("Ф10.2: МП place=square → None",
+            OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
+                { ["place"] = "square" }), OsmMeshBuilder.AreaRelKind.None);
+        CheckKind("Ф10.2: МП building приоритетнее parking → Building",
+            OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
+                { ["building"] = "yes", ["amenity"] = "parking" }),
+            OsmMeshBuilder.AreaRelKind.Building);
+        CheckKind("Ф10.2: МП landuse=industrial → None (не красим)",
+            OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
+                { ["landuse"] = "industrial" }), OsmMeshBuilder.AreaRelKind.None);
+
         return fails;
     }
 

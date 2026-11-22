@@ -1458,13 +1458,14 @@ void fragment() {
                 continue; // parts отрендерены в way-цикле выше
             // v0.42: building:part-мультиполигоны (части соборов Лавры:
             // height/min_height на отношении) — строим как здания.
-            bool isBuilding = rel.Tags.ContainsKey("building") ||
-                rel.Tags.ContainsKey("building:part");
-            bool isWater = IsWaterArea(rel.Tags) ||
-                (rel.Tags.TryGetValue("waterway", out string wwb) && wwb == "riverbank");
-            Color lcol = default;
-            bool isLand = !isBuilding && !isWater && LanduseStyle(rel.Tags, out lcol);
-            if (!isBuilding && !isWater && !isLand) continue;
+            // v0.45.0 (Ф10.2): классификатор роли МП (AreaRelKind) —
+            // outer-кольца уходят в существующие way-диспетчеры
+            // (parking/aeroway/площади-мощение/landuse), inner — дырки
+            // площадей и дворы зданий.
+            var kind = ClassifyAreaRel(rel.Tags);
+            if (kind == AreaRelKind.None) continue;
+            bool isBuilding = kind == AreaRelKind.Building;
+            bool isWater = kind == AreaRelKind.Water;
 
             var outerWays = new List<OsmWay>();
             var innerWays = new List<OsmWay>();
@@ -1478,7 +1479,7 @@ void fragment() {
             }
             if (outerWays.Count == 0)
             {
-                NotImplementedLog.Skip($"{(isBuilding ? "здание" : isWater ? "вода" : "landuse")}: " +
+                NotImplementedLog.Skip($"{(isBuilding ? "здание" : isWater ? "вода" : "area")}: " +
                     $"relation без outer-членов (members {rel.Members?.Count ?? 0})");
                 continue;
             }
@@ -1512,30 +1513,58 @@ void fragment() {
                 }
             }
 
-            bool anyBuilt = false;
+            // v0.45.0 (Ф10.2): единый план (outer, дырки) — острова promoted
+            // идут как внешние кольца; диспетчер по роли МП (AreaRelKind).
+            var plan = new List<(List<P2> outer, List<List<P2>> holes)>();
             for (int i = 0; i < outerRings.Count; i++)
-            {
-                holesByOuter.TryGetValue(i, out var holes);
-                int sb = bAcc.VertCount, sw = wAcc.VertCount, sl = lAcc.VertCount;
-                if (isBuilding) { BuildBuilding(rel.Tags, outerRings[i], holes, grid, bAcc, res); anyBuilt = true; }
-                else if (isWater) { BuildWaterArea(outerRings[i], holes, grid, wAcc, res); anyBuilt = true; }
-                else { StoreLanduseRing(res, outerRings[i]); BuildAreaPolygon(outerRings[i], holes, grid, lcol, lAcc, res); anyBuilt = true; }
-                string cat = isBuilding ? "building" : isWater ? "water" : "landuse";
-                Record(res, bAcc, sb, 0, "relation", rel.Id, rel.Tags, cat);
-                Record(res, wAcc, sw, 2, "relation", rel.Id, rel.Tags, cat);
-                Record(res, lAcc, sl, 3, "relation", rel.Id, rel.Tags, cat);
-            }
+                plan.Add((outerRings[i],
+                    holesByOuter.TryGetValue(i, out var h) ? h : null));
             foreach (var island in promoted)
+                plan.Add((island, null));
+
+            bool anyBuilt = false;
+            foreach (var (outer, holes) in plan)
             {
-                int sb = bAcc.VertCount, sw = wAcc.VertCount, sl = lAcc.VertCount;
-                if (isBuilding) BuildBuilding(rel.Tags, island, null, grid, bAcc, res);
-                else if (isWater) BuildWaterArea(island, null, grid, wAcc, res);
-                else { StoreLanduseRing(res, island); BuildAreaPolygon(island, null, grid, lcol, lAcc, res); }
-                string cat = isBuilding ? "building" : isWater ? "water" : "landuse";
+                if (outer == null || outer.Count < 3) continue;
+                string cat = kind switch
+                {
+                    AreaRelKind.Building => "building",
+                    AreaRelKind.Water => "water",
+                    AreaRelKind.Parking => "parking",
+                    AreaRelKind.Aeroway => "aeroway",
+                    AreaRelKind.Paving => "area:highway",
+                    _ => "landuse",
+                };
+                int sb = bAcc.VertCount, sw = wAcc.VertCount,
+                    sr = rAcc.VertCount, sl = lAcc.VertCount;
+                switch (kind)
+                {
+                    case AreaRelKind.Building:
+                        BuildBuilding(rel.Tags, outer, holes, grid, bAcc, res);
+                        break;
+                    case AreaRelKind.Water:
+                        BuildWaterArea(outer, holes, grid, wAcc, res);
+                        break;
+                    case AreaRelKind.Parking:
+                        EmitAreaParking(outer, holes, grid, rAcc, res);
+                        break;
+                    case AreaRelKind.Aeroway:
+                        EmitAreaAeroway(rel.Tags, outer, grid, rAcc, res);
+                        break;
+                    case AreaRelKind.Paving:
+                        EmitAreaPaving(rel.Tags, outer, holes, grid, rAcc, res);
+                        break;
+                    default:
+                        StoreLanduseRing(res, outer);
+                        EmitAreaLanduse(rel.Tags, outer, holes, grid,
+                            barAcc, lAcc, res, rel.Id);
+                        break;
+                }
+                anyBuilt = true;
                 Record(res, bAcc, sb, 0, "relation", rel.Id, rel.Tags, cat);
                 Record(res, wAcc, sw, 2, "relation", rel.Id, rel.Tags, cat);
+                Record(res, rAcc, sr, 1, "relation", rel.Id, rel.Tags, cat);
                 Record(res, lAcc, sl, 3, "relation", rel.Id, rel.Tags, cat);
-                anyBuilt = true;
             }
             if (anyBuilt) res.MultipolygonCount++;
         }
@@ -4043,6 +4072,33 @@ void fragment() {
     // растровая заливка клетками 30 м — диагональные границы «лестницей»).
     // ------------------------------------------------------------------
 
+    /// <summary>Роль отношения-мультиполигона (v0.45.0, Ф10.2): какой
+    /// диспетчер получает outer-кольца. None — МП не красим (place=*,
+    /// landuse=industrial/residential — как way-ветка).</summary>
+    internal enum AreaRelKind { None, Building, Water, Parking, Aeroway, Paving, Landuse }
+
+    /// <summary>Классификатор тегов МП: приоритет building &gt; water &gt;
+    /// parking &gt; aeroway &gt; area:highway &gt; landuse. Чистая функция
+    /// для selftest.</summary>
+    internal static AreaRelKind ClassifyAreaRel(Dictionary<string, string> tags)
+    {
+        if (tags == null) return AreaRelKind.None;
+        if (tags.ContainsKey("building") || tags.ContainsKey("building:part"))
+            return AreaRelKind.Building;
+        if (IsWaterArea(tags) ||
+            (tags.TryGetValue("waterway", out string wwb) && wwb == "riverbank"))
+            return AreaRelKind.Water;
+        if (tags.TryGetValue("amenity", out string amR) && amR == "parking" &&
+            tags.GetValueOrDefault("location", "") != "underground")
+            return AreaRelKind.Parking;
+        if (tags.ContainsKey("aeroway")) return AreaRelKind.Aeroway;
+        if (tags.TryGetValue("area:highway", out string ahR) &&
+            ahR is "footway" or "pedestrian" or "path" or "cycleway" or "steps")
+            return AreaRelKind.Paving;
+        if (LanduseStyle(tags, out _)) return AreaRelKind.Landuse;
+        return AreaRelKind.None;
+    }
+
     private static bool LanduseStyle(Dictionary<string, string> tags, out Color col)
     {
         col = default;
@@ -4215,6 +4271,94 @@ void fragment() {
             EmitFlatTris(tris, verts, y, col, acc);
         }
         if (asWater) res.WaterCount++;
+    }
+
+    // v0.45.0 (Ф10.2): диспетчеры outer-колец мультиполигонов —
+    // переиспользуют way-ветки (парковка Ф1.3, аэродром v0.44,
+    // landuse/фото-песок v0.38).
+
+    /// <summary>МП amenity=parking: асфальт + разметка мест, как
+    /// way-парковки; при inner-дырках разметку не ставим (слоты
+    /// попали бы в дырку — BuildFlatArea одно-кольцевой).</summary>
+    private static void EmitAreaParking(List<P2> outer, List<List<P2>> holes,
+        TerrainData grid, Acc acc, Result res)
+    {
+        if (outer.Count < 3) return;
+        acc.SetMaterial("roadsurface/asphalt");
+        BuildFlatArea(outer, grid, acc, ParkingColor,
+            MinTerrainY(outer, grid) + 0.50f, res, false);
+        acc.SetMaterial(null);
+        if (holes == null || holes.Count == 0)
+            BuildParkingMarkings(outer, grid, acc);
+        res.ParkingCount++;
+    }
+
+    /// <summary>МП aeroway: перрон / ВПП с area=yes через AerowaySpec
+    /// (материал surface + цвет + клиренс lift, как way-ветка v0.44);
+    /// линейные рулёжки/ВПП в отношениях не бывают.</summary>
+    private static void EmitAreaAeroway(Dictionary<string, string> tags,
+        List<P2> outer, TerrainData grid, Acc acc, Result res)
+    {
+        if (outer.Count < 3) return;
+        var asp = AerowaySpec.Parse(tags);
+        if (asp.Kind != AerowaySpec.Kind.Apron &&
+            !(asp.Kind == AerowaySpec.Kind.Runway &&
+              tags.GetValueOrDefault("area") == "yes"))
+            return;
+        acc.SetMaterial("roadsurface/" + asp.SurfaceKey);
+        BuildFlatArea(outer, grid, acc, asp.SurfaceColor,
+            MinTerrainY(outer, grid) + asp.Lift, res, false);
+        acc.SetMaterial(null);
+        res.AerowayCount++;
+    }
+
+    /// <summary>МП area:highway («плиточные» площади — привокзальная
+    /// и Соборная в Ейске): мощение по surface=* (asphalt/cobblestone/
+    /// concrete, дефолт paving), поверхность следует рельефу, дырки
+    /// (проезды/острова) вырезаются.</summary>
+    private static void EmitAreaPaving(Dictionary<string, string> tags,
+        List<P2> outer, List<List<P2>> holes, TerrainData grid,
+        Acc acc, Result res)
+    {
+        if (outer.Count < 3) return;
+        string mat = tags.TryGetValue("surface", out string sf) && sf != null
+            ? sf switch
+            {
+                "asphalt" => "roadsurface/asphalt",
+                "cobblestone" or "paving_stones" or "sett" =>
+                    "roadsurface/cobblestone",
+                "concrete" or "concrete:plates" => "roadsurface/concrete",
+                _ => "roadsurface/paving",
+            }
+            : "roadsurface/paving";
+        acc.SetMaterial(mat);
+        BuildAreaPolygon(outer, holes, grid, new Color(1f, 1f, 1f), acc, res);
+        acc.SetMaterial(null);
+    }
+
+    /// <summary>МП landuse/natural: фото-песок для пляжей (terrain/sand,
+    /// как way-ветка v0.38, + лодки), иначе цвет LanduseStyle; дырки
+    /// вырезаются BuildAreaPolygon.</summary>
+    private static void EmitAreaLanduse(Dictionary<string, string> tags,
+        List<P2> outer, List<List<P2>> holes, TerrainData grid,
+        Acc barAcc, Acc acc, Result res, long relId)
+    {
+        LanduseStyle(tags, out Color col);
+        bool sandy = (tags.TryGetValue("natural", out string natS) &&
+                      natS is "sand" or "beach") ||
+                     (tags.TryGetValue("landuse", out string luS) &&
+                      luS == "sand");
+        if (sandy)
+        {
+            acc.SetMaterial("terrain/sand");
+            col = new Color(1f, 1f, 1f);
+        }
+        BuildAreaPolygon(outer, holes, grid, col, acc, res);
+        if (sandy)
+        {
+            acc.SetMaterial(null);
+            EmitBeachBoats(barAcc, outer, grid, relId, res);
+        }
     }
 
     /// <summary>Лента без счётчиков Result — балласт и нити рельсов.</summary>

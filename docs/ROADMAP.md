@@ -597,7 +597,7 @@ restriction, furniture-теги), в отношениях (multipolygon/restrict
 (56.3107N 38.1304E — Лавра, пресет `scripts/region_sergiev_posad.sh`)
 вскрыл скрытые недоработки и частично закрыл план:
 - 10.2 частично: building:part-мультиполигоны диспетчены (+102 части
-  соборов); полный outer/inner-фундамент для не-зданий остаётся;
+  соборов); остальное закрыто в v0.45.0 (см. 10.2 ниже);
 - высоты на склонах (вне плана, критично для рельефных регионов):
   стены по рельефу, вода по рельефу, topY по максимуму, worship-дефолт
   22 м без height;
@@ -622,15 +622,23 @@ half_dome/zakomar/cross_gabled; ambient Color вместо Sky. Ейск — б�
 | parking_position | 55 узлов | белые уголки стоянок на перроне |
 | hangar | building=hangar 9 | уже рендерится как здания ✅ |
 
-### 10.2 Multipolygon-фундамент (M, 77 МП)
-OsmData парсит `rels`, но диспетчера в OsmMeshBuilder нет. Роли МП в
-кеше: area:highway footway/pedestrian ~12 (плиточные площади), beach 7,
-grassland 6, apartments/house 8 (дворы-«кольца»), parking 4,
-industrial/residential 6, building:part 4, wood 2, aeroway 5, place 2
-(скип). Реализация: outer → существующие диспетчи по тегам МП (площади —
-мощение по surface), inner → дырки площадей и дворы зданий. Даёт
-«плиточные» площади центра (привокзальная, Соборная) и залив пляжей,
-разбитых на МП.
+### 10.2 Multipolygon-фундамент (M) — ✅ v0.45.0 (2026-11-22, GLM-5.3-Flash)
+Диспетчер отношений-мультиполигонов по ролям (`AreaRelKind` +
+`ClassifyAreaRel`): outer-кольца → существующие way-диспетчеры —
+amenity=parking → асфальт + разметка (Ф1.3), aeroway=apron / runway
+area=yes → `AerowaySpec` (v0.44), area:highway footway/pedestrian →
+мощение по surface (paving/cobblestone/concrete/asphalt, на рельефе),
+natural/landuse/leisure → LanduseStyle + фото-песок terrain/sand и
+лодки для пляжей; inner → дырки (острова площадей, дворы зданий);
+promoted-острова — как внешние кольца.
+
+Прогон Ейска: МП в кеше **18** (не 77 — прежняя оценка по более широкой
+выборке), строится 10 — 2 здания-МП (элеватор), 4 мощения (пешеходная
+площадь с 36 inner-островами, 2 настила), 1 парковка, пляж (фото-песок),
+сад, корт; place=sea / natural=bay / coastline-сборка скипаются (море —
+по coastline, Ф1.2), industrial/residential — не красим (как way-ветка),
+aeroway-МП за краем городской выгрузки (включится при bbox аэродрома).
+Вершины 5 921 451 → 5 923 935, ландшафт 214 → 218.
 
 ### 10.3 Мебель и сервис по тегам (M, ~1000 объектов) — заявка №6
 | Задача | Счётчик кеша | Примечание |

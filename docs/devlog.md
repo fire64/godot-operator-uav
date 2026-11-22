@@ -1466,3 +1466,43 @@ GOR_SCENE_LOAD osmMeshes недоступен — HUD («OSM: зданий N, �
   - `GOR_SELFTEST=1`: **165/165 OK** (+4 проверки Ф10.1 в `src/Main.cs`).
   - Визуальный прогон аэродрома Ейск (URKE, `46.6700N 38.2200E`, `r=0`, `GOR_POSE=700,480,-75,90,-25`): ВПП с белой краевой/осевой/пороговой разметкой и бетонным полотном без просветов рельефа; `notimplemented.txt` — 0 записей.
   - Контрольный регрессионный прогон эталонной позы Ейска (`GOR_POSE=912,368,-39,21,-16`): 5.92M вершин, без регрессий (файл `screenshots/pose_custom.png` не перезаписывался).
+
+
+## v0.45.0 — Ф10.2: диспетчер мультиполигонов — outer → way-диспетчеры, inner → дырки (2026-11-22, GLM-5.3-Flash)
+
+Задача 10.2 (`ROADMAP.md`): building:part-МП закрыты в v0.42, оставался
+outer/inner-фундамент для не-зданий.
+
+- **Классификация** (`OsmMeshBuilder.AreaRelKind` + `ClassifyAreaRel`,
+  чистая функция для selftest): приоритет building > water >
+  amenity=parking (location≠underground) > aeroway > area:highway
+  (footway/pedestrian/path/cycleway/steps) > LanduseStyle; place=*,
+  landuse=industrial/residential → None (не красим, как way-ветка).
+- **Единый план (outer, дырки)**: promoted-острова идут как внешние
+  кольца; диспетчер на пару (outer, holes):
+  - Parking → `EmitAreaParking`: асфальт + разметка мест (Ф1.3); при
+    inner-дырках разметка не ставится (слоты попали бы в дырку).
+  - Aeroway → `EmitAreaAeroway`: перрон / ВПП area=yes через
+    `AerowaySpec.Parse` (surface-материал + цвет + lift, как way-ветка
+    v0.44; линейные рулёжки в отношениях не бывают).
+  - Paving → `EmitAreaPaving`: мощение по surface=* (asphalt/
+    cobblestone/concrete, дефолт paving), поверхность следует рельефу
+    (`BuildAreaPolygon` на rAcc) — «плиточные» площади.
+  - Landuse → `EmitAreaLanduse`: фото-песок terrain/sand для пляжей +
+    лодки (v0.38, как way-ветка), иначе цвет LanduseStyle; дырки
+    вырезаются.
+- **Selftest 173/173** (+8 проверок `ClassifyAreaRel`: роли,
+  приоритеты, подземная парковка → None, industrial → None).
+- **Прогон Ейска (факты по кешу)**: МП в кеше **18**, а не 77
+  (оценка ROADMAP была по более широкой выборке); строится **10**:
+  2 здания-МП (элеватор, 10 outer), 4 мощения (пешеходная площадь
+  с 36 inner-островами, настилы surface=wood), 1 парковка
+  (surface=asphalt), пляж (теперь фото-песок + лодки), сад, корт.
+  place=sea (802 outer), natural=bay, coastline-сборка корректно
+  скипаются — море строится по coastline (Ф1.2); aeroway-МП за краем
+  городской выгрузки (аэродром v0.44 рендерился в отдельном bbox,
+  путь включится при его bbox). Вершины 5 921 451 → 5 923 935
+  (+2 484), ландшафт 214 → 218, `notimplemented.txt` пуст, кадры
+  (pose + 4 авто) не пустые; эталонные screenshots/ не тронуты
+  (GOR_SHOT_DIR).
+- `dotnet build`: 0 ошибок / 3 известных warning.
