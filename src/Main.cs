@@ -2232,6 +2232,43 @@ public partial class Main : Node3D
                 ? new Color(0, 1, 0) : new Color(1, 0, 0),
             new Color(0, 1, 0));
 
+        // Ф10.7 (v0.43): фото-витражи окон и текстурная пена уреза моря
+        var glassSpec = BuildingSpec.Parse(new Dictionary<string, string>
+        {
+            { "building", "commercial" }, { "building:material", "glass" },
+        }, Colors.White);
+        int gStyle = OsmMeshBuilder.SelectWindowPhotoStyle(glassSpec, 5, 12345L);
+        CheckTag("Ф10.7: glass-фасад → photo1/photo2",
+            (gStyle == 1 || gStyle == 2) ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        var pMat1 = OsmMeshBuilder.WindowPhotoMat("buildingwindow/photo1");
+        var pMat2 = OsmMeshBuilder.WindowPhotoMat("buildingwindow/photo2");
+        CheckTag("Ф10.7: WindowPhotoMat photo1+photo2 загружены",
+            (pMat1 != null && pMat2 != null) ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        var fMat = OsmMeshBuilder.FoamMat() as ShaderMaterial;
+        CheckTag("Ф10.7: FoamMat с текстурой foam_tex",
+            (fMat != null && fMat.GetShaderParameter("foam_tex").VariantType != Variant.Type.Nil)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        // Синтетический склон берег/море: x<50 суша (+1 м), x>50 море (-1 м)
+        var coastGrid = new TerrainData
+        {
+            W = 21, H = 21, StepX = 5f, StepZ = 5f,
+            Heights = new float[21 * 21],
+        };
+        for (int gz = 0; gz < 21; gz++)
+            for (int gx = 0; gx < 21; gx++)
+                coastGrid.Heights[gz * 21 + gx] = gx < 10 ? 0.6f : (gx == 10 ? 0.0f : -0.8f);
+        var coastRing = new List<P2>
+        {
+            new(50, 10), new(50, 90), new(100, 90), new(100, 10),
+        };
+        int foamCount = OsmMeshBuilder.CountCoastFoamSegments(coastRing, coastGrid, 0.15f);
+        CheckTag("Ф10.7: EmitCoastProps строит пену на урезе и пропускает рамку",
+            foamCount == 1 ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+
         return fails;
     }
 

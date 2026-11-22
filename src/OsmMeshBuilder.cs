@@ -79,8 +79,8 @@ public static class OsmMeshBuilder
             $"POI:{PoiCount} (деревья:{TreeCount}, инвентарь площадок:{PlayEquipPlaced}) навесы:{CanopyCount} " +
             $"площади:{PedAreaCount}, " +
             $"вершин OSM-мешей:{Vertices}" +
-            (PlinthSegs + LitWins > 0
-                ? $" | цоколь:{PlinthSegs} горящих окон:{LitWins}" : "");
+            (PlinthSegs + LitWins + PhotoWins + FoamSegs > 0
+                ? $" | цоколь:{PlinthSegs} горящих окон:{LitWins} фото-окон:{PhotoWins} пена:{FoamSegs}" : "");
     }
 
     /// <summary>
@@ -118,6 +118,10 @@ public static class OsmMeshBuilder
         // v0.24: ночная засветка окон — см. GlassNightMat().
         if (matPath is "buildingwindow/glass" or "buildingwindow/glass_lit")
             return GlassNightMat(matPath);
+        // v0.43 (Ф10.7): фото-витражи окон (window1/2.png) с ночной засветкой.
+        if (matPath is "buildingwindow/photo1" or "buildingwindow/photo1_lit"
+            or "buildingwindow/photo2" or "buildingwindow/photo2_lit")
+            return WindowPhotoMat(matPath);
         // v0.26: кроны деревьев — alpha-квады с текстурой листвы и
         // ветром (шейдер, sway-weight в COLOR.a, тон в COLOR.rgb)
         if (matPath.StartsWith("tree/leaves_")) return LeavesMat(matPath);
@@ -172,26 +176,25 @@ void fragment() {
 
     private const string FoamShader = @"
 shader_type spatial;
-render_mode cull_disabled;
+render_mode cull_disabled, depth_draw_never;
 
-varying vec3 v_wpos;
+uniform sampler2D foam_tex : source_color, filter_linear_mipmap, repeat_enable;
 
 void vertex() {
-    v_wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-    VERTEX.y += 0.02;
+    VERTEX.y += 0.03;
 }
 
 void fragment() {
-    // мерцающая пена: дырки по процедурному шуму + дрейф полосы
-    float n = fract(sin(dot(floor(v_wpos.xz * 2.0),
-        vec2(12.9898, 78.233))) * 43758.5453);
-    float drift = sin(v_wpos.x * 0.35 + TIME * 1.2)
-                * cos(v_wpos.z * 0.4 + TIME * 0.9);
-    float a = n * 0.55 + 0.45 * (0.5 + 0.5 * drift);
-    if (a < 0.42) discard;
-    ALBEDO = vec3(0.88, 0.91, 0.93);
-    ROUGHNESS = 0.8;
-    ALPHA = 1.0;
+    float wave = sin(TIME * 0.75 + UV.x * 2.1) * 0.05;
+    vec2 uv = vec2(UV.x * 0.7 + wave, UV.y * 0.9 - TIME * 0.05);
+    vec4 c = texture(foam_tex, uv);
+    float shoreFade = smoothstep(0.0, 0.16, UV.y);
+    float seaFade = 1.0 - smoothstep(0.52, 1.0, UV.y);
+    float a = c.a * shoreFade * seaFade * 0.82;
+    if (a < 0.02) discard;
+    ALBEDO = mix(vec3(0.86, 0.92, 0.96), vec3(0.97, 0.98, 1.0), c.r);
+    ROUGHNESS = 0.85;
+    ALPHA = a;
 }
 ";
 
@@ -205,12 +208,21 @@ void fragment() {
         return m;
     }
 
-    private static Material FoamMat()
+    internal static Material FoamMat()
     {
         if (_waterMats.TryGetValue("foam", out Material m)) return m;
-        m = new ShaderMaterial { Shader = new Shader { Code = FoamShader } };
-        _waterMats["foam"] = m;
-        return m;
+        var sm = new ShaderMaterial { Shader = new Shader { Code = FoamShader } };
+        var img = Image.LoadFromFile(ProjectSettings.GlobalizePath(
+            "res://materials/sea/foam.png"));
+        if (img != null)
+        {
+            if (!img.HasMipmaps()) img.GenerateMipmaps();
+            sm.SetShaderParameter("foam_tex", ImageTexture.CreateFromImage(img));
+        }
+        else
+            GD.PrintErr("[foam] текстура не найдена: materials/sea/foam.png");
+        _waterMats["foam"] = sm;
+        return sm;
     }
 
     private const string LeavesShader = @"
@@ -303,6 +315,76 @@ void fragment() {
             m = sm;
         }
         _glassNight[key] = m;
+        return m;
+    }
+
+    private const string WindowLitShader = @"
+shader_type spatial;
+render_mode cull_disabled;
+
+uniform sampler2D tex : source_color, filter_linear_mipmap;
+uniform vec3 glow_col : source_color = vec3(1.0, 0.72, 0.38);
+uniform float glow_energy = 2.1;
+
+void fragment() {
+    vec4 c = texture(tex, UV);
+    if (c.a < 0.45) discard;
+    float lum = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+    float glass = 1.0 - smoothstep(0.18, 0.48, lum);
+    ALBEDO = c.rgb * mix(0.60, 0.35, glass);
+    EMISSION = glow_col * (glow_energy * glass);
+    ROUGHNESS = mix(0.55, 0.22, glass);
+}
+";
+
+    private static readonly Dictionary<string, Material> _windowPhotoMats = new();
+
+    /// <summary>v0.43 (Ф10.7): фото-витражи окон (window1/2.png) с alpha-scissor
+    /// и тёплой ночной засветкой тёмной области стекла (рама не светится).</summary>
+    internal static Material WindowPhotoMat(string key)
+    {
+        if (_windowPhotoMats.TryGetValue(key, out Material m)) return m;
+        bool is2 = key.Contains("photo2");
+        bool lit = key.EndsWith("_lit");
+        string file = is2 ? "window2.png" : "window1.png";
+        Texture2D tex = null;
+        var img = Image.LoadFromFile(ProjectSettings.GlobalizePath(
+            "res://materials/buildingwindow/" + file));
+        if (img != null)
+        {
+            if (!img.HasMipmaps()) img.GenerateMipmaps();
+            tex = ImageTexture.CreateFromImage(img);
+        }
+        else if (ResourceLoader.Exists("res://materials/buildingwindow/" + file))
+        {
+            tex = GD.Load<Texture2D>("res://materials/buildingwindow/" + file);
+        }
+        if (NightMode && lit && tex != null)
+        {
+            var sh = new ShaderMaterial
+            {
+                Shader = new Shader { Code = WindowLitShader },
+            };
+            sh.SetShaderParameter("tex", tex);
+            m = sh;
+        }
+        else
+        {
+            var sm = new StandardMaterial3D
+            {
+                AlbedoTexture = tex,
+                AlbedoColor = NightMode
+                    ? new Color(0.55f, 0.58f, 0.65f)
+                    : new Color(1f, 1f, 1f),
+                Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor,
+                AlphaScissorThreshold = 0.45f,
+                Roughness = 0.35f,
+                Metallic = 0.05f,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            };
+            m = sm;
+        }
+        _windowPhotoMats[key] = m;
         return m;
     }
 
@@ -674,6 +756,7 @@ void fragment() {
 
     public static Result Build(OsmData osm, TerrainData grid, OsmGeoFrame frame)
     {
+        PlinthSegs = 0; LitWins = 0; PhotoWins = 0; FoamSegs = 0;
         var res = new Result();
         var bAcc = new Acc();
         var rAcc = new Acc();
@@ -2127,8 +2210,10 @@ void fragment() {
             {
                 long wseed = (long)(a0.X * 73856093f)
                            ^ (long)(a0.Z * 19349663f);
+                long bseed = (long)(center.X * 73856093.0)
+                           ^ (long)(center.Z * 19349663.0);
                 AddWallWindows(acc, a0, b0, -outN, wallHigh, topY, spec,
-                    floorH, wseed);
+                    floorH, wseed, bseed);
             }
         }
     }
@@ -2158,17 +2243,56 @@ void fragment() {
         AddVQuad(acc, A, B, B1, A1, n, c);
     }
 
+    /// <summary>Вертикальный квад с явными UV (u0..u1 слева направо, v0 верх..v1 низ).</summary>
+    private static void AddVQuadUV(Acc acc, Vector3 p00, Vector3 p10,
+        Vector3 p11, Vector3 p01, Vector3 n, Color c,
+        float u0, float v0, float u1, float v1)
+    {
+        var uv00 = new Vector2(u0, v1);
+        var uv10 = new Vector2(u1, v1);
+        var uv11 = new Vector2(u1, v0);
+        var uv01 = new Vector2(u0, v0);
+        acc.Tri(p00, n, p10, n, p11, n, c, uv00, uv10, uv11);
+        acc.Tri(p00, n, p11, n, p01, n, c, uv00, uv11, uv01);
+    }
+
+    private static void AddStripUV(Acc acc, Vector3 a, Vector3 b,
+        float y0, float y1, Vector3 n, float off, Color c,
+        float u0, float v0, float u1, float v1)
+    {
+        var A = new Vector3(a.X, y0, a.Z) + n * off;
+        var B = new Vector3(b.X, y0, b.Z) + n * off;
+        var A1 = new Vector3(a.X, y1, a.Z) + n * off;
+        var B1 = new Vector3(b.X, y1, b.Z) + n * off;
+        AddVQuadUV(acc, A, B, B1, A1, n, c, u0, v0, u1, v1);
+    }
+
     private static readonly Color WindowFrameCol = new(0.93f, 0.93f, 0.90f);
 
-    // v0.24: счётчики для отладки (печать после сборки).
-    private static int PlinthSegs, LitWins;
+    // v0.24/v0.43: счётчики для отладки (печать после сборки).
+    internal static int PlinthSegs, LitWins, PhotoWins, FoamSegs;
 
-    /// <summary>Окна по краю стены: ряды по этажам, светлая рама,
-    /// выступающая на 6 см, и тёмное стекло на 1.5 см (ложная врезка).
-    /// Ряды размазаны равномерно по всей высоте стены.</summary>
+    /// <summary>v0.43 (Ф10.7): выбор типа окон здания — 0 процедурные,
+    /// 1 photo1 (window1.png), 2 photo2 (window2.png). Детерминирован по bseed.</summary>
+    internal static int SelectWindowPhotoStyle(BuildingSpec.Spec spec,
+        int floors, long bseed)
+    {
+        float h = Hash01(bseed, 73);
+        if (spec != null && spec.WallMatKey == "glass")
+            return h < 0.55f ? 1 : 2;
+        if (floors < 2)
+            return h < 0.35f ? 2 : 0;
+        if (h < 0.30f) return 1;
+        if (h < 0.55f) return 2;
+        return 0;
+    }
+
+    /// <summary>Окна по краю стены: ряды по этажам; v0.43 (Ф10.7) —
+    /// часть зданий получает фото-витражи (window1/2.png) 1 квадом на окно,
+    /// остальные — классическую раму + отлив + стекло.</summary>
     private static void AddWallWindows(Acc acc, Vector3 a0, Vector3 b0,
         Vector3 n, float bottomY, float topY, BuildingSpec.Spec spec,
-        float floorH, long wseed)
+        float floorH, long wseed, long bseed = 0)
     {
         Vector3 h = b0 - a0; h.Y = 0;
         float L = h.Length();
@@ -2187,6 +2311,41 @@ void fragment() {
         if (System.Environment.GetEnvironmentVariable("GOR_DBG_WIN") == "1")
             GD.Print($"[win] L={L:F1} floors={floors} rows={rows} " +
                      $"count={count} bottom={bottomY:F1} top={topY:F1}");
+        // v0.43 (Ф10.7): фото-витражи (window1/2.png) — 1 квад с альфа-вырезом
+        int photoStyle = SelectWindowPhotoStyle(spec, floors,
+            bseed != 0 ? bseed : wseed);
+        if (photoStyle > 0)
+        {
+            string baseMat = photoStyle == 1
+                ? "buildingwindow/photo1" : "buildingwindow/photo2";
+            string litMat = baseMat + "_lit";
+            // Точные UV-границы непрозрачного окна в window1.png / window2.png
+            float u0 = photoStyle == 1 ? 0.110f : 0.254f;
+            float v0 = photoStyle == 1 ? 0.058f : 0.062f;
+            float u1 = photoStyle == 1 ? 0.890f : 0.745f;
+            float v1 = photoStyle == 1 ? 0.942f : 0.936f;
+            var white = new Color(1f, 1f, 1f);
+            for (int r = 1; r <= rows; r++)
+            {
+                float yc = bottomY + yStep * r;
+                float y0 = yc - wh / 2 - 0.09f;
+                float y1 = yc + wh / 2 + 0.09f;
+                for (int k = 0; k < count; k++)
+                {
+                    float t = start + k * step;
+                    if (t + w > L - 0.3f) continue;
+                    var e0 = a0 + dir * (t - 0.09f);
+                    var e1 = a0 + dir * (t + w + 0.09f);
+                    bool isLit = Hash01(wseed + r * 61 + k * 131, 17) < 0.35f;
+                    acc.SetMaterial(isLit ? litMat : baseMat);
+                    if (isLit) LitWins++;
+                    PhotoWins++;
+                    AddStripUV(acc, e0, e1, y0, y1, n, 0.045f, white,
+                        u0, v0, u1, v1);
+                }
+            }
+            return;
+        }
         // проход 1: рамы (4 полосы на окно)
         acc.SetMaterial("buildingwindow/frame");
         for (int r = 1; r <= rows; r++)
@@ -4399,86 +4558,83 @@ void fragment() {
     /// Ступень 2 см между кольцами против z-fight на общих дугах.</summary>
     /// <summary>Пена у кромки воды (полосы вдоль уреза, на суше
     /// скрыты терреином) и брёвна-плавник на берегу.</summary>
-    private static void EmitCoastProps(List<P2> ring, TerrainData grid,
+    /// <summary>v0.43 (Ф10.7): пена у кромки моря alpha-полосой с текстурой
+    /// materials/sea/foam.png (без DEPTH_TEXTURE — работает в compatibility/llvmpipe
+    /// и Forward+). Пропускает рамочные дуги bbox и плоские участки без уреза.</summary>
+    internal static int CountCoastFoamSegments(List<P2> ring, TerrainData grid, float lift) => EmitCoastProps(ring, grid, null, lift);
+
+    private static int EmitCoastProps(List<P2> ring, TerrainData grid,
         Acc acc, float lift)
     {
-        // v0.30: пена отложена — без depth-fade полосы попадают на дамбы
-        // салин и рамочные дуги («крап» по воде на llvmpipe). Возврат в
-        // v0.33+ вместе с depth-texture фичей.
-        return;
-        // пена/плавник только у эталонной позы (GOR_POSE=x,z,...): салины
-        // с дамбами дают крап по всей воде, если не ограничить радиус
-        float fx = float.NaN, fz = float.NaN;
-        var fp = System.Environment.GetEnvironmentVariable("GOR_POSE");
-        if (!string.IsNullOrEmpty(fp))
-        {
-            var fpp = fp.Split(',');
-            if (fpp.Length >= 2 &&
-                float.TryParse(fpp[0], System.Globalization.CultureInfo
-                    .InvariantCulture, out fx) &&
-                float.TryParse(fpp[1], System.Globalization.CultureInfo
-                    .InvariantCulture, out fz))
-            { }
-        }
-        acc.SetMaterial("sea/foam");
+        if (ring == null || ring.Count < 3 || grid == null) return 0;
+        float extX = (grid.W - 1) * grid.StepX;
+        float extZ = (grid.H - 1) * grid.StepZ;
+        const float frameEps = 3.0f;
+        acc?.SetMaterial("sea/foam");
         var foamCol = new Color(1f, 1f, 1f);
-        float y = lift + 0.07f;
-        for (int i = 0; i + 1 < ring.Count; i++)
+        float y = lift + 0.04f;
+        float cumDist = 0f;
+        int emitted = 0;
+        int n = ring.Count;
+        for (int i = 0; i < n; i++)
         {
             var a = ring[i];
-            var b = ring[i + 1];
+            var b = ring[(i + 1) % n];
+            // Отсекаем синтетические рамочные рёбра bbox
+            bool frameEdge =
+                (a.X < frameEps && b.X < frameEps) ||
+                (a.X > extX - frameEps && b.X > extX - frameEps) ||
+                (a.Z < frameEps && b.Z < frameEps) ||
+                (a.Z > extZ - frameEps && b.Z > extZ - frameEps);
+            if (frameEdge) { cumDist = 0f; continue; }
+
             float dx = (float)(b.X - a.X), dz = (float)(b.Z - a.Z);
             float len = MathF.Sqrt(dx * dx + dz * dz);
-            if (len < 1e-3f) continue;
-            // пена только на реальном урезе воды: вершины у кромки
-            // низкие (рамочные дуги кольца идут по суше — скип)
-            float ga = grid.SampleClamped((float)a.X, (float)a.Z);
-            float gb = grid.SampleClamped((float)b.X, (float)b.Z);
-            // пена только у НАСТОЯЩЕГО уреза: суша (0..0.9) с одной
-            // стороны + глубокая вода (<-0.8) с другой. Дамбы салин
-            // и рамочные дуги (обе стороны мелко/глубоко) — скип.
-            if (len > 60f) continue;
-            bool shoreA = ga > -0.3f && ga < 0.9f;
-            bool shoreB = gb > -0.3f && gb < 0.9f;
-            bool deepA = ga < -0.55f, deepB = gb < -0.55f;
-            if (!((shoreA && deepB) || (shoreB && deepA))) continue;
-            float amx = (float)((a.X + b.X) / 2 - fx);
-            float amz = (float)((a.Z + b.Z) / 2 - fz);
-            if (amx * amx + amz * amz > 280f * 280f) continue;
+            if (len < 0.5f || len > 120f) { cumDist = 0f; continue; }
+
             float nx = -dz / len, nz = dx / len;
-            void Strip(float off)
+            float mx = (float)((a.X + b.X) * 0.5);
+            float mz = (float)((a.Z + b.Z) * 0.5);
+            float hMid = grid.SampleClamped(mx, mz);
+            float hPlus = grid.SampleClamped(mx + nx * 4.0f, mz + nz * 4.0f);
+            float hMinus = grid.SampleClamped(mx - nx * 4.0f, mz - nz * 4.0f);
+
+            // Реальный урез воды: не слишком высоко на суше и не в глубоком море,
+            // с выраженным перепадом берег/вода по нормали.
+            if (hMid > 1.0f || hMid < -1.5f) { cumDist = 0f; continue; }
+            if (MathF.Abs(hPlus - hMinus) < 0.08f) { cumDist = 0f; continue; }
+
+            float seaSign = hPlus < hMinus ? 1f : -1f;
+            float sx = nx * seaSign, sz = nz * seaSign;
+
+            const float landIn = -0.35f;
+            const float seaOut = 3.6f;
+            var p0 = new Vector3((float)a.X + sx * landIn, y, (float)a.Z + sz * landIn);
+            var p1 = new Vector3((float)b.X + sx * landIn, y, (float)b.Z + sz * landIn);
+            var p2 = new Vector3((float)b.X + sx * seaOut, y, (float)b.Z + sz * seaOut);
+            var p3 = new Vector3((float)a.X + sx * seaOut, y, (float)a.Z + sz * seaOut);
+
+            float u0 = cumDist / 10.0f;
+            float u1 = (cumDist + len) / 10.0f;
+            cumDist += len;
+
+            if (acc != null)
             {
-                var p0 = new Vector3((float)a.X + nx * off, y,
-                        (float)a.Z + nz * off);
-                var p1 = new Vector3((float)b.X + nx * off, y,
-                        (float)b.Z + nz * off);
-                var p2 = new Vector3((float)b.X - nx * off, y,
-                        (float)b.Z - nz * off);
-                var p3 = new Vector3((float)a.X - nx * off, y,
-                        (float)a.Z - nz * off);
+                var uv0 = new Vector2(u0, 0f);
+                var uv1 = new Vector2(u1, 0f);
+                var uv2 = new Vector2(u1, 1f);
+                var uv3 = new Vector2(u0, 1f);
                 acc.Tri(p0, Vector3.Up, p1, Vector3.Up, p2, Vector3.Up,
-                    foamCol);
+                    foamCol, uv0, uv1, uv2);
                 acc.Tri(p0, Vector3.Up, p2, Vector3.Up, p3, Vector3.Up,
-                    foamCol);
+                    foamCol, uv0, uv2, uv3);
             }
-            Strip(0.9f);
-            Strip(2.0f);
-            // брёвна-плавник: выброшанные на берег стволы
-            if (Hash01((long)(a.X * 31 + a.Z * 17), 41) < 0.18f)
-            {
-                acc.SetMaterial(null);
-                var wood = new Color(0.42f, 0.34f, 0.26f);
-                var la = new Vector3((float)a.X + dx * 0.3f, y,
-                        (float)a.Z + dz * 0.3f);
-                var lb = new Vector3((float)a.X + dx * 0.7f, y,
-                        (float)a.Z + dz * 0.7f);
-                float gy = grid.SampleClamped((float)((a.X + b.X) / 2),
-                    (float)((a.Z + b.Z) / 2));
-                la.Y = gy + 0.14f; lb.Y = gy + 0.10f;
-                EmitBar(acc, la, lb, 0.12f, wood);
-                acc.SetMaterial("sea/foam");
-            }
+            emitted++;
         }
+        FoamSegs += emitted;
+        // Важно: восстановить материал моря для последующей триангуляции BuildSeaArea
+        acc?.SetMaterial("sea");
+        return emitted;
     }
 
     private static void BuildSeaArea(List<P2> ring, TerrainData grid,
