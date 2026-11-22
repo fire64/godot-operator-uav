@@ -72,6 +72,7 @@ public partial class Main : Node3D
         NormSceneDir(SysEnv("GOR_SCENE_SAVE", ""));          // Ф5.2
     private static readonly string SceneLoadDir =
         NormSceneDir(SysEnv("GOR_SCENE_LOAD", ""));          // Ф5.2
+    private SceneCounts _sceneCounts; // v0.43.1: счётчики meta.json → HUD при GOR_SCENE_LOAD
     private readonly List<Vector3> _cachedLamps = new();
     private readonly List<Vector3> _cachedChimneys = new(); // v0.36: дым
     private int _cachedLabels;
@@ -272,7 +273,7 @@ public partial class Main : Node3D
         {
             t0 = sw.ElapsedMilliseconds;
             sceneLoaded = LoadSceneCache(SceneLoadDir, out cachedVerts,
-                out _);
+                out _, out _sceneCounts);
             if (sceneLoaded)
                 GD.Print($"[7] сцена из кеша {SceneLoadDir}: вершин " +
                     $"{cachedVerts} за {sw.ElapsedMilliseconds - t0} мс " +
@@ -467,19 +468,31 @@ public partial class Main : Node3D
             GD.Print($"[dbg] test plane at {plane.Position}");
         }
 
+        // v0.43.1: при загрузке сцены из кеша (GOR_SCENE_LOAD) osmMeshes
+        // недоступен — счётчики для HUD берутся из meta.json (SceneCounts).
+        int hudB = osmMeshes?.BuildingCount ?? _sceneCounts?.Buildings ?? 0;
+        int hudR = osmMeshes?.RoadCount ?? _sceneCounts?.Roads ?? 0;
+        int hudW = osmMeshes?.WaterCount ?? _sceneCounts?.Water ?? 0;
+        int hudL = osmMeshes?.LanduseCount ?? _sceneCounts?.Landuse ?? 0;
+        int hudLabels = osmMeshes != null ? labelCount
+            : _sceneCounts?.Labels ?? 0;
+        string hudSource = osmMeshes != null
+            ? (osm?.FromCache == true ? "кэш" : osm?.Source) ?? ""
+            : _sceneCounts != null ? "кэш сцены" : "";
+        bool hudOsm = osmMeshes != null || _sceneCounts != null;
         _info.Text =
             $"godot_osm_render · Этап 3 · ландшафт terrain-rgb z{_terrainZoom} ({colsT}x{rowsT}) · спутник z{_satelliteZoom}\n" +
             $"Центр: {_centerLat:F4}N {_centerLon:F4}E · размер {extent / 1000f:F1} км · " +
             $"высоты {grid.MinH:F0}..{grid.MaxH:F0} м" +
-            (osmMeshes != null
-                ? $"\nOSM: зданий {osmMeshes.BuildingCount}, дорог {osmMeshes.RoadCount}, " +
-                  $"воды {osmMeshes.WaterCount}, ландшафта {osmMeshes.LanduseCount}, " +
-                  $"подписей {labelCount} · источник OSM: {(osm?.FromCache == true ? "кэш" : osm?.Source)}"
+            (hudOsm
+                ? $"\nOSM: зданий {hudB}, дорог {hudR}, " +
+                  $"воды {hudW}, ландшафта {hudL}, " +
+                  $"подписей {hudLabels} · источник OSM: {hudSource}"
                 : "");
         _info.Visible = true;
-        SetStatus($"OSM: {osmMeshes?.BuildingCount ?? 0} зд., {osmMeshes?.RoadCount ?? 0} дор., " +
-                  $"{osmMeshes?.WaterCount ?? 0} воды, {osmMeshes?.LanduseCount ?? 0} ландшафта, " +
-                  $"{labelCount} подписей");
+        SetStatus($"OSM: {hudB} зд., {hudR} дор., " +
+                  $"{hudW} воды, {hudL} ландшафта, " +
+                  $"{hudLabels} подписей");
 
         var fly = (FreeFlyCamera)_camera;
         if (_fly)
@@ -2269,6 +2282,21 @@ public partial class Main : Node3D
             foamCount == 1 ? new Color(0, 1, 0) : new Color(1, 0, 0),
             new Color(0, 1, 0));
 
+        // v0.43.1: ParseSceneCounts — HUD-счётчики из meta.json при
+        // GOR_SCENE_LOAD (osmMeshes недоступен) + совместимость с кешем v1.
+        var metaV2 = JsonDocument.Parse(
+            "{\"version\":2,\"vertices\":5921451,\"counts\":{" +
+            "\"buildings\":4330,\"roads\":963,\"water\":40," +
+            "\"landuse\":214,\"labels\":6}}").RootElement;
+        var sc = ParseSceneCounts(metaV2);
+        Check("HUD из кеша: counts здания", sc?.Buildings ?? -1, 4330, 0.1);
+        Check("HUD из кеша: counts подписи", sc?.Labels ?? -1, 6, 0.1);
+        Check("HUD из кеша: vertices, млн", (sc?.Vertices ?? -1) / 1000000.0, 5.92, 0.01);
+        var metaV1 = JsonDocument.Parse(
+            "{\"version\":1,\"vertices\":100,\"summary\":\"x\"}").RootElement;
+        Check("HUD из кеша: v1 без counts → null",
+            ParseSceneCounts(metaV1) == null ? 1 : 0, 1, 0.1);
+
         return fails;
     }
 
@@ -2485,9 +2513,17 @@ public partial class Main : Node3D
                 .ToList();
             var meta = new Dictionary<string, object>
             {
-                ["version"] = 1,
+                ["version"] = 2,
                 ["summary"] = res.Summary,
                 ["vertices"] = (long)res.Vertices,
+                ["counts"] = new Dictionary<string, object> // v0.43.1: HUD при GOR_SCENE_LOAD
+                {
+                    ["buildings"] = res.BuildingCount,
+                    ["roads"] = res.RoadCount,
+                    ["water"] = res.WaterCount,
+                    ["landuse"] = res.LanduseCount,
+                    ["labels"] = labelsArr.Count,
+                },
                 ["plain_nodes"] = plain,
                 ["nodes"] = nodes,
                 ["labels"] = labelsArr,
@@ -2507,12 +2543,47 @@ public partial class Main : Node3D
         }
     }
 
+    /// <summary>Счётчики сцены из meta.json — HUD при загрузке из кеша
+    /// (GOR_SCENE_LOAD), где OsmMeshBuilder.Result недоступен (v0.43.1).</summary>
+    internal sealed class SceneCounts
+    {
+        public long Vertices;
+        public int Buildings, Roads, Water, Landuse, Labels;
+    }
+
+    /// <summary>Парс блока counts из meta.json. null — старый кеш v1
+    /// без счётчиков: HUD показывает нули, как раньше (обратная
+    /// совместимость).</summary>
+    internal static SceneCounts ParseSceneCounts(JsonElement meta)
+    {
+        if (!meta.TryGetProperty("counts", out var c) ||
+            c.ValueKind != JsonValueKind.Object)
+            return null;
+        int Get(string name) =>
+            c.TryGetProperty(name, out var el) &&
+            el.ValueKind == JsonValueKind.Number
+                ? el.GetInt32() : 0;
+        return new SceneCounts
+        {
+            Vertices = meta.TryGetProperty("vertices", out var v) &&
+                       v.ValueKind == JsonValueKind.Number
+                ? v.GetInt64() : 0,
+            Buildings = Get("buildings"),
+            Roads = Get("roads"),
+            Water = Get("water"),
+            Landuse = Get("landuse"),
+            Labels = Get("labels"),
+        };
+    }
+
     /// <summary>Загрузка сцены из кеша (Ф5.2): меши/POI/подписи/фонари.
     /// true — сцена восстановлена, шаги OSM/билд/подписи пропускаются.</summary>
-    private bool LoadSceneCache(string dir, out long verts, out string summary)
+    private bool LoadSceneCache(string dir, out long verts, out string summary,
+        out SceneCounts counts)
     {
         verts = 0;
         summary = "";
+        counts = null;
         try
         {
             string metaPath = ProjectSettings.GlobalizePath($"{dir}/meta.json");
@@ -2525,6 +2596,7 @@ public partial class Main : Node3D
                 .RootElement;
             verts = meta.GetProperty("vertices").GetInt64();
             summary = meta.GetProperty("summary").GetString() ?? "";
+            counts = ParseSceneCounts(meta); // v0.43.1: null на старом кеше v1
             var plainSet = new HashSet<string>(
                 meta.GetProperty("plain_nodes").EnumerateArray()
                     .Select(j => j.GetString() ?? ""));
