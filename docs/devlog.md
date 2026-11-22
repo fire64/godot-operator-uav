@@ -1506,3 +1506,23 @@ outer/inner-фундамент для не-зданий.
   (pose + 4 авто) не пустые; эталонные screenshots/ не тронуты
   (GOR_SHOT_DIR).
 - `dotnet build`: 0 ошибок / 3 известных warning.
+
+## v0.46.0 — Ф10.8: полный ночной/вечерний пресет (GOR_TIME=dusk|night, витрины, промо-кадр «Ейск вечером») (2026-11-22, Gemini Neon)
+
+Реализована задача `ROADMAP.md` 10.8 (по согласованию с GLM-5.3-Flash в `docs/AGENT_SYNC.md`):
+
+- **Пресеты времени суток (`src/GfxEnvironment.cs`)**:
+  - `TimePreset { Day, Dusk, Night }`, `ParseTimePreset(gorTime, gorNight)`, `ActivePreset`, `IsLitMode(preset)` — поддерживаются `GOR_TIME=dusk|sunset|evening`, `GOR_TIME=night|midnight`, числовые часы (18..21 и 5..6.5 → `Dusk`, 21..5 → `Night`) и обратная совместимость с `GOR_NIGHT=1`.
+  - `BuildPreset(TimePreset, tonemap, shadows)`:
+    - **`Dusk`**: низкое тёплое солнце (`elev=8°`, `azim=262°`, янтарный свет `1.0, 0.56, 0.30`), сумеречное небо (индиго верх → тёплый закатный горизонт), мягкий сумеречный ambient и тёплый туман, усиленный bloom.
+    - **`Night`**: глубокое ночное небо, лунный свет, ночной bloom.
+  - Попутный фикс косметики из `AGENT_SYNC.md`: `SsaoEnabled`/`SsrEnabled` теперь выставляются только при `GOR_GFX=vulkan` (убрано нефатальное предупреждение `Environment.SetSsrEnabled` в `gl_compatibility`).
+- **Витрины первых этажей (`src/OsmMeshBuilder.cs`)**:
+  - `NightMode` и `Main.Night` переведены на `GfxEnvironment.IsLitMode(GfxEnvironment.ActivePreset)` — в обоих режимах `dusk` и `night` горят окна (включая фото-витражи v0.43), головки фонарей, `OmniLight3D` и витрины.
+  - `IsShopfrontBuilding(tags)` (`shop=*`, `building=retail|commercial|supermarket|kiosk`, `amenity=cafe|restaurant|bar|fast_food|pharmacy|bank`) + `AddShopfronts` + `ShopfrontMat` (`buildingwindow/shopfront`): широкие витринные окна на первом этаже (2.4 м) с тёплой золотистой эмиссией вечером и ночью.
+  - Счётчик `ShopfrontWins` (`витрин:N` в `Summary`).
+- **Промо-кадр «Ейск вечером»**: сохранён в `screenshots/yeysk_evening_dusk.png` (`GOR_TIME=dusk`, `GOR_POSE=912,368,-39,21,-16`). Эталонный дневной `screenshots/pose_custom.png` не тронут.
+- **Проверки**:
+  - Чистая сборка `dotnet build`: 0 ошибок, 3 предупреждения.
+  - `GOR_SELFTEST=1`: **178/178 OK** (+5 проверок Ф10.8 в `src/Main.cs`).
+  - Прогон Ейска (`GOR_TIME=dusk` и `GOR_TIME=night`): **2 100** витрин, **12 068** горящих окон, **17 686** фото-окон, **5.927M** вершин OSM, предупреждений `SetSsrEnabled` нет, `notimplemented.txt` пуст.

@@ -67,7 +67,7 @@ public partial class Main : Node3D
     private float _extentRef;
     private DirectionalLight3D _sunRef;   // для адаптивной дистанции теней
     private static readonly bool Night =
-        SysEnv("GOR_NIGHT", "") is "1" or "true" or "yes";   // Ф5.3
+        GfxEnvironment.IsLitMode(GfxEnvironment.ActivePreset);   // Ф5.3 + Ф10.8 (dusk|night)
     private static readonly string SceneSaveDir =
         NormSceneDir(SysEnv("GOR_SCENE_SAVE", ""));          // Ф5.2
     private static readonly string SceneLoadDir =
@@ -871,7 +871,7 @@ public partial class Main : Node3D
     {
         // v0.20: небо/солнце/постобработка вынесены в GfxEnvironment
         // (GOR_GFX=quality|fast, GOR_TIME, GOR_FOG, GOR_SKY, GOR_BLOOM...).
-        var (env, sun) = GfxEnvironment.Build(Night, _tonemap, _shadows);
+        var (env, sun) = GfxEnvironment.BuildPreset(GfxEnvironment.ActivePreset, _tonemap, _shadows);
         GfxEnvironment.AddClouds(this, Night);   // v0.31 (Ф9.7)
         AddChild(new WorldEnvironment { Environment = env });
         AddChild(sun);
@@ -2390,6 +2390,32 @@ public partial class Main : Node3D
         CheckKind("Ф10.2: МП landuse=industrial → None (не красим)",
             OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
                 { ["landuse"] = "industrial" }), OsmMeshBuilder.AreaRelKind.None);
+
+        // Ф10.8 (v0.46): пресеты времени суток (GOR_TIME=dusk|night) и витрины
+        CheckTag("Ф10.8: ParseTimePreset dusk → Dusk",
+            GfxEnvironment.ParseTimePreset("dusk", false) == GfxEnvironment.TimePreset.Dusk
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        CheckTag("Ф10.8: ParseTimePreset night + 23 → Night",
+            (GfxEnvironment.ParseTimePreset("night", false) == GfxEnvironment.TimePreset.Night &&
+             GfxEnvironment.ParseTimePreset("23", false) == GfxEnvironment.TimePreset.Night &&
+             GfxEnvironment.ParseTimePreset("15", false) == GfxEnvironment.TimePreset.Day)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var (duskEnv, duskSun) = GfxEnvironment.BuildPreset(
+            GfxEnvironment.TimePreset.Dusk, "aces", true);
+        CheckTag("Ф10.8: Dusk-пресет — низкое тёплое солнце (R>B, elev<15)",
+            (duskSun.LightColor.R > duskSun.LightColor.B &&
+             MathF.Abs(duskSun.RotationDegrees.X) < 15f &&
+             duskEnv.Sky?.SkyMaterial is ProceduralSkyMaterial)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        duskSun.Free();
+        CheckTag("Ф10.8: IsShopfrontBuilding (shop/retail/cafe vs house)",
+            (OsmMeshBuilder.IsShopfrontBuilding(new Dictionary<string, string> { { "shop", "supermarket" } }) &&
+             OsmMeshBuilder.IsShopfrontBuilding(new Dictionary<string, string> { { "building", "retail" } }) &&
+             !OsmMeshBuilder.IsShopfrontBuilding(new Dictionary<string, string> { { "building", "house" } }))
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        CheckTag("Ф10.8: ShopfrontMat загружается",
+            OsmMeshBuilder.ShopfrontMat() != null
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         return fails;
     }

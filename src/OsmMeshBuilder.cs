@@ -79,8 +79,8 @@ public static class OsmMeshBuilder
             $"POI:{PoiCount} (деревья:{TreeCount}, инвентарь площадок:{PlayEquipPlaced}) навесы:{CanopyCount} " +
             $"площади:{PedAreaCount}, " +
             $"вершин OSM-мешей:{Vertices}" +
-            (PlinthSegs + LitWins + PhotoWins + FoamSegs > 0
-                ? $" | цоколь:{PlinthSegs} горящих окон:{LitWins} фото-окон:{PhotoWins} пена:{FoamSegs}" : "");
+            (PlinthSegs + LitWins + PhotoWins + FoamSegs + ShopfrontWins > 0
+                ? $" | цоколь:{PlinthSegs} горящих окон:{LitWins} фото-окон:{PhotoWins} витрин:{ShopfrontWins} пена:{FoamSegs}" : "");
     }
 
     /// <summary>
@@ -122,6 +122,8 @@ public static class OsmMeshBuilder
         if (matPath is "buildingwindow/photo1" or "buildingwindow/photo1_lit"
             or "buildingwindow/photo2" or "buildingwindow/photo2_lit")
             return WindowPhotoMat(matPath);
+        if (matPath == "buildingwindow/shopfront")
+            return ShopfrontMat();
         // v0.26: кроны деревьев — alpha-квады с текстурой листвы и
         // ветром (шейдер, sway-weight в COLOR.a, тон в COLOR.rgb)
         if (matPath.StartsWith("tree/leaves_")) return LeavesMat(matPath);
@@ -281,9 +283,9 @@ void fragment() {
 
     private static readonly Dictionary<string, Material> _propMats = new();
 
-    /// <summary>Ночь (GOR_NIGHT=1) на этапе сборки — для засветки окон.</summary>
-    private static readonly bool NightMode = System.Environment
-        .GetEnvironmentVariable("GOR_NIGHT") is "1" or "true" or "yes";
+    /// <summary>Вечер/ночь (GOR_TIME=dusk|night или GOR_NIGHT=1) — засветка окон, витрин и фонарей.</summary>
+    private static readonly bool NightMode =
+        GfxEnvironment.IsLitMode(GfxEnvironment.ActivePreset);
 
     private static readonly Dictionary<string, Material> _glassNight = new();
 
@@ -386,6 +388,42 @@ void fragment() {
         }
         _windowPhotoMats[key] = m;
         return m;
+    }
+
+    private static Material _shopfrontMat;
+
+    /// <summary>v0.46 (Ф10.8): витрины первых этажей (магазины, кафе, коммерция) —
+    /// днём тёмное витринное стекло, в сумерки/ночью тёплая яркая засветка.</summary>
+    internal static Material ShopfrontMat()
+    {
+        if (_shopfrontMat != null) return _shopfrontMat;
+        var sm = new StandardMaterial3D
+        {
+            AlbedoColor = NightMode
+                ? new Color(0.95f, 0.86f, 0.68f)
+                : new Color(0.18f, 0.24f, 0.30f),
+            Roughness = 0.20f,
+            Metallic = 0.15f,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+        };
+        if (NightMode)
+        {
+            sm.EmissionEnabled = true;
+            sm.Emission = new Color(1.0f, 0.84f, 0.55f);
+            sm.EmissionEnergyMultiplier = 2.6f;
+        }
+        _shopfrontMat = sm;
+        return sm;
+    }
+
+    internal static bool IsShopfrontBuilding(Dictionary<string, string> tags)
+    {
+        if (tags == null) return false;
+        if (tags.ContainsKey("shop")) return true;
+        string b = (tags.GetValueOrDefault("building") ?? "").ToLowerInvariant();
+        if (b is "retail" or "commercial" or "supermarket" or "kiosk") return true;
+        string am = (tags.GetValueOrDefault("amenity") ?? "").ToLowerInvariant();
+        return am is "cafe" or "restaurant" or "bar" or "fast_food" or "pharmacy" or "bank";
     }
 
     /// <summary>Материалы OBJ-пропов (v0.23): ключ "prop/&lt;obj&gt;/&lt;mat&gt;".
@@ -756,7 +794,7 @@ void fragment() {
 
     public static Result Build(OsmData osm, TerrainData grid, OsmGeoFrame frame)
     {
-        PlinthSegs = 0; LitWins = 0; PhotoWins = 0; FoamSegs = 0;
+        PlinthSegs = 0; LitWins = 0; PhotoWins = 0; FoamSegs = 0; ShopfrontWins = 0;
         var res = new Result();
         var bAcc = new Acc();
         var rAcc = new Acc();
@@ -2127,9 +2165,11 @@ void fragment() {
         float floorH = MathF.Max(2.4f,
             height / Math.Max(1, (int)MathF.Round(height / 3.2f)));
         string wallMat = "buildingwall/" + spec.WallMatKey;
+        bool shopfront = !windowless && IsShopfrontBuilding(tags);
         AddRingWalls(outer, bottoms, topY, center, spec.WallColor, acc,
             hole: false, wallMat: wallMat,
-            spec: windowless ? null : spec, floorH: floorH);
+            spec: windowless ? null : spec, floorH: floorH,
+            shopfront: shopfront);
         if (holes != null)
             foreach (var h in holes)
             {
@@ -2264,7 +2304,7 @@ void fragment() {
     /// («половина здания чёрная», городская стена Лавры).</summary>
     private static void AddRingWalls(List<P2> ring, float[] bottoms, float topY,
         P2 center, Color col, Acc acc, bool hole, string wallMat,
-        BuildingSpec.Spec spec = null, float floorH = 3.2f)
+        BuildingSpec.Spec spec = null, float floorH = 3.2f, bool shopfront = false)
     {
         int n = ring.Count;
         for (int i = 0; i < n; i++)
@@ -2329,6 +2369,12 @@ void fragment() {
             // нужен наружный бок: смещаем по -outN (наружу от стены).
             // Низ окон — верхняя точка фундамента (угол с местной землёй
             // выше), иначе на склоне ряды «висят» в воздухе.
+            // v0.46 (Ф10.8): витрины на первом этаже магазинов/кафе/коммерции
+            if (WindowsEnabled && shopfront && !hole &&
+                wallHigh - wallLow < 1.2f && topY - wallHigh > 2.6f)
+            {
+                AddShopfronts(acc, a0, b0, -outN, wallHigh, topY);
+            }
             if (WindowsEnabled && spec != null && !hole &&
                 topY - wallLow > 4.2f)
             {
@@ -2336,8 +2382,10 @@ void fragment() {
                            ^ (long)(a0.Z * 19349663f);
                 long bseed = (long)(center.X * 73856093.0)
                            ^ (long)(center.Z * 19349663.0);
-                AddWallWindows(acc, a0, b0, -outN, wallHigh, topY, spec,
-                    floorH, wseed, bseed);
+                float winBottom = shopfront ? MathF.Min(wallHigh + 3.0f, topY - 1.5f) : wallHigh;
+                if (topY - winBottom > 2.2f)
+                    AddWallWindows(acc, a0, b0, -outN, winBottom, topY, spec,
+                        floorH, wseed, bseed);
             }
         }
     }
@@ -2394,7 +2442,35 @@ void fragment() {
     private static readonly Color WindowFrameCol = new(0.93f, 0.93f, 0.90f);
 
     // v0.24/v0.43: счётчики для отладки (печать после сборки).
-    internal static int PlinthSegs, LitWins, PhotoWins, FoamSegs;
+    internal static int PlinthSegs, LitWins, PhotoWins, FoamSegs, ShopfrontWins;
+
+    /// <summary>Широкие витринные окна на первом этаже (магазины, кафе, коммерция).</summary>
+    private static void AddShopfronts(Acc acc, Vector3 a0, Vector3 b0,
+        Vector3 n, float bottomY, float topY)
+    {
+        Vector3 h = b0 - a0; h.Y = 0;
+        float L = h.Length();
+        if (L < 4.0f) return;
+        float y0 = bottomY + 0.65f;
+        float y1 = MathF.Min(bottomY + 2.75f, topY - 0.45f);
+        if (y1 - y0 < 1.1f) return;
+        const float paneW = 2.4f, step = 3.1f;
+        int count = Math.Max(1, (int)((L - 1.4f) / step));
+        float start = (L - (count - 1) * step - paneW) * 0.5f;
+        if (start < 0.5f) start = 0.5f;
+        var dir = h / L;
+        acc.SetMaterial("buildingwindow/shopfront");
+        var white = new Color(1f, 1f, 1f);
+        for (int k = 0; k < count; k++)
+        {
+            float t = start + k * step;
+            if (t + paneW > L - 0.4f) break;
+            var c0 = a0 + dir * t;
+            var c1 = a0 + dir * (t + paneW);
+            AddStrip(acc, c0, c1, y0, y1, n, 0.035f, white);
+            ShopfrontWins++;
+        }
+    }
 
     /// <summary>v0.43 (Ф10.7): выбор типа окон здания — 0 процедурные,
     /// 1 photo1 (window1.png), 2 photo2 (window2.png). Детерминирован по bseed.</summary>

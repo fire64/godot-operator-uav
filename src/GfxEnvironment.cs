@@ -31,58 +31,90 @@ public static class GfxEnvironment
     private static bool Flag(string name, string def) =>
         Env(name, def) is "1" or "true" or "yes";
 
+    /// <summary>v0.46 (Ф10.8): пресеты времени суток (GOR_TIME=dusk|night|час).</summary>
+    public enum TimePreset { Day, Dusk, Night }
+
+    public static TimePreset ParseTimePreset(string gorTime, bool gorNight)
+    {
+        if (gorNight) return TimePreset.Night;
+        string s = (gorTime ?? "").Trim().ToLowerInvariant();
+        if (s is "night" or "midnight") return TimePreset.Night;
+        if (s is "dusk" or "sunset" or "evening" or "twilight") return TimePreset.Dusk;
+        if (float.TryParse(s, System.Globalization.NumberStyles.Any,
+            System.Globalization.CultureInfo.InvariantCulture, out float h))
+        {
+            if (h >= 21f || h < 5f) return TimePreset.Night;
+            if ((h >= 18f && h < 21f) || (h >= 5f && h < 6.5f)) return TimePreset.Dusk;
+        }
+        return TimePreset.Day;
+    }
+
+    /// <summary>Активный пресет из переменных окружения GOR_TIME / GOR_NIGHT.</summary>
+    public static TimePreset ActivePreset =>
+        ParseTimePreset(Env("GOR_TIME", ""), Flag("GOR_NIGHT", "0"));
+
+    /// <summary>Включать ли ночную/вечернюю засветку (окна, витрины, фонари).</summary>
+    public static bool IsLitMode(TimePreset p) => p is TimePreset.Dusk or TimePreset.Night;
+
     /// <summary>Собирает Environment + DirectionalLight3D. Вызывается из
-    /// Main.BuildStaticScene; night=true — ночной режим Ф5.3.</summary>
+    /// Main.BuildStaticScene; поддерживает GOR_TIME=dusk|night и GOR_NIGHT=1.</summary>
     public static (Godot.Environment Env, DirectionalLight3D Sun) Build(
-        bool night, string tonemap, bool shadows)
+        bool night, string tonemap, bool shadows) =>
+        BuildPreset(ParseTimePreset(Env("GOR_TIME", ""), night), tonemap, shadows);
+
+    public static (Godot.Environment Env, DirectionalLight3D Sun) BuildPreset(
+        TimePreset preset, string tonemap, bool shadows)
     {
         bool quality = Env("GOR_GFX", "quality") != "fast";
+        bool night = preset == TimePreset.Night;
+        bool dusk = preset == TimePreset.Dusk;
 
-        // --- Солнце: время суток -> углы, тёплый цвет у горизонта ---
+        // --- Солнце/луна: пресет времени суток -> углы и цвет ---
         float elev = 44f, azim = 225f;   // GOR_TIME=15: послеполуденное солнце
-        if (!night)
-        {
-            if (Env("GOR_SUN", "") is string sunS && sunS.Length > 0)
-            {
-                var parts = sunS.Split(',');
-                if (parts.Length == 2 &&
-                    float.TryParse(parts[0], System.Globalization.CultureInfo
-                        .InvariantCulture, out float e) &&
-                    float.TryParse(parts[1], System.Globalization.CultureInfo
-                        .InvariantCulture, out float a))
-                    (elev, azim) = (e, a);
-            }
-            else if (float.TryParse(Env("GOR_TIME", "15"),
-                System.Globalization.CultureInfo.InvariantCulture,
-                out float t))
-            {
-                // Кламп на световой день (вне 6..18 солнце под горизонтом —
-                // ночная сцена через GOR_NIGHT).
-                t = Math.Clamp(t, 6.5f, 17.5f);
-                // Классическая модель: 6ч — восход (0°), 12ч — зенит 62°,
-                // 18ч — закат; азимут 90°->270° (восток -> запад).
-                elev = 62f * MathF.Sin(MathF.PI * (t - 6f) / 12f);
-                azim = 90f + 180f * (t - 6f) / 12f;
-            }
-        }
-        else
+        if (night)
         {
             elev = 38f; azim = 52f;   // луна — прежние углы Ф5.3
         }
+        else if (dusk)
+        {
+            elev = 8f; azim = 262f;   // низкое тёплое вечернее солнце у горизонта
+        }
 
-        // Тёплый свет при низком солнце (зол. час), белый — в зените.
+        if (!night && Env("GOR_SUN", "") is string sunS && sunS.Length > 0)
+        {
+            var parts = sunS.Split(',');
+            if (parts.Length == 2 &&
+                float.TryParse(parts[0], System.Globalization.CultureInfo
+                    .InvariantCulture, out float e) &&
+                float.TryParse(parts[1], System.Globalization.CultureInfo
+                    .InvariantCulture, out float a))
+                (elev, azim) = (e, a);
+        }
+        else if (preset == TimePreset.Day &&
+            float.TryParse(Env("GOR_TIME", "15"),
+                System.Globalization.CultureInfo.InvariantCulture,
+                out float t))
+        {
+            t = Math.Clamp(t, 6.5f, 17.5f);
+            elev = 62f * MathF.Sin(MathF.PI * (t - 6f) / 12f);
+            azim = 90f + 180f * (t - 6f) / 12f;
+        }
+
+        // Тёплый свет при низком солнце (зол. час/сумерки), белый — в зените.
         float warm = Math.Clamp(1f - (elev - 5f) / 30f, 0f, 1f);
         Color sunCol = night
-            ? new Color(0.62f, 0.72f, 0.95f)
-            : new Color(
-                1.0f,
-                Mathf.Lerp(0.97f, 0.72f, warm),
-                Mathf.Lerp(0.92f, 0.47f, warm));
+            ? new Color(0.55f, 0.68f, 0.95f)
+            : dusk
+                ? new Color(1.0f, 0.56f, 0.30f)
+                : new Color(
+                    1.0f,
+                    Mathf.Lerp(0.97f, 0.72f, warm),
+                    Mathf.Lerp(0.92f, 0.47f, warm));
 
         var sun = new DirectionalLight3D
         {
-            // Низкое солнце -> меньше энергии (длинный путь в атмосфере).
-            LightEnergy = night ? 0.25f
+            LightEnergy = night ? 0.28f
+                : dusk ? 0.68f
                 : quality ? Mathf.Lerp(1.25f, 0.9f, warm)
                 : 1.1f,
             LightColor = sunCol,
@@ -103,7 +135,7 @@ public static class GfxEnvironment
 
         // --- Небо ---
         Material skyMat;
-        if (!night && quality && Env("GOR_SKY", "procedural") == "physical")
+        if (preset == TimePreset.Day && quality && Env("GOR_SKY", "procedural") == "physical")
         {
             skyMat = new PhysicalSkyMaterial
             {
@@ -115,21 +147,30 @@ public static class GfxEnvironment
         }
         else
         {
-            // Палитра: чуть глубже и насыщеннее прежней, тёплый горизонт.
+            // Палитра: день, сумерки (индиго верх + закатный янтарный горизонт), ночь.
             skyMat = new ProceduralSkyMaterial
             {
                 SkyTopColor = night
-                    ? new Color(0.015f, 0.025f, 0.075f)
-                    : new Color(0.21f, 0.44f, 0.82f),
+                    ? new Color(0.012f, 0.022f, 0.068f)
+                    : dusk
+                        ? new Color(0.08f, 0.11f, 0.28f)
+                        : new Color(0.21f, 0.44f, 0.82f),
                 SkyHorizonColor = night
-                    ? new Color(0.05f, 0.07f, 0.13f)
-                    : new Color(0.73f, 0.81f, 0.89f),
+                    ? new Color(0.06f, 0.085f, 0.16f)
+                    : dusk
+                        ? new Color(0.86f, 0.44f, 0.28f)
+                        : new Color(0.73f, 0.81f, 0.89f),
+                SkyCurve = dusk ? 0.18f : 0.15f,
                 GroundBottomColor = night
                     ? new Color(0.02f, 0.025f, 0.04f)
-                    : new Color(0.48f, 0.53f, 0.58f),
+                    : dusk
+                        ? new Color(0.06f, 0.06f, 0.09f)
+                        : new Color(0.48f, 0.53f, 0.58f),
                 GroundHorizonColor = night
                     ? new Color(0.05f, 0.065f, 0.115f)
-                    : new Color(0.68f, 0.74f, 0.80f),
+                    : dusk
+                        ? new Color(0.42f, 0.25f, 0.22f)
+                        : new Color(0.68f, 0.74f, 0.80f),
                 SkyEnergyMultiplier = 1.0f,
             };
         }
@@ -139,17 +180,14 @@ public static class GfxEnvironment
             BackgroundMode = Godot.Environment.BGMode.Sky,
             Sky = new Sky { SkyMaterial = skyMat },
             // v0.42.1 (регион-тест СП): ambient ЦВЕТОМ, не из неба.
-            // Sky-радианс в gl_compatibility/llvmpipe давал слишком тёмные
-            // теневые фасады («чёрная стена» Лавры с теневой стороны,
-            // «половина/половина» от тени соседа). Плоский серо-голубой
-            // ambient гарантирован на всех рендерерах; GOR_AMBIENT_E —
-            // ручная подстройка энергии.
             AmbientLightSource = Godot.Environment.AmbientSource.Color,
             AmbientLightEnergy = EnvF("GOR_AMBIENT_E",
-                night ? 0.55f : 1.0f),
+                night ? 0.48f : dusk ? 0.58f : 1.0f),
             AmbientLightColor = night
-                ? new Color(0.45f, 0.55f, 0.75f)
-                : new Color(0.56f, 0.61f, 0.70f),
+                ? new Color(0.32f, 0.40f, 0.60f)
+                : dusk
+                    ? new Color(0.38f, 0.36f, 0.52f)
+                    : new Color(0.56f, 0.61f, 0.70f),
             TonemapMode = tonemap == "aces"
                 ? Godot.Environment.ToneMapper.Aces
                 : Godot.Environment.ToneMapper.Linear,
@@ -174,44 +212,44 @@ public static class GfxEnvironment
                 env.FogAerialPerspective = 0.1f;
                 env.FogLightColor = night
                     ? new Color(0.07f, 0.09f, 0.14f)
-                    : new Color(0.70f, 0.78f, 0.86f);
-                // Приземная дымка: сглаживает стык тайлов и даёт глубину
-                // (включается плотностью > 0; отдельного флага в 4.7 нет).
+                    : dusk
+                        ? new Color(0.45f, 0.30f, 0.32f)
+                        : new Color(0.70f, 0.78f, 0.86f);
                 env.FogHeight = 30f;
-                env.FogHeightDensity = night ? 0f : 0.004f;
+                env.FogHeightDensity = night ? 0f : dusk ? 0.002f : 0.004f;
             }
 
-            // --- Glow/блум (в compatibility доступен с 4.3): блики на воде
-            // и металле, сияние солнца в небе.
+            // --- Glow/блум: вечером и ночью чуть сильнее для окон/фонарей/витрин
             if (Flag("GOR_BLOOM", "1"))
             {
                 env.GlowEnabled = true;
-                env.GlowIntensity = 0.3f;
+                env.GlowIntensity = night ? 0.52f : dusk ? 0.48f : 0.3f;
                 env.GlowStrength = 1.0f;
-                env.GlowBloom = 0.04f;
-                env.GlowHdrThreshold = 1.2f;
+                env.GlowBloom = (night || dusk) ? 0.08f : 0.04f;
+                env.GlowHdrThreshold = (night || dusk) ? 1.05f : 1.2f;
                 env.GlowBlendMode =
                     Godot.Environment.GlowBlendModeEnum.Softlight;
             }
 
-            // --- Лёгкая пост-коррекция цвета (в compatibility может
-            // игнорироваться — не критично).
             env.AdjustmentEnabled = true;
             env.AdjustmentBrightness = 1.0f;
             env.AdjustmentContrast = 1.05f;
-            env.AdjustmentSaturation = 1.1f;
+            env.AdjustmentSaturation = dusk ? 1.15f : 1.1f;
 
-            // --- SSAO + SSR: применяются только в Forward+ (GOR_GFX=vulkan);
-            // в compatibility тихо игнорируются, вреда нет.
-            env.SsaoEnabled = true;
-            env.SsaoRadius = 1.5f;
-            env.SsaoIntensity = 1.3f;
-            env.SsaoPower = 1.8f;
-            if (Flag("GOR_SSR", "1"))
+            // --- SSAO + SSR: только при Forward+ (GOR_GFX=vulkan), чтобы не
+            // спамить предупреждением Environment.SetSsrEnabled в compatibility.
+            if (Env("GOR_GFX", "quality") == "vulkan")
             {
-                env.SsrEnabled = true;
-                env.SsrMaxSteps = 48;
-                env.SsrDepthTolerance = 0.25f;
+                env.SsaoEnabled = true;
+                env.SsaoRadius = 1.5f;
+                env.SsaoIntensity = 1.3f;
+                env.SsaoPower = 1.8f;
+                if (Flag("GOR_SSR", "1"))
+                {
+                    env.SsrEnabled = true;
+                    env.SsrMaxSteps = 48;
+                    env.SsrDepthTolerance = 0.25f;
+                }
             }
         }
 
