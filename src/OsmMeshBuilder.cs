@@ -42,7 +42,7 @@ public static class OsmMeshBuilder
         // Единые vertex-color буферы — источники отладочного пикера.
         public ArrayMesh BuildingsPick, RoadsPick, BarriersPick;
         public int BuildingCount, RoadCount, WaterCount, LanduseCount, BarrierCount;
-        public int RailwayCount, ParkingCount, SeaCount;
+        public int RailwayCount, AerowayCount, ParkingCount, SeaCount;
         public int PortCount, TankCount, PowerCount, ServiceCount;
         public int PoiCount, TreeCount;
         public int PlayEquipPlaced;              // v0.39: предметы площадок
@@ -73,7 +73,7 @@ public static class OsmMeshBuilder
             $"мостов:{Bridges} тоннелей-пропущено:{TunnelsSkipped} " +
             $"обрезано частичных:{PartialsClipped} отброшено:{PartialsDropped} " +
             $"разомкнутых колец:{OpenRingsSkipped} вода-скипнуто:{WaterSkipped} " +
-            $"фолбэков-трианг:{TriFallbacks} жд:{RailwayCount} " +
+            $"фолбэков-трианг:{TriFallbacks} жд:{RailwayCount} аэро:{AerowayCount} " +
             $"парковок:{ParkingCount} море:{SeaCount} порт:{PortCount} " +
             $"ёмк:{TankCount} power:{PowerCount} спец:{ServiceCount} " +
             $"POI:{PoiCount} (деревья:{TreeCount}, инвентарь площадок:{PlayEquipPlaced}) навесы:{CanopyCount} " +
@@ -967,6 +967,85 @@ void fragment() {
                     res.RailwayCount++;
                 }
             }
+            else if (w.Tags.TryGetValue("aeroway", out string aeroW) &&
+                     !w.Tags.ContainsKey("building"))
+            {
+                // Аэродром (v0.44, Ф10.1): ВПП, рулёжки, перрон, вертолётные площадки.
+                var asp = AerowaySpec.Parse(w.Tags);
+                if (asp.Kind == AerowaySpec.Kind.Apron ||
+                    (asp.Kind == AerowaySpec.Kind.Runway &&
+                     w.Tags.GetValueOrDefault("area") == "yes"))
+                {
+                    var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+                        frame, extent, res, out _);
+                    if (ring != null)
+                    {
+                        int s = rAcc.VertCount;
+                        rAcc.SetMaterial("roadsurface/" + asp.SurfaceKey);
+                        BuildFlatArea(ring, grid, rAcc, asp.SurfaceColor,
+                            MinTerrainY(ring, grid) + asp.Lift, res, false);
+                        rAcc.SetMaterial(null);
+                        Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "aeroway");
+                        res.AerowayCount++;
+                    }
+                }
+                else if (asp.Kind == AerowaySpec.Kind.Helipad)
+                {
+                    var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+                        frame, extent, res, out _);
+                    if (ring != null && ring.Count > 0)
+                    {
+                        double cx = 0, cz = 0;
+                        foreach (var p in ring) { cx += p.X; cz += p.Z; }
+                        cx /= ring.Count; cz /= ring.Count;
+                        int s = rAcc.VertCount;
+                        EmitHelipad((float)cx, (float)cz, asp, grid, rAcc);
+                        Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "aeroway");
+                        res.AerowayCount++;
+                    }
+                }
+                else if (asp.Kind == AerowaySpec.Kind.Runway ||
+                         asp.Kind == AerowaySpec.Kind.Taxiway)
+                {
+                    var runs = ClipToWorldRuns(w.Geometry, frame, extent);
+                    if (runs.Count > 0)
+                    {
+                        int s = rAcc.VertCount;
+                        var st = new RibbonStyle(asp.Width, asp.SurfaceColor, asp.Lift);
+                        rAcc.SetMaterial("roadsurface/" + asp.SurfaceKey);
+                        foreach (var run in runs)
+                            BuildRibbonRun(run, st, grid, rAcc, res, true, false);
+                        rAcc.SetMaterial(null);
+                        if (asp.Kind == AerowaySpec.Kind.Runway)
+                        {
+                            foreach (var run in runs)
+                                BuildRunwayMarkings(run, asp, grid, rAcc);
+                        }
+                        else
+                        {
+                            foreach (var run in runs)
+                                BuildTaxiwayCenterline(run, asp, grid, rAcc);
+                        }
+                        Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "aeroway");
+                        res.AerowayCount++;
+                    }
+                }
+                else if (asp.Kind == AerowaySpec.Kind.ParkingPosition)
+                {
+                    var runs = ClipToWorldRuns(w.Geometry, frame, extent);
+                    if (runs.Count > 0 && runs[0].Count >= 2)
+                    {
+                        var r0 = runs[0];
+                        var mid = (r0[0] + r0[^1]) * 0.5f;
+                        var dv = new Vector2(r0[^1].X - r0[0].X, r0[^1].Z - r0[0].Z);
+                        var dir = dv.LengthSquared() > 1e-6f ? dv.Normalized() : Vector2.Right;
+                        int s = rAcc.VertCount;
+                        EmitParkingPosition(mid.X, mid.Z, dir, grid, rAcc);
+                        Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "aeroway");
+                        res.AerowayCount++;
+                    }
+                }
+            }
             else if (w.Tags.TryGetValue("leisure", out string leP) &&
                      leP == "swimming_pool")
             {
@@ -1289,7 +1368,9 @@ void fragment() {
                  atN == "amusement_ride") ||
                 (n.Tags.TryGetValue("sport", out string spN) &&
                  spN == "table_tennis");
-            if (!isBarrier && !isManMade && !isPower && !isPoiTag) continue;
+            bool isAerowayNode = n.Tags.TryGetValue("aeroway", out string aeroN) &&
+                (aeroN == "helipad" || aeroN == "parking_position");
+            if (!isBarrier && !isManMade && !isPower && !isPoiTag && !isAerowayNode) continue;
             var (nx, nz) = frame.ToWorld(n.Lat, n.Lon);
             // Ориентация: у дороги — створ поперёк, у забора — вдоль линии.
             Vector2 lineDir = Vector2.Right;
@@ -1337,6 +1418,20 @@ void fragment() {
                     EmitPowerNode(pwN, (float)nx, (float)nz, grid, barAcc);
                     Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "power");
                     res.PowerCount++;
+                }
+                else if (isAerowayNode)
+                {
+                    var asp = AerowaySpec.Parse(n.Tags);
+                    int sA = rAcc.VertCount;
+                    if (asp.Kind == AerowaySpec.Kind.Helipad)
+                        EmitHelipad((float)nx, (float)nz, asp, grid, rAcc);
+                    else if (asp.Kind == AerowaySpec.Kind.ParkingPosition)
+                        EmitParkingPosition((float)nx, (float)nz, lineDir, grid, rAcc);
+                    if (rAcc.VertCount > sA)
+                    {
+                        Record(res, rAcc, sA, 1, "node", n.Id, n.Tags, "aeroway");
+                        res.AerowayCount++;
+                    }
                 }
                 else if (isPoiTag)
                 {
@@ -4757,6 +4852,310 @@ void fragment() {
         var d = new Vector3(x0, grid.SampleClamped(x0, z1) + lift, z1);
         acc.TriUp(a, b, c, col);
         acc.TriUp(a, c, d, col);
+    }
+
+    // --- аэродром (v0.44, Ф10.1): ВПП, рулёжки, helipad, стоянки -------
+
+    /// <summary>Ориентированный плоский прямоугольник на рельефе с центром
+    /// (cx, cz), осью fwd, длиной len и шириной wid.</summary>
+    private static void EmitOrientedQuad(Acc acc, TerrainData grid,
+        float cx, float cz, Vector2 fwd, float len, float wid,
+        float lift, Color col)
+    {
+        var right = new Vector2(-fwd.Y, fwd.X);
+        float hl = len * 0.5f, hw = wid * 0.5f;
+        Vector3 Pt(float dl, float dw)
+        {
+            float x = cx + fwd.X * dl + right.X * dw;
+            float z = cz + fwd.Y * dl + right.Y * dw;
+            return new Vector3(x, grid.SampleClamped(x, z) + lift, z);
+        }
+        var a = Pt(-hl, -hw);
+        var b = Pt(hl, -hw);
+        var c = Pt(hl, hw);
+        var d = Pt(-hl, hw);
+        acc.TriUp(a, b, c, col);
+        acc.TriUp(a, c, d, col);
+    }
+
+    /// <summary>Жёлтая осевая линия рулёжки.</summary>
+    private static void BuildTaxiwayCenterline(List<Vector3> pts,
+        AerowaySpec.Spec sp, TerrainData grid, Acc acc)
+    {
+        if (pts == null || pts.Count < 2) return;
+        acc.SetMaterial(null);
+        float lift = sp.Lift + 0.07f;
+        for (int i = 0; i + 1 < pts.Count; i++)
+        {
+            var a = pts[i]; var b = pts[i + 1];
+            float dx = b.X - a.X, dz = b.Z - a.Z;
+            float len = MathF.Sqrt(dx * dx + dz * dz);
+            if (len < 0.2f) continue;
+            var fwd = new Vector2(dx / len, dz / len);
+            EmitOrientedQuad(acc, grid, (a.X + b.X) * 0.5f, (a.Z + b.Z) * 0.5f,
+                fwd, len, 0.28f, lift, AerowaySpec.Spec.MarkingYellow);
+        }
+    }
+
+    /// <summary>Разметка ВПП: краевые линии, осевая штриховая (30/20 м),
+    /// пороговые полосы («клавиши») и номера порогов (например «08»/«26»).</summary>
+    private static void BuildRunwayMarkings(List<Vector3> pts,
+        AerowaySpec.Spec sp, TerrainData grid, Acc acc)
+    {
+        if (pts == null || pts.Count < 2) return;
+        acc.SetMaterial(null);
+        float lift = sp.Lift + 0.08f;
+        var white = AerowaySpec.Spec.MarkingWhite;
+        float halfW = sp.Width * 0.5f;
+
+        // Полная длина ВПП
+        float totalLen = 0f;
+        for (int i = 0; i + 1 < pts.Count; i++)
+        {
+            float dx = pts[i + 1].X - pts[i].X;
+            float dz = pts[i + 1].Z - pts[i].Z;
+            totalLen += MathF.Sqrt(dx * dx + dz * dz);
+        }
+        if (totalLen < 60f) return;
+
+        // 1. Краевые сплошные + осевая штриховая по сегментам
+        float cum = 0f;
+        const float dashLen = 30f, period = 50f;
+        for (int i = 0; i + 1 < pts.Count; i++)
+        {
+            var a = pts[i]; var b = pts[i + 1];
+            float dx = b.X - a.X, dz = b.Z - a.Z;
+            float segLen = MathF.Sqrt(dx * dx + dz * dz);
+            if (segLen < 0.5f) continue;
+            var fwd = new Vector2(dx / segLen, dz / segLen);
+            var right = new Vector2(-fwd.Y, fwd.X);
+            float edgeOff = MathF.Max(2f, halfW - 1.2f);
+            float mx = (a.X + b.X) * 0.5f, mz = (a.Z + b.Z) * 0.5f;
+
+            // Краевые полосы
+            EmitOrientedQuad(acc, grid, mx + right.X * edgeOff, mz + right.Y * edgeOff,
+                fwd, segLen, 0.65f, lift, white);
+            EmitOrientedQuad(acc, grid, mx - right.X * edgeOff, mz - right.Y * edgeOff,
+                fwd, segLen, 0.65f, lift, white);
+
+            // Осевая штриховая (с отступом 65 м от торцов для порогов и номеров)
+            float s0 = MathF.Max(0f, 65f - cum);
+            float s1 = MathF.Min(segLen, totalLen - 65f - cum);
+            for (float d = s0; d < s1; )
+            {
+                float g = cum + d;
+                float mod = g % period;
+                if (mod < dashLen)
+                {
+                    float take = MathF.Min(dashLen - mod, s1 - d);
+                    if (take > 1f)
+                    {
+                        float mid = d + take * 0.5f;
+                        EmitOrientedQuad(acc, grid,
+                            a.X + fwd.X * mid, a.Z + fwd.Y * mid,
+                            fwd, take, 0.9f, lift, white);
+                    }
+                    d += take + (period - dashLen);
+                }
+                else
+                {
+                    d += period - mod;
+                }
+            }
+            cum += segLen;
+        }
+
+        // 2. Пороговые полосы («клавиши») и номера порогов на обоих торцах
+        var (numA, numB) = AerowaySpec.ParseRunwayNumbers(sp.Ref);
+
+        void EmitThreshold(Vector3 endPt, Vector2 inward, string label)
+        {
+            if (string.IsNullOrEmpty(label))
+            {
+                // Расчёт магнитного курса по направлению (0=N, 90=E)
+                float deg = MathF.Atan2(inward.X, -inward.Y) * 180f / MathF.PI;
+                if (deg < 0f) deg += 360f;
+                int rwy = (int)MathF.Round(deg / 10f);
+                if (rwy <= 0) rwy = 36;
+                label = rwy.ToString("D2");
+            }
+            var right = new Vector2(-inward.Y, inward.X);
+            // Клавиши порога (отступ 21 м от торца, длина 30 м)
+            int bars = sp.Width >= 50f ? 10 : (sp.Width >= 35f ? 8 : 6);
+            float span = sp.Width - 6f;
+            float step = bars > 1 ? span / (bars - 1) : 0f;
+            float cxT = endPt.X + inward.X * 21f;
+            float czT = endPt.Z + inward.Y * 21f;
+            for (int k = 0; k < bars; k++)
+            {
+                float off = -span * 0.5f + k * step;
+                if (MathF.Abs(off) < 1.8f) continue; // зазор по оси
+                EmitOrientedQuad(acc, grid,
+                    cxT + right.X * off, czT + right.Y * off,
+                    inward, 28f, 1.7f, lift, white);
+            }
+            // Номер порога (отступ 50 м от торца)
+            float cxN = endPt.X + inward.X * 50f;
+            float czN = endPt.Z + inward.Y * 50f;
+            EmitRunwayLabel(acc, grid, cxN, czN, inward, label, lift, white);
+        }
+
+        var dStart = new Vector2(pts[1].X - pts[0].X, pts[1].Z - pts[0].Z);
+        if (dStart.LengthSquared() > 1e-6f)
+            EmitThreshold(pts[0], dStart.Normalized(), numA);
+
+        var dEnd = new Vector2(pts[^2].X - pts[^1].X, pts[^2].Z - pts[^1].Z);
+        if (dEnd.LengthSquared() > 1e-6f)
+            EmitThreshold(pts[^1], dEnd.Normalized(), numB);
+    }
+
+    /// <summary>Векторная отрисовка символов номера ВПП (0-9, L/C/R) на полотне.</summary>
+    private static void EmitRunwayLabel(Acc acc, TerrainData grid,
+        float cx, float cz, Vector2 fwd, string label, float lift, Color col)
+    {
+        if (string.IsNullOrEmpty(label)) return;
+        // Показываем до 3 символов (например "08C")
+        if (label.Length > 3) label = label[..3];
+        var right = new Vector2(-fwd.Y, fwd.X);
+        const float glyphH = 12f, glyphW = 6.2f, gap = 2.0f, thick = 1.25f;
+        float totalW = label.Length * glyphW + (label.Length - 1) * gap;
+        for (int idx = 0; idx < label.Length; idx++)
+        {
+            float offR = -totalW * 0.5f + glyphW * 0.5f + idx * (glyphW + gap);
+            float gx = cx + right.X * offR;
+            float gz = cz + right.Y * offR;
+            EmitRunwayGlyph(acc, grid, gx, gz, fwd, right, label[idx],
+                glyphH, glyphW, thick, lift, col);
+        }
+    }
+
+    private static void EmitRunwayGlyph(Acc acc, TerrainData grid,
+        float gx, float gz, Vector2 fwd, Vector2 right, char ch,
+        float h, float w, float t, float lift, Color col)
+    {
+        float hh = h * 0.5f, hw = w * 0.5f;
+        // 7-сегментная маска: bit0=top, 1=tr, 2=br, 3=bot, 4=bl, 5=tl, 6=mid
+        int mask = ch switch
+        {
+            '0' => 0b0111111,
+            '1' => 0b0000110,
+            '2' => 0b1011011,
+            '3' => 0b1001111,
+            '4' => 0b1100110,
+            '5' => 0b1101101,
+            '6' => 0b1111101,
+            '7' => 0b0000111,
+            '8' => 0b1111111,
+            '9' => 0b1101111,
+            'C' => 0b0111001,
+            'L' => 0b0111000,
+            'R' => 0b1110111,
+            _ => 0,
+        };
+        if (mask == 0) return;
+
+        void HBar(float df) => EmitOrientedQuad(acc, grid,
+            gx + fwd.X * df, gz + fwd.Y * df, fwd, t, w, lift, col);
+        void VBar(float df, float dr) => EmitOrientedQuad(acc, grid,
+            gx + fwd.X * df + right.X * dr, gz + fwd.Y * df + right.Y * dr,
+            fwd, hh, t, lift, col);
+
+        if ((mask & 1) != 0) HBar(hh - t * 0.5f);             // top
+        if ((mask & 2) != 0) VBar(hh * 0.5f, hw - t * 0.5f);  // top-right
+        if ((mask & 4) != 0) VBar(-hh * 0.5f, hw - t * 0.5f); // bot-right
+        if ((mask & 8) != 0) HBar(-hh + t * 0.5f);            // bottom
+        if ((mask & 16) != 0) VBar(-hh * 0.5f, -hw + t * 0.5f);// bot-left
+        if ((mask & 32) != 0) VBar(hh * 0.5f, -hw + t * 0.5f); // top-left
+        if ((mask & 64) != 0) HBar(0f);                        // middle
+    }
+
+    /// <summary>Вертолётная площадка (Ф10.1): бетонный круг Ø15 м,
+    /// жёлтый ободок и белая буква «H» в центре.</summary>
+    private static void EmitHelipad(float cx, float cz, AerowaySpec.Spec sp,
+        TerrainData grid, Acc acc)
+    {
+        float radius = sp.Width * 0.5f;
+        const int segs = 20;
+        float gy = grid.SampleClamped(cx, cz);
+        float yBase = gy + sp.Lift;
+
+        // Бетонный диск
+        acc.SetMaterial("roadsurface/" + sp.SurfaceKey);
+        var center = new Vector3(cx, yBase, cz);
+        for (int i = 0; i < segs; i++)
+        {
+            float a0 = i * MathF.Tau / segs;
+            float a1 = (i + 1) * MathF.Tau / segs;
+            var p0 = new Vector3(cx + MathF.Cos(a0) * radius, yBase, cz + MathF.Sin(a0) * radius);
+            var p1 = new Vector3(cx + MathF.Cos(a1) * radius, yBase, cz + MathF.Sin(a1) * radius);
+            acc.TriUp(center, p0, p1, sp.SurfaceColor);
+        }
+
+        // Жёлтый контурный круг
+        acc.SetMaterial(null);
+        float yMark = yBase + 0.06f;
+        float rIn = radius * 0.80f, rOut = radius * 0.90f;
+        var yellow = AerowaySpec.Spec.MarkingYellow;
+        for (int i = 0; i < segs; i++)
+        {
+            float a0 = i * MathF.Tau / segs;
+            float a1 = (i + 1) * MathF.Tau / segs;
+            var i0 = new Vector3(cx + MathF.Cos(a0) * rIn, yMark, cz + MathF.Sin(a0) * rIn);
+            var o0 = new Vector3(cx + MathF.Cos(a0) * rOut, yMark, cz + MathF.Sin(a0) * rOut);
+            var o1 = new Vector3(cx + MathF.Cos(a1) * rOut, yMark, cz + MathF.Sin(a1) * rOut);
+            var i1 = new Vector3(cx + MathF.Cos(a1) * rIn, yMark, cz + MathF.Sin(a1) * rIn);
+            acc.TriUp(i0, o0, o1, yellow);
+            acc.TriUp(i0, o1, i1, yellow);
+        }
+
+        // Белая буква «H»
+        float hLift = sp.Lift + 0.07f;
+        var white = AerowaySpec.Spec.MarkingWhite;
+        var fwd = new Vector2(0f, -1f);
+        float hh = radius * 0.90f, hw = radius * 0.56f, bar = radius * 0.14f;
+        EmitOrientedQuad(acc, grid, cx - hw * 0.5f, cz, fwd, hh, bar, hLift, white);
+        EmitOrientedQuad(acc, grid, cx + hw * 0.5f, cz, fwd, hh, bar, hLift, white);
+        EmitOrientedQuad(acc, grid, cx, cz, fwd, bar, hw, hLift, white);
+    }
+
+    /// <summary>Стоянка ВС на перроне (aeroway=parking_position):
+    /// белые уголки по 4 углам + осевая Т-линия заруливания.</summary>
+    private static void EmitParkingPosition(float cx, float cz, Vector2 dir,
+        TerrainData grid, Acc acc)
+    {
+        if (dir.LengthSquared() < 1e-6f) dir = Vector2.Right;
+        else dir = dir.Normalized();
+        var right = new Vector2(-dir.Y, dir.X);
+        acc.SetMaterial(null);
+        const float lift = 0.75f;
+        const float half = 6.5f;   // площадка 13×13 м
+        const float arm = 2.6f;    // длина плеча уголка
+        const float thick = 0.35f;
+        var white = AerowaySpec.Spec.MarkingWhite;
+
+        // 4 белых уголка по углам стоянки
+        for (int sf = -1; sf <= 1; sf += 2)
+        {
+            for (int sr = -1; sr <= 1; sr += 2)
+            {
+                float px = cx + dir.X * (sf * half) + right.X * (sr * half);
+                float pz = cz + dir.Y * (sf * half) + right.Y * (sr * half);
+                EmitOrientedQuad(acc, grid,
+                    px - dir.X * (sf * arm * 0.5f),
+                    pz - dir.Y * (sf * arm * 0.5f),
+                    dir, arm, thick, lift, white);
+                EmitOrientedQuad(acc, grid,
+                    px - right.X * (sr * arm * 0.5f),
+                    pz - right.Y * (sr * arm * 0.5f),
+                    dir, thick, arm, lift, white);
+            }
+        }
+        // Жёлтая осевая Т-линия заруливания
+        var yellow = AerowaySpec.Spec.MarkingYellow;
+        EmitOrientedQuad(acc, grid, cx, cz, dir, half * 1.4f, 0.25f, lift, yellow);
+        EmitOrientedQuad(acc, grid,
+            cx + dir.X * (half * 0.55f), cz + dir.Y * (half * 0.55f),
+            dir, 0.35f, 3.2f, lift, yellow);
     }
 
     // --- точечные барьеры (Ф1.4) --------------------------------------

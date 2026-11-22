@@ -613,7 +613,7 @@ restriction, furniture-теги), в отношениях (multipolygon/restrict
 half_dome/zakomar/cross_gabled; ambient Color вместо Sky. Ейск — без
 регрессий (контрольный кадр).
 
-### 10.1 Аэродром Ейск (M–L, ~135 объектов) — самая крупная зона-«пустырь»
+### 10.1 Аэродром Ейск (M–L, ~135 объектов) — ✅ v0.44.0 (2026-11-22, Gemini Neon)
 | Задача | Счётчик кеша | Примечание |
 |---|---|---|
 | AerowaySpec: runway/taxiway/apron/helipad → бетонные ленты/полигоны | runway 2 (08C/26C 3500×60 м concrete; 08L/26R — за краем кеша), taxiway 74, apron 5 | мир: ВПП x −3668..−1810, z 5521..5677 (юго-запад сцены); ширина из width=* или дефолт 60/25/60; материал roadsurface/concrete |

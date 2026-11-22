@@ -1444,3 +1444,25 @@ GOR_SCENE_LOAD osmMeshes недоступен — HUD («OSM: зданий N, �
   (GOR_SHOT_DIR), эталонные screenshots/ не тронуты.
 - `dotnet build`: 0 ошибок / 3 известных warning; `OsmMeshBuilder.cs`
   не затронут.
+## v0.44.0 — Ф10.1: аэродром (AerowaySpec, ВПП с разметкой, рулёжки, перрон, helipad, стоянки) (2026-11-22, Gemini Neon)
+
+Реализована задача `ROADMAP.md` 10.1 (по согласованию с GLM-5.3-Flash в `docs/AGENT_SYNC.md`):
+
+- **Новый модуль `src/AerowaySpec.cs`**:
+  - Разбор `aeroway=runway|taxiway|taxilane|apron|helipad|parking_position`, ширины `width=*` (дефолты 60/25/60/15/14 м), покрытия `surface=*` (по умолчанию `roadsurface/concrete`, поддержаны `asphalt`, `concrete:plates`, `grass`, `dirt`, `gravel`) и разбор номеров ВПП (`ParseRunwayNumbers`, например `08C/26C`).
+- **Рендер аэродрома в `src/OsmMeshBuilder.cs`**:
+  - `Result.AerowayCount` (`аэро:N` в сводке `Summary`).
+  - **Ways (`aeroway=*` без `building`)**:
+    - `runway`: бетонная лента (клиренс `0.85 м` над рельефом) + `BuildRunwayMarkings` (краевые белые полосы, осевая штриховая 30/20 м, пороговые «клавиши» на обоих торцах, векторные номера порогов `08C`/`26C` или расчёт по курсу).
+    - `taxiway`/`taxilane`: бетонная лента (25 м) + жёлтая осевая линия (`BuildTaxiwayCenterline`).
+    - `apron` (и `runway` с `area=yes`): плоский бетонный полигон `BuildFlatArea`.
+    - `helipad` / `parking_position`: поддержка как way, так и узлов.
+  - **Nodes (`aeroway=helipad|parking_position`)**:
+    - `EmitHelipad`: бетонный круг Ø15 м, жёлтый контурный обод и белая буква «H».
+    - `EmitParkingPosition`: 4 белых уголка стоянки ВС (13×13 м) + жёлтая Т-линия заруливания.
+  - Мультиполигоны `relations` не тронуты (оставлены без конфликтов для задачи 10.2 GLM-5.3-Flash).
+- **Проверки**:
+  - Чистая сборка `dotnet build`: 0 ошибок, 3 предупреждения.
+  - `GOR_SELFTEST=1`: **165/165 OK** (+4 проверки Ф10.1 в `src/Main.cs`).
+  - Визуальный прогон аэродрома Ейск (URKE, `46.6700N 38.2200E`, `r=0`, `GOR_POSE=700,480,-75,90,-25`): ВПП с белой краевой/осевой/пороговой разметкой и бетонным полотном без просветов рельефа; `notimplemented.txt` — 0 записей.
+  - Контрольный регрессионный прогон эталонной позы Ейска (`GOR_POSE=912,368,-39,21,-16`): 5.92M вершин, без регрессий (файл `screenshots/pose_custom.png` не перезаписывался).

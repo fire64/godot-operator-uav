@@ -2296,6 +2296,64 @@ public partial class Main : Node3D
             "{\"version\":1,\"vertices\":100,\"summary\":\"x\"}").RootElement;
         Check("HUD из кеша: v1 без counts → null",
             ParseSceneCounts(metaV1) == null ? 1 : 0, 1, 0.1);
+        // Ф10.1 (v0.44): аэродром — AerowaySpec, ВПП, рулёжки, helipad, стоянки
+        var awRwy = AerowaySpec.Parse(new Dictionary<string, string>
+        {
+            { "aeroway", "runway" }, { "width", "60" }, { "surface", "concrete" }, { "ref", "08C/26C" },
+        });
+        var awNums = AerowaySpec.ParseRunwayNumbers(awRwy.Ref);
+        CheckTag("Ф10.1: AerowaySpec runway 60m concrete 08C/26C",
+            (awRwy.Kind == AerowaySpec.Kind.Runway && MathF.Abs(awRwy.Width - 60f) < 0.01f &&
+             awRwy.SurfaceKey == "concrete" && awNums.A == "08C" && awNums.B == "26C")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        var awTax = AerowaySpec.Parse(new Dictionary<string, string>
+        {
+            { "aeroway", "taxiway" },
+        });
+        CheckTag("Ф10.1: AerowaySpec taxiway дефолт 25 м",
+            (awTax.Kind == AerowaySpec.Kind.Taxiway && MathF.Abs(awTax.Width - 25f) < 0.01f)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        var awHeli = AerowaySpec.Parse(new Dictionary<string, string> { { "aeroway", "helipad" } });
+        var awPark = AerowaySpec.Parse(new Dictionary<string, string> { { "aeroway", "parking_position" } });
+        CheckTag("Ф10.1: AerowaySpec helipad (15 м) + parking_position",
+            (awHeli.Kind == AerowaySpec.Kind.Helipad && MathF.Abs(awHeli.Width - 15f) < 0.01f &&
+             awPark.Kind == AerowaySpec.Kind.ParkingPosition)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        // Синтетический мини-аэродром: ВПП + helipad + parking_position
+        var awOsm = new OsmData();
+        var awFrame = new OsmGeoFrame { West = 38.20, North = 46.71, Scale = Math.Cos(46.705 * Math.PI / 180.0) };
+        awOsm.Ways.Add(new OsmWay
+        {
+            Id = 90001,
+            Tags = new Dictionary<string, string>
+            {
+                { "aeroway", "runway" }, { "width", "60" }, { "ref", "08/26" },
+            },
+            Geometry = new[]
+            {
+                new[] { 46.705, 38.202 },
+                new[] { 46.705, 38.218 },
+            },
+        });
+        awOsm.Nodes.Add(new OsmNode
+        {
+            Id = 90002, Lat = 46.707, Lon = 38.210,
+            Tags = new Dictionary<string, string> { { "aeroway", "helipad" } },
+        });
+        awOsm.Nodes.Add(new OsmNode
+        {
+            Id = 90003, Lat = 46.707, Lon = 38.212,
+            Tags = new Dictionary<string, string> { { "aeroway", "parking_position" } },
+        });
+        var awGrid = new TerrainData { W = 26, H = 26, StepX = 60f, StepZ = 60f, Heights = new float[26 * 26] };
+        var awRes = OsmMeshBuilder.Build(awOsm, awGrid, awFrame);
+        CheckTag("Ф10.1: Build синтетического аэродрома (аэро=3 + меш дорог)",
+            (awRes.AerowayCount == 3 && awRes.Vertices > 0)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
 
         return fails;
     }
