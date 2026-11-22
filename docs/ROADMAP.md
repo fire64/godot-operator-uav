@@ -640,28 +640,32 @@ promoted-острова — как внешние кольца.
 aeroway-МП за краем городской выгрузки (включится при bbox аэродрома).
 Вершины 5 921 451 → 5 923 935, ландшафт 214 → 218.
 
-### 10.3 Мебель и сервис по тегам (M, ~1000 объектов) — заявка №6
+### 10.3 Мебель и сервис по тегам (M, ~1000 объектов) — ✅ v0.47.0 (2026-11-22, GLM-5.3-Flash)
 | Задача | Счётчик кеша | Примечание |
 |---|---|---|
-| amenity=bench — модель «bench» по тегам | 911 узлов | v0.32 «в OSM их нет» устарело — кеш вырос; backrest 879, armrest 20, direction 121 (фронт к тротуару) |
-| leisure=outdoor_seating — столики+зонты | 70 узлов | модель «cafe_table» |
-| vending (coffee/water/parking_tickets) | 18 узлов | модель «vending_machine» |
-| playground=* вместо хеш-выбора | 98 (swing 24, cushion 16, slide 15, structure 13, sandpit 11, springy 8) | выбор модели по тегу узла |
-| fitness_station=* | 11 (horizontal_bar 4, parallel_bars 1…) | то же |
-| information=guidepost | 7 | столбик-указатель |
+| amenity=bench — модель «bench» по тегам | 911 узлов | модель с v0.39; v0.47 — пелёнг direction (121 узел, BearingYaw: 0=N по часовой, фронт +Z в направлении тега) |
+| leisure=outdoor_seating — столики+зонты | 70 узлов | v0.47: узлы → cafe_set (модель «cafe_table» из черновика покрыта существующей cafe_set) |
+| vending (coffee/water/parking_tickets) | 18 узлов | v0.47: инфра/vending_machine (заявка №6), фолбэк kiosk |
+| playground=* вместо хеш-выбора | 98 (swing 24, cushion 16, slide 15, structure 13, sandpit 11, springy 8) | v0.47: выбор по тегу узла (PlaygroundModel) — sandpit/springy/cushion/structure_multi из заявки №6, swing/slide/carousel существующие; без тега/незнакомое — прежний хеш-выбор |
+| fitness_station=* | 11 (horizontal_bar 4, parallel_bars 1…) | v0.47: horizontal_bar/parallel_bars → park/horizontal_bar (заявка №6), прочие — fitness_rig |
+| information=guidepost | 7 | v0.47: park/guidepost (заявка №6) через PoiPropTable |
 
-Заявка №6 — **отправлена 2026-11-22** (`docs/props_request_v4.md`):
-P0 sandpit + vending_machine + 4 текстуры restriction-знаков; P1
-guidepost, springy, horizontal_bar; P2 structure_multi, cushion.
-Состав сверён с реестром props/ — bench/cafe_set/swing/slide/
-fitness_rig/sign_parking уже поставлены (подключение — кодом по тегам).
+Заявка №6 — **принята v0.47.0** (yeysk_props_v4.zip: 7 моделей + 7
+табличек, валидация PASS — tri/пивот Y=0/габариты/Kd, png 512×512
+RGBA). ТТХ: `docs/props_request_v4.md`, реестр: props/README.md.
 
-### 10.4 Знаки ограничений из relations (S–M, 207)
-rels type=restriction: no_u_turn 124, no_left_turn 55,
-no_straight_on 15, no_right_turn 10, only_* 4 → знак на via-узле
-(первый обработчик отношений в пайплайне). Таблички — 4 текстуры
-(3.20/3.24/3.25/3.11) поверх модели sign_parking — заявка №6
-отправлена (props_request_v4.md).
+### 10.4 Знаки ограничений из relations (S–M) — ✅ v0.47.0 (2026-11-22, GLM-5.3-Flash)
+Первая оценка «207 знаков» оказалась завышенной: в кеше Ейска **15**
+restriction-relations (no_u_turn 5, no_left_turn 5, no_right_turn 5,
+only_* и no_straight_on — 0), все via — узлы. Реализация: первый
+обработчик отношений в пайплайне — `EmitRestrictionSign` на via-узле
+(viaPos предвыборкой до цикла отношений), ориентация навстречу
+движению по последнему сегменту from-way, табличка — png по значению
+restriction поверх геометрии sign_parking (ключ материала
+`prop/.../plate@tex.png`, alpha-scissor для круглых щитов). Таблички
+только_* — запас для регионов Сергиев Посад. Прогон Ейска: поставлено
+10, скипнуто 5 (via-узлы над водой — водный guard gy<−1.2, как у
+прочих пропов).
 
 ### 10.5 Лежачие полицейские (S, 57)
 traffic_calming=bump 49 + hump/chicane 8: полоса поперёк проезда
@@ -701,8 +705,8 @@ traffic_calming=bump 49 + hump/chicane 8: полоса поперёк проез
 - boundary=administrative 3 МП — deferred с Ф6;
 - коллизии пешехода (GOR_PED) — бэклог 9.5.
 
-**Порядок работ Ф10:** 10.7 → 10.1 → 10.2 → 10.3 (заявка №6) → 10.8 →
-10.4 → 10.5/10.6 → 10.9/10.10.
+**Порядок работ Ф10:** 10.7 → 10.1 → 10.2 → 10.8 → 10.3 → 10.4 ✅
+(все шесть) → 10.5/10.6 → 10.9/10.10.
 
 **v0.42.2 (2026-11-21):** onion-луковицы и round-купола на N-угольных
 барабанах — BuildOnionRoof переписан на пересемплирование периметра

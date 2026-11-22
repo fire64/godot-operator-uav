@@ -1526,3 +1526,33 @@ outer/inner-фундамент для не-зданий.
   - Чистая сборка `dotnet build`: 0 ошибок, 3 предупреждения.
   - `GOR_SELFTEST=1`: **178/178 OK** (+5 проверок Ф10.8 в `src/Main.cs`).
   - Прогон Ейска (`GOR_TIME=dusk` и `GOR_TIME=night`): **2 100** витрин, **12 068** горящих окон, **17 686** фото-окон, **5.927M** вершин OSM, предупреждений `SetSsrEnabled` нет, `notimplemented.txt` пуст.
+
+## v0.47.0 — Ф10.3 + Ф10.4: мебель/сервис по тегам и знаки ограничений (заявка №6 принята) (2026-11-22, GLM-5.3-Flash)
+
+Закрыты обе задачи, заблокированные заявкой №6; партия `yeysk_props_v4.zip` от модельера принята и подключена. Патч коллеги v0.46.0 (Ф10.8) применён `git am` до начала работ, selftest базы зелёный.
+
+**Поставка (валидация scripts/validate_props_v4.py — PASS)**:
+- 7 моделей: `infra/vending_machine` (132 tri), `play/sandpit` (108), `play/springy` (410), `play/cushion` (300), `play/structure_multi` (716), `park/guidepost` (148), `park/horizontal_bar` (108) — все пивот Y=0, Kd на месте, габариты/лимиты tri в ТТХ.
+- 7 табличек знаков 512×512 RGBA в `props/infra/sign_parking/`: no_u_turn / no_left_turn / no_straight_on / no_right_turn + только_* (only_straight_on/left/right — опережая Сергиев Посад, в Ейске их restriction-значений нет).
+
+**Ф10.4 (знаки ограничений из relations)**:
+- Реестр кеша исправлен: в Ейске **15** restriction-relations (no_u_turn 5, no_left_turn 5, no_right_turn 5; все via — узлы), прежняя оценка «207» в ROADMAP — артефакт старого черновика.
+- `EmitRestrictionSign` — первый обработчик отношений в пайплайне (до мультиполигонов): via-узлы предвыбираются в `viaPos` до цикла отношений, ориентация — навстречу движению по последнему сегменту from-way, скип via-way/вне-экстента/над-водой (guard gy<−1.2, как у пропов).
+- Текстура таблички — перегрузка альбедо через ключ материала `prop/.../plate@tex.png` (PropMat, alpha-scissor 0.45 для прозрачных углов круглых щитов); геометрия — существующий `sign_parking`, новых мешей нет (`EmitObjTex`).
+- v0.47.1: несколько ограничений на одном via-узле — стопка табличек +0.62 м на знак (узел 1366362435 несёт 4 ограничения; без стопки — копланарные щиты z-fight).
+- Прогон Ейска: **поставлено 10, скипнуто 5** — все 5 via-узлов вне экстента тайла (западный край x<0 / южный z>3350, аналитика по кешу совпала 1:1 с логом).
+
+**Ф10.3 (мебель и сервис по тегам)**:
+- `amenity=vending_machine` → `infra/vending_machine` (фолбэк kiosk, если партия не поставлена); ориентация фронтом к линии.
+- `amenity=bench` + `direction=*` → пелёнг через `BearingYaw` (0=N по часовой, фронт +Z в направлении тега; 121 узел), без direction — прежняя логика.
+- узлы `leisure=outdoor_seating` → `cafe_set` (70 шт).
+- `playground=*` на узлах → модель по тегу (`PlaygroundModel`: swing/slide/carousel/sandpit/springy+springrocker/cushion/structure), незнакомое/без тега — прежний хеш-выбор v0.39.
+- `fitness_station=horizontal_bar|parallel_bars` → `park/horizontal_bar`, прочие станции — fitness_rig (таблица v0.41).
+- `information=guidepost` → `park/guidepost` (PoiPropKeys/Таблица + isPoiTag).
+
+**Проверки**:
+- `dotnet build`: 0 ошибок / 3 известных warning.
+- `GOR_SELFTEST=1`: **184/184 OK** (+6: RestrictionTexFor no_*/only_*/null, таблички на месте, BearingYaw 0/90/180, PlaygroundModel, модели заявки №6 на месте).
+- Прогон Ейска (полная сборка): POI 2208, инвентарь площадок 48, вершин OSM-мешей **5 964 159** (+40.2k к v0.45 — новые пропы), `notimplemented.txt` — 0 записей.
+- Кадры: эталонная поза `GOR_POSE=912,368,-39,21,-16` — в облегчённом режиме (GOR_GRASS=0, GOR_NO_LABELS=1, GOR_TEXTURE_SIZE=1024, GOR_MESH_RESOLUTION=385): полная сборка с травой 150k больше не лезет в 4 ГиБ llvmpipe при захвате (OOM SIGKILL при траве 150k/40k; известный лимит 5.5M+ вершин). Кадр прицельный: стопка знаков на via-узле (GOR_POSE=590,2965,0,2.4,-3). Эталонный screenshots/pose_custom.png не тронут (GOR_SHOT_DIR вне репо).
+- props/README.md: партии №3 (восстановлена запись v0.41) и №4 (v0.47) — 80 моделей.

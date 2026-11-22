@@ -1,6 +1,6 @@
 # props: OBJ-модели (Ф7.3 + Ф8)
 
-66 моделей в группах (`res://props/<группа>/<имя>/<имя>.obj`):
+80 моделей в группах (`res://props/<группа>/<имя>/<имя>.obj`):
 
 ## Партия №1 — v0.39 (заявка yeysk_props_v1.zip, 17 шт)
 
@@ -38,6 +38,36 @@
   по точкам 15.5/17.6 м).
 - **beach/ (4)**: lifeguard_tower (emergency=lifeguard), life_ring_stand,
   turnstile (barrier=turnstile), chain_line (barrier=chain, тайлы).
+
+## Партия №3 — v0.41 (заявка yeysk_props_v3.zip, 7 шт, заявка №5)
+
+- **park/ (4)**: big_wheel (attraction=big_wheel, ландмарк набережной),
+  carousel_zoo (attraction=carousel), picnic-группа уже была; weighbridge
+  перенесён в infra/, shower_cabin — в beach/ (amenity=shower).
+- **infra/ (1)**: weighbridge (amenity=weighbridge, порт/промзона).
+- **beach/ (1)**: shower_cabin (amenity=shower, пляж).
+- **landmark/ (2)**: animal_horse, animal_deer (attraction=animal,
+  скульптуры зверинца).
+- Текстуры: rail/ballast.jpg (ЖД-балласт), rail/sleeper.jpg (шпалы).
+- ТТХ: docs/props_request_v3.md.
+
+## Партия №4 — v0.47 (заявка yeysk_props_v4.zip, 7 шт + 7 табличек, заявка №6)
+
+- **infra/ (1)**: vending_machine (amenity=vending_machine +
+  vending=coffee/water/parking_tickets; фолбэк — kiosk).
+- **play/ (4)**: sandpit (playground=sandpit), springy (springy/
+  springrocker), cushion (cushion), structure_multi (structure —
+  составная площадка) — выбор по тегу playground=* узла (Ф10.3),
+  без тега — прежний хеш-выбор.
+- **park/ (2)**: guidepost (information=guidepost), horizontal_bar
+  (fitness_station=horizontal_bar/parallel_bars; прочие станции —
+  fitness_rig).
+- **infra/sign_parking (7 png)**: таблички restriction-знаков
+  (sign_no_u_turn/no_left_turn/no_straight_on/no_right_turn,
+  sign_only_straight_on/left_turn/right_turn) — 512×512 RGBA,
+  наложение на клон геометрии sign_parking через ключ материала
+  `prop/...@tex.png` (Ф10.4, alpha-scissor для круглых щитов).
+- ТТХ: docs/props_request_v4.md.
 
 Загрузчик: src/ObjLoader.cs (групповые пути v0.39, map_d → alpha-scissor,
 грани без vt → UV (0,0)). Материалы: src/OsmMeshBuilder.PropMat —

@@ -2417,6 +2417,54 @@ public partial class Main : Node3D
             OsmMeshBuilder.ShopfrontMat() != null
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // v0.47 (Ф10.4): restriction-знаки (заявка №6)
+        CheckTag("Ф10.4: RestrictionTexFor no_* значения",
+            (OsmMeshBuilder.RestrictionTexFor("no_u_turn") == "sign_no_u_turn.png" &&
+             OsmMeshBuilder.RestrictionTexFor("no_left_turn") == "sign_no_left_turn.png" &&
+             OsmMeshBuilder.RestrictionTexFor("no_straight_on") == "sign_no_straight_on.png" &&
+             OsmMeshBuilder.RestrictionTexFor("no_right_turn") == "sign_no_right_turn.png")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        CheckTag("Ф10.4: RestrictionTexFor only_* и незнакомое → null",
+            (OsmMeshBuilder.RestrictionTexFor("only_straight_on") == "sign_only_straight_on.png" &&
+             OsmMeshBuilder.RestrictionTexFor("only_left_turn") == "sign_only_left_turn.png" &&
+             OsmMeshBuilder.RestrictionTexFor("no_entry") == null &&
+             OsmMeshBuilder.RestrictionTexFor(null) == null)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        CheckTag("Ф10.4: таблички знаков поставлены (7 png)",
+            (Godot.FileAccess.FileExists("res://props/infra/sign_parking/sign_no_u_turn.png") &&
+             Godot.FileAccess.FileExists("res://props/infra/sign_parking/sign_no_left_turn.png") &&
+             Godot.FileAccess.FileExists("res://props/infra/sign_parking/sign_no_straight_on.png") &&
+             Godot.FileAccess.FileExists("res://props/infra/sign_parking/sign_no_right_turn.png") &&
+             Godot.FileAccess.FileExists("res://props/infra/sign_parking/sign_only_straight_on.png") &&
+             Godot.FileAccess.FileExists("res://props/infra/sign_parking/sign_only_left_turn.png") &&
+             Godot.FileAccess.FileExists("res://props/infra/sign_parking/sign_only_right_turn.png"))
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // v0.47 (Ф10.3): мебель/сервис по тегам (заявка №6)
+        CheckTag("Ф10.3: BearingYaw 0/90/180 (север/восток/юг)",
+            (Mathf.IsEqualApprox(OsmMeshBuilder.BearingYaw(0f), Mathf.Pi) &&
+             Mathf.IsEqualApprox(OsmMeshBuilder.BearingYaw(90f), Mathf.Pi / 2f) &&
+             Mathf.IsEqualApprox(OsmMeshBuilder.BearingYaw(180f), 0f))
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        CheckTag("Ф10.3: PlaygroundModel теги → модели",
+            (OsmMeshBuilder.PlaygroundModel("swing") == "play/swing" &&
+             OsmMeshBuilder.PlaygroundModel("slide") == "play/slide" &&
+             OsmMeshBuilder.PlaygroundModel("sandpit") == "play/sandpit" &&
+             OsmMeshBuilder.PlaygroundModel("springy") == "play/springy" &&
+             OsmMeshBuilder.PlaygroundModel("cushion") == "play/cushion" &&
+             OsmMeshBuilder.PlaygroundModel("structure") == "play/structure_multi" &&
+             OsmMeshBuilder.PlaygroundModel("seesaw") == null)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        CheckTag("Ф10.3: модели заявки №6 поставлены",
+            (Godot.FileAccess.FileExists("res://props/infra/vending_machine/vending_machine.obj") &&
+             Godot.FileAccess.FileExists("res://props/play/sandpit/sandpit.obj") &&
+             Godot.FileAccess.FileExists("res://props/play/springy/springy.obj") &&
+             Godot.FileAccess.FileExists("res://props/play/cushion/cushion.obj") &&
+             Godot.FileAccess.FileExists("res://props/play/structure_multi/structure_multi.obj") &&
+             Godot.FileAccess.FileExists("res://props/park/guidepost/guidepost.obj") &&
+             Godot.FileAccess.FileExists("res://props/park/horizontal_bar/horizontal_bar.obj"))
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 

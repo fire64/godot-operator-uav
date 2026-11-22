@@ -46,6 +46,8 @@ public static class OsmMeshBuilder
         public int PortCount, TankCount, PowerCount, ServiceCount;
         public int PoiCount, TreeCount;
         public int PlayEquipPlaced;              // v0.39: предметы площадок
+        public int RestrictionCount;             // v0.47 (Ф10.4): знаков ограничений
+        public int RestrictionSkipped;           // v0.47 (Ф10.4): скипнуто (via-way/нет текстуры)
         public int CanopyCount, PedAreaCount;
         public List<ChunkOut> BuildingChunks, RoadChunks, BarrierChunks;
         public int PowerPoleCount, PowerSpanCount;
@@ -77,6 +79,7 @@ public static class OsmMeshBuilder
             $"парковок:{ParkingCount} море:{SeaCount} порт:{PortCount} " +
             $"ёмк:{TankCount} power:{PowerCount} спец:{ServiceCount} " +
             $"POI:{PoiCount} (деревья:{TreeCount}, инвентарь площадок:{PlayEquipPlaced}) навесы:{CanopyCount} " +
+            $"знаки-ограничений:{RestrictionCount} (скипнуто:{RestrictionSkipped}) " +
             $"площади:{PedAreaCount}, " +
             $"вершин OSM-мешей:{Vertices}" +
             (PlinthSegs + LitWins + PhotoWins + FoamSegs + ShopfrontWins > 0
@@ -434,9 +437,16 @@ void fragment() {
     private static Material PropMat(string key)
     {
         if (_propMats.TryGetValue(key, out Material m)) return m;
-        var parts = key.Split('/');
-        var g = ObjLoader.Get(string.Join('/', parts[1..^1]))?.Groups
-            .Find(gr => gr.Mat == parts[^1]);
+        // v0.47 (Ф10.4): ключ "prop/<obj>/<mat>@<tex>.png" — геометрия
+        // базовой модели, альбедо группы перегружено чужой текстурой
+        // (клоны sign_parking с табличками restriction-знаков).
+        string texOverride = null;
+        int at = key.IndexOf('@');
+        if (at >= 0) texOverride = key[(at + 1)..];
+        string core = at >= 0 ? key[..at] : key;
+        var parts = core.Split('/');
+        var objName = string.Join('/', parts[1..^1]);
+        var g = ObjLoader.Get(objName)?.Groups.Find(gr => gr.Mat == parts[^1]);
         var sm = new StandardMaterial3D
         {
             AlbedoColor = g?.Kd ?? new Color(0.8f, 0.8f, 0.8f),
@@ -445,9 +455,23 @@ void fragment() {
             CullMode = BaseMaterial3D.CullModeEnum.Disabled,
             VertexColorUseAsAlbedo = true,
         };
-        if (g?.TexPath != null && ResourceLoader.Exists(g.TexPath))
+        if (texOverride != null && g != null)
+        {
+            // Текстура лежит рядом с базовой моделью (objName — путь папки
+            // без "res://props/" префикса); RGBA-альфа (прозрачные углы
+            // круглых табличек) — alpha-scissor, как у листвы.
+            string tp = texOverride.Contains('/')
+                ? texOverride : $"res://props/{objName}/{texOverride}";
+            if (ResourceLoader.Exists(tp))
+            {
+                sm.AlbedoTexture = GD.Load<Texture2D>(tp);
+                sm.Transparency = BaseMaterial3D.TransparencyEnum.AlphaScissor;
+                sm.AlphaScissorThreshold = 0.45f;
+            }
+        }
+        else if (g?.TexPath != null && ResourceLoader.Exists(g.TexPath))
             sm.AlbedoTexture = GD.Load<Texture2D>(g.TexPath);
-        if (g is { HasAlphaTex: true })
+        if (g is { HasAlphaTex: true } && texOverride == null)
         {
             // v0.39: alpha-scissor вместо Alpha — без сортировки (лес из
             // сотен крон), вырез листвы бинарный.
@@ -1404,6 +1428,8 @@ void fragment() {
                   adN == "billboard")) ||
                 (n.Tags.TryGetValue("attraction", out string atN) &&
                  atN == "amusement_ride") ||
+                (n.Tags.TryGetValue("information", out string infN) &&
+                 infN == "guidepost") ||
                 (n.Tags.TryGetValue("sport", out string spN) &&
                  spN == "table_tennis");
             bool isAerowayNode = n.Tags.TryGetValue("aeroway", out string aeroN) &&
@@ -1483,6 +1509,28 @@ void fragment() {
             finally { NotImplementedLog.End(); }
         }
 
+        // --- v0.47 (Ф10.4): via-узлы restriction-отношений → координаты.
+        // Словарь строится до цикла отношений; позиция — из списка узлов.
+        var viaPos = new Dictionary<long, (float x, float z)>();
+        foreach (OsmRelation relV in osm.Relations)
+        {
+            if (relV.Tags == null ||
+                relV.Tags.GetValueOrDefault("type") != "restriction" ||
+                !relV.Tags.ContainsKey("restriction")) continue;
+            foreach (OsmMember memV in relV.Members ?? new List<OsmMember>())
+                if (memV.Role == "via" && memV.Type == "node" &&
+                    !viaPos.ContainsKey(memV.Ref))
+                    viaPos[memV.Ref] = (0f, 0f);
+        }
+        if (viaPos.Count > 0)
+            foreach (OsmNode ndV in osm.Nodes)
+                if (viaPos.ContainsKey(ndV.Id))
+                {
+                    var (vx, vz) = frame.ToWorld(ndV.Lat, ndV.Lon);
+                    viaPos[ndV.Id] = (vx, vz);
+                }
+        var viaStack = new Dictionary<long, int>();   // v0.47.1: стопка знаков
+
         // --- отношения-мультиполигоны ---
         int relIdx = 0;
         foreach (OsmRelation rel in osm.Relations)
@@ -1492,6 +1540,23 @@ void fragment() {
                 GD.Print($"[bld] rels {relIdx}/{osm.Relations.Count} " +
                          $"t={swBuild.ElapsedMilliseconds} мс");
             if (rel.Tags == null) continue;
+            // v0.47 (Ф10.4): restriction-отношения — знак на via-узле
+            // (первый обработчик отношений, до мультиполигонов);
+            // v0.47.1: несколько ограничений на одном узле — стопка
+            if (rel.Tags.TryGetValue("type", out string rtR) &&
+                rtR == "restriction")
+            {
+                long viaRefR = 0;
+                foreach (OsmMember mmR in rel.Members ??
+                         new List<OsmMember>())
+                    if (mmR.Role == "via" && mmR.Type == "node")
+                    { viaRefR = mmR.Ref; break; }
+                viaStack.TryGetValue(viaRefR, out int stackR);
+                viaStack[viaRefR] = stackR + 1;
+                EmitRestrictionSign(rel, wayById, viaPos, frame, extent,
+                    grid, barAcc, res, stackR);
+                continue;
+            }
             if (rel.Tags.TryGetValue("type", out string rtB) && rtB == "building")
                 continue; // parts отрендерены в way-цикле выше
             // v0.42: building:part-мультиполигоны (части соборов Лавры:
@@ -6257,6 +6322,114 @@ void fragment() {
         }
     }
 
+    /// <summary>v0.47 (Ф10.4): EmitObj с перегрузкой альбедо одной группы.
+    /// Ключ материала получает "@tex" суффикс (клоны sign_parking с
+    /// табличками restriction-знаков, см. PropMat).</summary>
+    private static void EmitObjTex(Acc acc, string name, string texOverride,
+        Transform3D t)
+    {
+        var mesh = ObjLoader.Get(name);
+        if (mesh == null) return;
+        var b = t.Basis;
+        var white = new Color(1f, 1f, 1f);
+        foreach (var g in mesh.Groups)
+        {
+            acc.SetMaterial("prop/" + name + "/" + g.Mat +
+                (g.Mat == "plate" ? "@" + texOverride : ""));
+            for (int i = 0; i + 2 < g.V.Count; i += 3)
+            {
+                var a = b * g.V[i] + t.Origin;
+                var b1 = b * g.V[i + 1] + t.Origin;
+                var c = b * g.V[i + 2] + t.Origin;
+                var na = (b * g.N[i]).Normalized();
+                var n1 = (b * g.N[i + 1]).Normalized();
+                var n2 = (b * g.N[i + 2]).Normalized();
+                acc.Tri(a, na, b1, n1, c, n2, white,
+                    g.Uv[i], g.Uv[i + 1], g.Uv[i + 2]);
+            }
+        }
+    }
+
+    /// <summary>v0.47 (Ф10.4): значение restriction → файл таблички
+    /// (props/infra/sign_parking/, заявка №6). null — значение не покрыто
+    /// (прочие restriction:* скипаются).</summary>
+    internal static string RestrictionTexFor(string val) => val switch
+    {
+        "no_u_turn" => "sign_no_u_turn.png",
+        "no_left_turn" => "sign_no_left_turn.png",
+        "no_right_turn" => "sign_no_right_turn.png",
+        "no_straight_on" => "sign_no_straight_on.png",
+        "only_straight_on" => "sign_only_straight_on.png",
+        "only_left_turn" => "sign_only_left_turn.png",
+        "only_right_turn" => "sign_only_right_turn.png",
+        _ => null,
+    };
+
+    /// <summary>v0.47 (Ф10.3): пелёнг direction=* (градусы, 0=N по часовой
+    /// стрелке) → yaw модели так, чтобы лицевая сторона (+Z) смотрела в
+    /// пелёнг. Мир: x — восток, z — юг (OsmGeoFrame.ToWorld).</summary>
+    internal static float BearingYaw(float deg)
+    {
+        float rad = deg * MathF.PI / 180f;
+        return MathF.Atan2(MathF.Sin(rad), -MathF.Cos(rad));
+    }
+
+    /// <summary>v0.47 (Ф10.4): знак ограничения на via-узле restriction-
+    /// отношения (первый обработчик отношений в пайплайне, до
+    /// мультиполигонов). Ориентация — навстречу движению: последний
+    /// сегмент from-way до via; табличка — по значению restriction,
+    /// геометрия — существующий sign_parking. via-way/segment, значения
+    /// без табличек и via за краем выгрузки скипаются.</summary>
+    private static void EmitRestrictionSign(OsmRelation rel,
+        Dictionary<long, OsmWay> wayById,
+        Dictionary<long, (float x, float z)> viaPos, OsmGeoFrame frame,
+        float extent, TerrainData grid, Acc barAcc, Result res,
+        int stackIdx = 0)
+    {
+        string tex = RestrictionTexFor(rel.Tags.GetValueOrDefault("restriction"));
+        OsmMember via = null;
+        if (rel.Members != null)
+            foreach (OsmMember mm in rel.Members)
+                if (mm.Role == "via") { via = mm; break; }
+        if (tex == null || via == null || via.Type != "node" ||
+            !viaPos.TryGetValue(via.Ref, out var vp) ||
+            vp.x < 0 || vp.z < 0 || vp.x > extent || vp.z > extent)
+        {
+            res.RestrictionSkipped++;
+            return;
+        }
+        // Направление движения: последний сегмент from-way до via
+        // (знак стоит на подходе к перекрёстку, лицом к водителю).
+        Vector2 travel = Vector2.Right;
+        if (rel.Members != null)
+            foreach (OsmMember mm in rel.Members)
+            {
+                if (mm.Role != "from" || mm.Type != "way" ||
+                    !wayById.TryGetValue(mm.Ref, out OsmWay fw) ||
+                    fw.Geometry is not { Length: >= 2 }) continue;
+                int idx = fw.NodeIds != null
+                    ? Array.IndexOf(fw.NodeIds, via.Ref) : -1;
+                if (idx < 0) idx = fw.Geometry.Length - 1;
+                idx = Math.Min(idx, fw.Geometry.Length - 1);
+                int i0 = Math.Max(idx - 1, 0);
+                var (x0, z0) = frame.ToWorld(fw.Geometry[i0][0],
+                    fw.Geometry[i0][1]);
+                var (x1, z1) = frame.ToWorld(fw.Geometry[idx][0],
+                    fw.Geometry[idx][1]);
+                var d = new Vector2((float)(x1 - x0), (float)(z1 - z0));
+                if (d.LengthSquared() > 1e-8f) { travel = d.Normalized(); break; }
+            }
+        float gy = grid.SampleClamped(vp.x, vp.z);
+        if (gy < -1.2f) { res.RestrictionSkipped++; return; }   // вода
+        var t = Transform3D.Identity
+            .Rotated(Vector3.Up, MathF.Atan2(-travel.X, -travel.Y))
+            // v0.47.1: несколько ограничений на одном via-узле — стопка
+            // табличек по +0.62 м (иначе копланарные щиты z-fight)
+            .Translated(new Vector3(vp.x, gy + 0.62f * stackIdx, vp.z));
+        EmitObjTex(barAcc, "infra/sign_parking", tex, t);
+        res.RestrictionCount++;
+    }
+
     /// <summary>Блоб-сфера кроны (v0.23): эллипсоид Rings×Segs с шумовым
     /// смещением вершин — вместо MultiMesh-конусов, шов по меридиану
     /// замкнут обходом.</summary>
@@ -6753,20 +6926,38 @@ void fragment() {
             "post_box" => "post_box",
             "toilets" => "toilets",
             "waste_disposal" => "waste_disposal",
-            // v0.39 (Ф7.3): киоск на vending/мороженое; терраса у кафе (50%)
-            "vending_machine" => "kiosk",
+            // v0.39 (Ф7.3): киоск на мороженое; терраса у кафе (50%).
+            // v0.47 (Ф10.3): vending-автоматы — модель из заявки №6
+            // (фолбэк — киоск, если партия не поставлена)
+            "vending_machine" => ObjLoader.Get("infra/vending_machine") != null
+                ? "infra/vending_machine" : "kiosk",
             "ice_cream" => "kiosk",
             "cafe" => Hash01(id, 23) < 0.5f ? "cafe_set" : null,
             "shelter" => tags.GetValueOrDefault("shelter_type") == "gazebo"
                 ? "gazebo" : "shelter",
             _ => null,
         };
+        // v0.47 (Ф10.3): террасы летних кафе на узлах leisure=outdoor_seating
+        if (cat == null &&
+            tags.GetValueOrDefault("leisure") == "outdoor_seating" &&
+            ObjLoader.Get("amenity/cafe_set") != null)
+            cat = "cafe_set";
         if (cat != null)
         {
             var t = Transform3D.Identity;
             bool orient = cat is "bench" or "lounger" or "chair"
-                or "bbq" or "binoculars" or "drinking_water" or "cafe_set";
-            if (orient && lineDir.LengthSquared() > 1e-8f)
+                or "bbq" or "binoculars" or "drinking_water" or "cafe_set"
+                or "infra/vending_machine";
+            if (cat == "bench" &&
+                tags.TryGetValue("direction", out string dirB) &&
+                float.TryParse(dirB, NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out float dirDeg))
+            {
+                // v0.47 (Ф10.3): direction — пелёнг фронта скамьи
+                // (121 узел в кеше Ейска, фронт к тротуару)
+                t = t.Rotated(Vector3.Up, BearingYaw(dirDeg));
+            }
+            else if (orient && lineDir.LengthSquared() > 1e-8f)
                 t = t.Rotated(Vector3.Up, MathF.Atan2(-lineDir.Y, lineDir.X));
             else
                 t = t.Rotated(Vector3.Up, Hash01(id, 9) * MathF.Tau);
@@ -6911,9 +7102,26 @@ void fragment() {
             res.PoiCount++;
             return;
         }
-        if (tags.GetValueOrDefault("leisure") == "playground" &&
+        string leis = tags.GetValueOrDefault("leisure");
+        if (leis == "playground" &&
             ObjLoader.Get("play/swing") != null)
         {
+            // v0.47 (Ф10.3): узел с тегом playground=* — конкретный предмет
+            // (swing 24, cushion 16, slide 15, structure 13, sandpit 11,
+            // springy 8 в кеше Ейска; модели sandpit/springy/cushion/
+            // structure_multi — заявка №6). Без тега или с незнакомым
+            // значением — прежний хеш-выбор вокруг узла (v0.39).
+            string mpT = PlaygroundModel(tags.GetValueOrDefault("playground"));
+            if (mpT != null && ObjLoader.Get(mpT) != null)
+            {
+                var tpT = Transform3D.Identity
+                    .Rotated(Vector3.Up, Hash01(id, 51) * MathF.Tau)
+                    .Translated(new Vector3(x, gy, z));
+                EmitObj(barAcc, mpT, tpT);
+                res.PlayEquipPlaced++;
+                res.PoiCount++;
+                return;
+            }
             // v0.39 (Ф7.3): узел площадки — 1–2 модели инвентаря вокруг
             var modelsP = new[] { "play/swing", "play/slide", "play/carousel" };
             int pc = 1 + (int)(Hash01(id, 41) * 2f);   // 1–2 предмета
@@ -6931,6 +7139,20 @@ void fragment() {
                 EmitObj(barAcc, mp, tp);
                 res.PlayEquipPlaced++;
             }
+            res.PoiCount++;
+            return;
+        }
+        // v0.47 (Ф10.3): fitness_station=horizontal_bar/parallel_bars —
+        // турник (заявка №6); прочие станции — воркаут-стойка из таблицы
+        if (leis == "fitness_station" &&
+            tags.GetValueOrDefault("fitness_station") is "horizontal_bar"
+                or "parallel_bars" &&
+            ObjLoader.Get("park/horizontal_bar") != null)
+        {
+            var tFB = Transform3D.Identity
+                .Rotated(Vector3.Up, Hash01(id, 85) * MathF.Tau)
+                .Translated(new Vector3(x, gy, z));
+            EmitObj(barAcc, "park/horizontal_bar", tFB);
             res.PoiCount++;
             return;
         }
@@ -7012,11 +7234,26 @@ void fragment() {
         }
     }
 
+    // v0.47 (Ф10.3): playground=* → модель инвентаря; незнакомое значение —
+    // null (хеш-выбор). internal — проверки selftest.
+    internal static string PlaygroundModel(string pg) => pg switch
+    {
+        "swing" => "play/swing",
+        "slide" => "play/slide",
+        "carousel" => "play/carousel",
+        "sandpit" => "play/sandpit",
+        "springy" or "springrocker" => "play/springy",
+        "cushion" => "play/cushion",
+        "structure" => "play/structure_multi",
+        _ => null,
+    };
+
     // v0.40 (Ф8): ключи и таблица простых пропов (заявка №4, партия 2)
     private static readonly string[] PoiPropKeys =
     {
         "highway", "railway", "advertising", "amenity", "leisure",
         "sport", "tourism", "emergency", "attraction", "historic",
+        "information",
     };
     private static readonly Dictionary<string, (string model, int mode)>
         PoiPropTable = new()
@@ -7048,6 +7285,8 @@ void fragment() {
         ["emergency\u0001life_ring"] = ("beach/life_ring_stand", 0),
         ["attraction\u0001amusement_ride"] = ("park/amusement_ride", 0),
         ["historic\u0001wayside_cross"] = ("landmark/wayside_cross", 0),
+        // v0.47 (Ф10.3): столбик-указатель (заявка №6)
+        ["information\u0001guidepost"] = ("park/guidepost", 0),
     };
 
     /// <summary>«Зебра» на дороге: 6 полос поперёк пешеходного пути.</summary>

@@ -1,0 +1,16 @@
+# Material library for park/guidepost
+
+newmtl plate
+Ka 0.2580 0.2160 0.0960
+Kd 0.8600 0.7200 0.3200
+Ks 0.2000 0.1800 0.1400
+Ns 30.0
+d 1.0000
+
+newmtl post
+Ka 0.1080 0.1140 0.1200
+Kd 0.3600 0.3800 0.4000
+Ks 0.3500 0.3500 0.3800
+Ns 50.0
+d 1.0000
+
