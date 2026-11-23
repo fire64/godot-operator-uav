@@ -93,7 +93,8 @@ internal static class BarrierSpec
         "metal" or "corrugated_metal" or "steel" or "metal_bars" => "metal",
         "wood" or "timber" => "wood",
         "brick" or "bricks" => "brick",
-        "stone" or "granite" => "stone",
+        "stone" => "stone",
+        "granite" => "granite",
         "concrete" or "cement_block" => "concrete",
         _ => null,
     };
@@ -189,7 +190,7 @@ internal static class BarrierSpec
             case "kerb":
                 // v0.51 (Ф11.2): гранитный/бетонный бордюр (271 в Москва-Сити)
                 sp.Kind = Kind.Solid; sp.Height = 0.16f; sp.Thickness = 0.18f;
-                sp.Color = Concrete; sp.MatKey = "concrete";
+                sp.Color = Concrete; sp.MatKey = "kerb";
                 break;
             case "bollard":
                 // v0.51 (Ф11.2): линейный ряд столбиков
@@ -215,7 +216,8 @@ internal static class BarrierSpec
             {
                 "wood" => "wood",
                 "brick" => "brick",
-                "stone" or "granite" => "stone",
+                "stone" => "stone",
+        "granite" => "granite",
                 "concrete" => "concrete",
                 "metal" or "steel" or "corrugated_metal" or "metal_bars"
                     or "iron" or "aluminium" => "metal",

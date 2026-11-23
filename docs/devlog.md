@@ -1634,3 +1634,18 @@ outer/inner-фундамент для не-зданий.
   - `highway=traffic_signals` (97) → `infra/traffic_light`, `give_way`/`stop` (14+3) → `infra/sign_give_way`, `man_made=street_cabinet` (17) → `infra/transformer_box` (scale 0.55), `barrier=sliding_beam` (20) → `lift_gate`, `area:highway=traffic_island` (3).
 - **Заявка №7 (`docs/props_request_v5.md`)**: по правилу «остановиться и запросить» оформлена заявка на недостающие 3D-модели и текстуры мегаполиса (`moscow_props_v5.zip`): P0 — `infra/subway_entrance`, `infra/ventilation_shaft`, текстуры `curtain_wall` и `tartan`; P1 — `infra/parking_entrance`, `infra/info_map`, `infra/video_wall`; P2 — `granite`/`kerb`.
 - **Проверки**: `dotnet build` — 0 ошибок / 3 warning; `GOR_SELFTEST=1` — **201/201 OK** (+6 проверок Ф11.1/11.2); прогон Москва-Сити — `notimplemented.txt`: **38 записей (0 неизвестных значений)**, 6.05M вершин, 1 547 барьеров, 333 ЖД, 70 спецсооружений.
+
+## 2026-11-23 — v0.52.0 (Ф11.1/11.2/11.4/11.5): подключение ассетов Заявки №7 (Москва-Сити) ✅
+
+### Что сделано
+- **Ф11.1 (`curtain_wall`)**: в `OsmMeshBuilder.BuildBuilding` небоскрёбы (`height ≥ 45 м`) и стеклянные башни (`glass`, `height ≥ 18 м`) переведены на единый тайловый материал `materials/buildingwall/curtain_wall.tres` без пооконных квадов — `bld` снизился ещё на **−242 046 вершин** (4 497 444 → **4 255 398**; всего OSM 6.05M → **5.81M**).
+- **Ф11.2 (материалы)**: подключены `roadsurface/tartan.tres` (`RoadSpec`), `barriersurface/kerb.tres` и `barriersurface/granite.tres` (`BarrierSpec`, добавлен недостающий `granite.tres` + `.import`); в `curtain_wall.tres`, `tartan.tres`, `kerb.tres` убраны битые ссылки на отсутствующие `*_normal.png`.
+- **Ф11.4 / Ф11.5 (5 моделей мегаполиса, 110 инстансов на полигоне Москва-Сити)**:
+  - `railway=subway_entrance` / `train_station_entrance` → `infra/subway_entrance` (**22** инстанса, красная ночная эмиссия `sign_m`);
+  - `man_made=ventilation_shaft` (ways + nodes) → `infra/ventilation_shaft` (**21** инстанс);
+  - `amenity=parking_entrance` → `infra/parking_entrance` (**41** инстанс);
+  - `information=map` → `infra/info_map` (**23** инстанса, приоритет `information` перед `tourism`, ночная эмиссия экрана);
+  - `man_made=video_wall` + `advertising=screen` → `infra/video_wall` (**3** инстанса, ночная эмиссия экрана).
+- **UI (`OsmInfoPanel` v2)**: добавлены поля `brand`, `cuisine`, `contact:email`/`email` в карточку объекта.
+- **Тесты и прогоны**: чистая сборка `dotnet build` (0 ошибок), `GOR_SELFTEST=1` — **205/205 OK** (+4 теста с реальным `ResourceLoader.Load<Material>` и синтетическим `Build`), визуальные прогоны Москва-Сити (день + `GOR_TIME=dusk`) без ошибок загрузки ресурсов.
+

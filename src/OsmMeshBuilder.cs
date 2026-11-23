@@ -491,11 +491,34 @@ void fragment() {
             sm.Transparency = BaseMaterial3D.TransparencyEnum.Alpha;
             sm.AlbedoColor = new Color(sm.AlbedoColor, g.Alpha);
         }
-        if (key == "prop/infra/lamp/head" && NightMode)
+        if (NightMode)
         {
-            sm.EmissionEnabled = true;
-            sm.Emission = new Color(1.0f, 0.86f, 0.55f);
-            sm.EmissionEnergyMultiplier = 2.0f;
+            if (key == "prop/infra/lamp/head")
+            {
+                sm.EmissionEnabled = true;
+                sm.Emission = new Color(1.0f, 0.86f, 0.55f);
+                sm.EmissionEnergyMultiplier = 2.0f;
+            }
+            else if (key == "prop/infra/subway_entrance/sign_m")
+            {
+                sm.EmissionEnabled = true;
+                sm.Emission = new Color(0.95f, 0.12f, 0.12f);
+                sm.EmissionEnergyMultiplier = 2.4f;
+            }
+            else if (key == "prop/infra/info_map/screen")
+            {
+                sm.EmissionEnabled = true;
+                sm.Emission = Colors.White;
+                sm.EmissionTexture = sm.AlbedoTexture;
+                sm.EmissionEnergyMultiplier = 1.3f;
+            }
+            else if (key == "prop/infra/video_wall/screen")
+            {
+                sm.EmissionEnabled = true;
+                sm.Emission = Colors.White;
+                sm.EmissionTexture = sm.AlbedoTexture;
+                sm.EmissionEnergyMultiplier = 1.8f;
+            }
         }
         _propMats[key] = sm;
         return sm;
@@ -1210,7 +1233,8 @@ void fragment() {
                       mm == "dyke" || mm == "goods_conveyor" ||
                       mm == "pipeline" || mm == "storage_tank" ||
                       mm == "silo" || mm == "pumping_station" ||
-                      mm == "wastewater_plant" || mm == "water_works"))
+                      mm == "wastewater_plant" || mm == "water_works" ||
+                      mm == "ventilation_shaft"))
             {
                 // Порт и промышленность (Фаза 2).
                 if (mm == "storage_tank" || mm == "silo")
@@ -1258,6 +1282,21 @@ void fragment() {
                             grid, barAcc, MetalGray);
                     Record(res, barAcc, sC, 4, "way", w.Id, w.Tags, "man_made");
                     res.PortCount++;
+                }
+                else if (mm == "ventilation_shaft")
+                {
+                    var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+                        frame, extent, res, out _);
+                    if (ring != null && ObjLoader.Get("infra/ventilation_shaft") != null)
+                    {
+                        var cV = PolyMath.Centroid(ring);
+                        float gyV = grid.SampleClamped((float)cV.X, (float)cV.Z);
+                        var tV = Transform3D.Identity
+                            .Rotated(Vector3.Up, Hash01(w.Id, 91) * MathF.Tau)
+                            .Translated(new Vector3((float)cV.X, gyV, (float)cV.Z));
+                        EmitObj(barAcc, "infra/ventilation_shaft", tV);
+                        res.ServiceCount++;
+                    }
                 }
                 else // pumping_station / wastewater_plant / water_works
                 {
@@ -1444,7 +1483,8 @@ void fragment() {
                  mmN == "flagpole" || mmN == "chimney" || mmN == "tower" ||
                  mmN == "lighthouse" || mmN == "antenna" || mmN == "beacon" ||
                  mmN == "storage_tank" || mmN == "water_tower" ||
-                 mmN == "surveillance" || mmN == "street_cabinet" || mmN == "cross");
+                 mmN == "surveillance" || mmN == "street_cabinet" || mmN == "cross" ||
+                 mmN == "ventilation_shaft" || mmN == "video_wall");
             bool isPower = n.Tags.TryGetValue("power", out string pwN) &&
                 (pwN == "transformer" || pwN == "substation");
             bool isPoiTag = n.Tags.ContainsKey("amenity") ||
@@ -1460,14 +1500,15 @@ void fragment() {
                   hwN == "give_way" || hwN == "stop" ||
                   hwN == "speed_camera" || hwN == "traffic_signals" || hwN == "give_way" || hwN == "stop")) ||
                 (n.Tags.TryGetValue("railway", out string rwN) &&
-                 (rwN == "level_crossing" || rwN == "buffer_stop")) ||
+                 (rwN == "level_crossing" || rwN == "buffer_stop" ||
+                  rwN == "subway_entrance" || rwN == "train_station_entrance")) ||
                 (n.Tags.TryGetValue("advertising", out string adN) &&
                  (adN == "column" || adN == "totem" ||
-                  adN == "billboard")) ||
+                  adN == "billboard" || adN == "screen")) ||
                 (n.Tags.TryGetValue("attraction", out string atN) &&
                  atN == "amusement_ride") ||
                 (n.Tags.TryGetValue("information", out string infN) &&
-                 infN == "guidepost") ||
+                 (infN == "guidepost" || infN == "map")) ||
                 (n.Tags.TryGetValue("sport", out string spN) &&
                  spN == "table_tennis");
             bool isAerowayNode = n.Tags.TryGetValue("aeroway", out string aeroN) &&
@@ -2295,11 +2336,17 @@ void fragment() {
         // v0.22: высота этажа из building:levels / высоты — для окон.
         float floorH = MathF.Max(2.4f,
             height / Math.Max(1, (int)MathF.Round(height / 3.2f)));
-        string wallMat = "buildingwall/" + spec.WallMatKey;
+        // v0.52 (Ф11.1): небоскрёбы (>=45 м) и стеклянные башни (>=18 м) —
+        // единый тайловый фасад curtain_wall вместо миллионов пооконных квадов.
+        bool curtainWall = !windowless &&
+            (height >= 45f || (spec.WallMatKey == "glass" && height >= 18f));
+        string wallMat = curtainWall
+            ? "buildingwall/curtain_wall"
+            : "buildingwall/" + spec.WallMatKey;
         bool shopfront = !windowless && IsShopfrontBuilding(tags);
         AddRingWalls(outer, bottoms, topY, center, spec.WallColor, acc,
             hole: false, wallMat: wallMat,
-            spec: windowless ? null : spec, floorH: floorH,
+            spec: (windowless || curtainWall) ? null : spec, floorH: floorH,
             shopfront: shopfront);
         if (holes != null)
             foreach (var h in holes)
@@ -6034,6 +6081,28 @@ void fragment() {
             : def > 0 ? def : 0f;
         switch (kind)
         {
+            case "ventilation_shaft":
+                if (ObjLoader.Get("infra/ventilation_shaft") != null)
+                {
+                    var tVS = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 11f + cz * 17f), 92) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy, cz));
+                    EmitObj(acc, "infra/ventilation_shaft", tVS);
+                }
+                break;
+            case "video_wall":
+                if (ObjLoader.Get("infra/video_wall") != null)
+                {
+                    float yawVW = lineDir.LengthSquared() > 1e-8f
+                        ? MathF.Atan2(-lineDir.X, -lineDir.Y)
+                        : Hash01((long)(cx * 13f + cz * 19f), 93) * MathF.Tau;
+                    var tVW = Transform3D.Identity
+                        .Rotated(Vector3.Up, yawVW)
+                        .Translated(new Vector3(cx, gy, cz));
+                    EmitObj(acc, "infra/video_wall", tVW);
+                }
+                break;
             case "mast":
                 // v0.40 (Ф8): решётчатая вышка сотовой связи из OBJ
                 // (18-24 м, антенны); фолбэк — палка с 3 оттяжками
@@ -7496,8 +7565,8 @@ void fragment() {
     private static readonly string[] PoiPropKeys =
     {
         "highway", "railway", "advertising", "amenity", "leisure",
-        "sport", "tourism", "emergency", "attraction", "historic",
-        "information",
+        "sport", "information", "tourism", "emergency", "attraction",
+        "historic",
     };
     private static readonly Dictionary<string, (string model, int mode)>
         PoiPropTable = new()
@@ -7531,6 +7600,12 @@ void fragment() {
         ["historic\u0001wayside_cross"] = ("landmark/wayside_cross", 0),
         // v0.47 (Ф10.3): столбик-указатель (заявка №6)
         ["information\u0001guidepost"] = ("park/guidepost", 0),
+        // v0.52 (Ф11.4/Ф11.5): мегаполис — Москва-Сити (заявка №7)
+        ["railway\u0001subway_entrance"] = ("infra/subway_entrance", 2),
+        ["railway\u0001train_station_entrance"] = ("infra/subway_entrance", 2),
+        ["amenity\u0001parking_entrance"] = ("infra/parking_entrance", 2),
+        ["information\u0001map"] = ("infra/info_map", 0),
+        ["advertising\u0001screen"] = ("infra/video_wall", 2),
     };
 
     /// <summary>«Зебра» на дороге: 6 полос поперёк пешеходного пути.</summary>

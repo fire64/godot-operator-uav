@@ -76,7 +76,8 @@ internal static class RoadSpec
     public static string SurfaceTextureKey(string s) => s switch
     {
         "asphalt" or "chipseal" => "asphalt",
-        "paved" or "tartan" => "paved",      // v0.21/v0.51: своя текстура + спортпокрытие
+        "paved" => "paved",                  // v0.21: своя текстура
+        "tartan" => "tartan",                // v0.52 (Заявка №7): тартан
         "concrete" => "concrete",
         "concrete:plates" or "concrete:lanes" => "concrete_plates",
         "paving_stones" or "bricks" or "brick" or "tiles" => "paving",

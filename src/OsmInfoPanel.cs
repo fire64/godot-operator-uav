@@ -130,8 +130,15 @@ public partial class OsmInfoPanel : PanelContainer
         var subLines = new List<string> { $"категория: {cat}" };
         if (!string.IsNullOrEmpty(r.Name)) subLines.Add($"имя: {r.Name}");
         if (!string.IsNullOrEmpty(addr)) subLines.Add($"адрес: {addr}");
+        string brand = r.Tags?.GetValueOrDefault("brand", "").Trim() ?? "";
+        string cuisine = r.Tags?.GetValueOrDefault("cuisine", "").Trim() ?? "";
+        string email = r.Tags?.GetValueOrDefault("contact:email", "").Trim() ?? "";
+        if (email.Length == 0) email = r.Tags?.GetValueOrDefault("email", "").Trim() ?? "";
+        if (!string.IsNullOrEmpty(brand) && brand != r.Name) subLines.Add($"бренд: {brand}");
+        if (!string.IsNullOrEmpty(cuisine)) subLines.Add($"кухня: {cuisine}");
         if (!string.IsNullOrEmpty(hours)) subLines.Add($"часы работы: {hours}");
         if (!string.IsNullOrEmpty(phone)) subLines.Add($"тел.: {phone}");
+        if (!string.IsNullOrEmpty(email)) subLines.Add($"e-mail: {email}");
         _sub.Text = string.Join("\n", subLines);
 
         _url.Text = $"[url={r.Url}]{r.Url}[/url]" +

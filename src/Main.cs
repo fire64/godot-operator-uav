@@ -2634,9 +2634,9 @@ public partial class Main : Node3D
         {
             { "barrier", "kerb" }, { "material", "granite" },
         });
-        CheckTag("Ф11.2: barrier=kerb + material=granite → Solid 0.16 м stone",
+        CheckTag("Ф11.2: barrier=kerb + material=granite → Solid 0.16 м granite",
             (bKerb.Kind == BarrierSpec.Kind.Solid && MathF.Abs(bKerb.Height - 0.16f) < 0.01f &&
-             bKerb.MatKey == "stone")
+             bKerb.MatKey == "granite")
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         var bBoll = BarrierSpec.Parse(new Dictionary<string, string> { { "barrier", "bollard" } });
         var bYes = BarrierSpec.Parse(new Dictionary<string, string> { { "barrier", "yes" } });
@@ -2670,6 +2670,46 @@ public partial class Main : Node3D
         CheckTag("Ф11.2: surface=tartan и grass_paver распознаны",
             (rTartan.SurfaceColor.R > 0.6f && rGp.SurfaceKey == "grass_paver")
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // Ф11.1/11.2/11.4/11.5 (v0.52): Заявка №7 — текстуры и 5 моделей мегаполиса
+        var bKerbDef = BarrierSpec.Parse(new Dictionary<string, string> { { "barrier", "kerb" } });
+        CheckTag("Ф11.2 (v0.52): barrier=kerb → kerb, surface=tartan → tartan",
+            (bKerbDef.MatKey == "kerb" && rTartan.SurfaceKey == "tartan")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        bool matsV52 =
+            ResourceLoader.Load<Material>("res://materials/buildingwall/curtain_wall.tres") != null &&
+            ResourceLoader.Load<Material>("res://materials/roadsurface/tartan.tres") != null &&
+            ResourceLoader.Load<Material>("res://materials/barriersurface/kerb.tres") != null &&
+            ResourceLoader.Load<Material>("res://materials/barriersurface/granite.tres") != null;
+        CheckTag("Ф11.1/11.2 (v0.52): материалы curtain_wall/tartan/kerb/granite загружаются",
+            matsV52 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        string[] modelsV52 =
+        {
+            "infra/subway_entrance", "infra/ventilation_shaft",
+            "infra/parking_entrance", "infra/info_map", "infra/video_wall",
+        };
+        bool objsV52 = true;
+        foreach (var mk in modelsV52)
+            if (ObjLoader.Get(mk) == null) objsV52 = false;
+        CheckTag("Ф11.4/11.5 (v0.52): все 5 OBJ-моделей Заявки №7 загружены",
+            objsV52 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var osmV52 = new OsmData();
+        osmV52.Nodes.Add(new OsmNode { Id = 95201, Lat = 46.7051, Lon = 38.2081, Tags = new() { { "railway", "subway_entrance" } } });
+        osmV52.Nodes.Add(new OsmNode { Id = 95202, Lat = 46.7052, Lon = 38.2082, Tags = new() { { "man_made", "ventilation_shaft" } } });
+        osmV52.Nodes.Add(new OsmNode { Id = 95203, Lat = 46.7053, Lon = 38.2083, Tags = new() { { "amenity", "parking_entrance" } } });
+        osmV52.Nodes.Add(new OsmNode { Id = 95204, Lat = 46.7054, Lon = 38.2084, Tags = new() { { "information", "map" } } });
+        osmV52.Nodes.Add(new OsmNode { Id = 95205, Lat = 46.7055, Lon = 38.2085, Tags = new() { { "man_made", "video_wall" } } });
+        var resV52 = OsmMeshBuilder.Build(osmV52, awGrid, awFrame);
+        var namesV52 = new HashSet<string>();
+        foreach (var pg in resV52.Poi) namesV52.Add(pg.Name);
+        bool allPlacedV52 =
+            namesV52.Contains("obj_infra_subway_entrance") &&
+            namesV52.Contains("obj_infra_ventilation_shaft") &&
+            namesV52.Contains("obj_infra_parking_entrance") &&
+            namesV52.Contains("obj_infra_info_map") &&
+            namesV52.Contains("obj_infra_video_wall");
+        CheckTag("Ф11.4/11.5 (v0.52): Build создаёт MultiMesh для всех 5 пропов Заявки №7",
+            allPlacedV52 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         return fails;
     }
