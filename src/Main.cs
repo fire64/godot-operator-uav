@@ -23,10 +23,10 @@ namespace GodotOsmRender;
 public partial class Main : Node3D
 {
     // --- Параметры Этапа 1 (переопределяются переменными окружения GOR_*) ---
-    // Основной полигон разработки: центр Ейска (вода, порт, парки,
-    // много разнообразных объектов OSM).
-    private readonly double _centerLat = EnvD("GOR_CENTER_LAT", 46.737291);
-    private readonly double _centerLon = EnvD("GOR_CENTER_LON", 38.288904);
+    // Основной полигон разработки: Москва-Сити (небоскрёбы, building:part,
+    // Москва-река, мосты/развязки, метро/МЦК, плотная городская застройка).
+    private readonly double _centerLat = EnvD("GOR_CENTER_LAT", 55.7490604);
+    private readonly double _centerLon = EnvD("GOR_CENTER_LON", 37.5393920);
     private readonly int _terrainZoom = EnvI("GOR_TERRAIN_ZOOM", 13);
     // Дефолт 0 = 1 z13-тайл (3.4 км, режим разработки); полный полигон
     // 10.1 км — GOR_TERRAIN_RADIUS=1 (Ф5.4).
