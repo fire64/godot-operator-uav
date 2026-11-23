@@ -55,6 +55,8 @@ public static class OsmMeshBuilder
         public List<Vector3> ChimneyTops = new(); // верха труб (v0.36: дым)
         public int RoadLampCount;                 // фонари lit=yes (v0.36)
         public List<PoiGroup> Poi = new();
+        internal readonly Dictionary<string, PoiGroup> PoiMap = new();
+        public int InstancedPropCount;
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
         public int Bridges, PartialsClipped, PartialsDropped, TriFallbacks;
@@ -82,6 +84,7 @@ public static class OsmMeshBuilder
             $"знаки-ограничений:{RestrictionCount} (скипнуто:{RestrictionSkipped}) " +
             $"площади:{PedAreaCount}, " +
             $"вершин OSM-мешей:{Vertices}" +
+            (InstancedPropCount > 0 ? $" | инстансов-пропов:{InstancedPropCount} ({Poi.Count} групп)" : "") +
             (PlinthSegs + LitWins + PhotoWins + FoamSegs + ShopfrontWins > 0
                 ? $" | цоколь:{PlinthSegs} горящих окон:{LitWins} фото-окон:{PhotoWins} витрин:{ShopfrontWins} пена:{FoamSegs}" : "");
     }
@@ -816,16 +819,38 @@ void fragment() {
     // Точка входа
     // ------------------------------------------------------------------
 
+    /// <summary>v0.48 (Ф10.9): инстансинг OBJ-пропов через MultiMesh вместо
+    /// впекания в barAcc. GOR_PROP_INSTANCING=0 возвращает прежнее впекание.</summary>
+    internal static readonly bool PropInstancingEnabled =
+        System.Environment.GetEnvironmentVariable("GOR_PROP_INSTANCING") != "0";
+
+    private static Result _activeRes;
+
     public static Result Build(OsmData osm, TerrainData grid, OsmGeoFrame frame)
     {
         PlinthSegs = 0; LitWins = 0; PhotoWins = 0; FoamSegs = 0; ShopfrontWins = 0;
         var res = new Result();
+        _activeRes = res;
+        try
+        {
+            return BuildCore(osm, grid, frame, res);
+        }
+        finally
+        {
+            _activeRes = null;
+        }
+    }
+
+    private static Result BuildCore(OsmData osm, TerrainData grid, OsmGeoFrame frame, Result res)
+    {
         var bAcc = new Acc();
         var rAcc = new Acc();
-        // v0.40: barAcc — только текстурированные чанки (барьеры/пропы/
-        // деревья); пикерные списки без цветов/UV, пресайз 4.6M против
-        // удвоения 4M→8M (транзиентный пик ~+0.4 ГБ — OOM llvmpipe)
-        var barAcc = new Acc(4_600_000) { SkipMainColor = true };
+        // v0.48 (Ф10.9): OBJ-пропы ушли в MultiMesh (osm_poi_obj_*), поэтому
+        // barAcc содержит только линейные барьеры/пирсы — пресайз 500k вместо 4.6M.
+        var barAcc = new Acc(PropInstancingEnabled ? 500_000 : 4_600_000)
+        {
+            SkipMainColor = true,
+        };
         var wAcc = new Acc();
         var lAcc = new Acc();
         float extent = grid.StepX * (grid.W - 1);
@@ -6256,10 +6281,7 @@ void fragment() {
     private static void AddPoi(Result res, string name, bool useColors,
         Transform3D t, Color col)
     {
-        PoiGroup g = null;
-        foreach (PoiGroup cand in res.Poi)
-            if (cand.Name == name) { g = cand; break; }
-        if (g == null)
+        if (!res.PoiMap.TryGetValue(name, out PoiGroup g))
         {
             g = new PoiGroup
             {
@@ -6268,6 +6290,73 @@ void fragment() {
                 UseColors = useColors,
             };
             res.Poi.Add(g);
+            res.PoiMap[name] = g;
+        }
+        g.Xforms.Add(t);
+        if (useColors) g.Colors.Add(col);
+    }
+
+    private static readonly Dictionary<string, ArrayMesh> _objArrayMeshCache = new();
+
+    private static string SanitizePoiName(string key) =>
+        "obj_" + key.Replace('/', '_').Replace('@', '_').Replace('.', '_');
+
+    /// <summary>v0.48 (Ф10.9): собирает и кеширует ArrayMesh из ObjLoader.ObjMesh
+    /// для MultiMesh-инстансинга. При tintMat != null разделяет модель на
+    /// непокрашенную часть (onlyTint=false) и покрашенную (onlyTint=true, UseColors=true).</summary>
+    internal static ArrayMesh GetOrBuildObjArrayMesh(string name,
+        string texOverride = null, string tintMat = null, bool onlyTint = false)
+    {
+        string cacheKey = $"{name}|{texOverride ?? ""}|{tintMat ?? ""}|{(onlyTint ? 1 : 0)}";
+        if (_objArrayMeshCache.TryGetValue(cacheKey, out ArrayMesh cached))
+            return cached;
+        var obj = ObjLoader.Get(name);
+        if (obj == null) return null;
+        var mesh = new ArrayMesh();
+        foreach (var g in obj.Groups)
+        {
+            if (g.V.Count == 0) continue;
+            if (tintMat != null)
+            {
+                bool isT = g.Mat == tintMat;
+                if (onlyTint != isT) continue;
+            }
+            var arrays = new Godot.Collections.Array();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = g.V.ToArray();
+            arrays[(int)Mesh.ArrayType.Normal] = g.N.ToArray();
+            var cols = new Color[g.V.Count];
+            var white = new Color(1f, 1f, 1f);
+            for (int i = 0; i < cols.Length; i++) cols[i] = white;
+            arrays[(int)Mesh.ArrayType.Color] = cols;
+            if (g.Uv.Count == g.V.Count)
+                arrays[(int)Mesh.ArrayType.TexUV] = g.Uv.ToArray();
+            int idx = mesh.GetSurfaceCount();
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            string matKey = "prop/" + name + "/" + g.Mat +
+                (texOverride != null && g.Mat == "plate" ? "@" + texOverride : "");
+            mesh.SurfaceSetMaterial(idx, PropMat(matKey));
+        }
+        ArrayMesh result = mesh.GetSurfaceCount() > 0 ? mesh : null;
+        _objArrayMeshCache[cacheKey] = result;
+        return result;
+    }
+
+    private static void AddObjPoiInstance(Result res, string groupKey,
+        ArrayMesh mesh, bool useColors, Transform3D t, Color col)
+    {
+        if (mesh == null) return;
+        string poiName = SanitizePoiName(groupKey);
+        if (!res.PoiMap.TryGetValue(poiName, out PoiGroup g))
+        {
+            g = new PoiGroup
+            {
+                Name = poiName,
+                Mesh = mesh,
+                UseColors = useColors,
+            };
+            res.Poi.Add(g);
+            res.PoiMap[poiName] = g;
         }
         g.Xforms.Add(t);
         if (useColors) g.Colors.Add(col);
@@ -6299,6 +6388,32 @@ void fragment() {
     private static void EmitObj(Acc acc, string name, Transform3D t,
         Color tint = default, string tintMat = null)
     {
+        if (PropInstancingEnabled && _activeRes != null)
+        {
+            var whiteInst = new Color(1f, 1f, 1f);
+            if (tint == default) tint = whiteInst;
+            if (tintMat == null)
+            {
+                var am = GetOrBuildObjArrayMesh(name);
+                if (am != null)
+                {
+                    AddObjPoiInstance(_activeRes, name, am, false, t, whiteInst);
+                    _activeRes.InstancedPropCount++;
+                }
+            }
+            else
+            {
+                var amBase = GetOrBuildObjArrayMesh(name, null, tintMat, false);
+                var amTint = GetOrBuildObjArrayMesh(name, null, tintMat, true);
+                if (amBase != null)
+                    AddObjPoiInstance(_activeRes, name + "_base", amBase, false, t, whiteInst);
+                if (amTint != null)
+                    AddObjPoiInstance(_activeRes, name + "_" + tintMat, amTint, true, t, tint);
+                if (amBase != null || amTint != null)
+                    _activeRes.InstancedPropCount++;
+            }
+            return;
+        }
         var mesh = ObjLoader.Get(name);
         if (mesh == null) return;
         var b = t.Basis;
@@ -6328,6 +6443,17 @@ void fragment() {
     private static void EmitObjTex(Acc acc, string name, string texOverride,
         Transform3D t)
     {
+        if (PropInstancingEnabled && _activeRes != null)
+        {
+            var am = GetOrBuildObjArrayMesh(name, texOverride);
+            if (am != null)
+            {
+                AddObjPoiInstance(_activeRes, name + "@" + texOverride,
+                    am, false, t, new Color(1f, 1f, 1f));
+                _activeRes.InstancedPropCount++;
+            }
+            return;
+        }
         var mesh = ObjLoader.Get(name);
         if (mesh == null) return;
         var b = t.Basis;

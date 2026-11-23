@@ -2465,6 +2465,42 @@ public partial class Main : Node3D
              Godot.FileAccess.FileExists("res://props/park/horizontal_bar/horizontal_bar.obj"))
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф10.9 (v0.48): MultiMesh-инстансинг OBJ-пропов (деревья, скамейки, гидранты, знаки)
+        var objBenchMesh = OsmMeshBuilder.GetOrBuildObjArrayMesh("bench");
+        CheckTag("Ф10.9: GetOrBuildObjArrayMesh(bench) строит ArrayMesh",
+            (objBenchMesh != null && objBenchMesh.GetSurfaceCount() > 0)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var objTreeBase = OsmMeshBuilder.GetOrBuildObjArrayMesh("trees/deciduous", null, "foliage", false);
+        var objTreeLeaf = OsmMeshBuilder.GetOrBuildObjArrayMesh("trees/deciduous", null, "foliage", true);
+        CheckTag("Ф10.9: разделение дерева на ствол (base) и крону (foliage)",
+            (objTreeBase != null && objTreeLeaf != null &&
+             objTreeBase.GetSurfaceCount() > 0 && objTreeLeaf.GetSurfaceCount() > 0)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var objSignTex = OsmMeshBuilder.GetOrBuildObjArrayMesh("infra/sign_parking", "sign_no_u_turn.png");
+        CheckTag("Ф10.9: GetOrBuildObjArrayMesh с @tex (restriction-знак)",
+            (objSignTex != null && objSignTex.GetSurfaceCount() > 0)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var instOsm = new OsmData();
+        instOsm.Nodes.Add(new OsmNode
+        {
+            Id = 91001, Lat = 46.705, Lon = 38.208,
+            Tags = new Dictionary<string, string> { { "amenity", "bench" } },
+        });
+        instOsm.Nodes.Add(new OsmNode
+        {
+            Id = 91002, Lat = 46.7055, Lon = 38.2085,
+            Tags = new Dictionary<string, string> { { "amenity", "bench" } },
+        });
+        instOsm.Nodes.Add(new OsmNode
+        {
+            Id = 91003, Lat = 46.706, Lon = 38.209,
+            Tags = new Dictionary<string, string> { { "natural", "tree" } },
+        });
+        var instRes = OsmMeshBuilder.Build(instOsm, awGrid, awFrame);
+        CheckTag("Ф10.9: Build инстансит 2 bench + 1 tree в MultiMesh (Poi) без раздутия barAcc",
+            (instRes.InstancedPropCount >= 3 && instRes.Poi.Count >= 2 && instRes.Vertices == 0)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 
