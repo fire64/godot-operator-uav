@@ -2711,6 +2711,50 @@ public partial class Main : Node3D
         CheckTag("Ф11.4/11.5 (v0.52): Build создаёт MultiMesh для всех 5 пропов Заявки №7",
             allPlacedV52 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф11.3 (v0.53): эстакады по layer=1/2, опоры > 25 м, man_made=bridge, tunnel=building_passage
+        bool brClearOk =
+            MathF.Abs(OsmMeshBuilder.BridgeClearance(0) - 1.8f) < 0.01f &&
+            MathF.Abs(OsmMeshBuilder.BridgeClearance(1) - 5.5f) < 0.01f &&
+            MathF.Abs(OsmMeshBuilder.BridgeClearance(2) - 11.0f) < 0.01f &&
+            MathF.Abs(OsmMeshBuilder.BridgeClearance(3) - 16.5f) < 0.01f;
+        CheckTag("Ф11.3: BridgeClearance(0/1/2/3) → 1.8 / 5.5 / 11.0 / 16.5 м",
+            brClearOk ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        CheckTag("Ф11.3: ClassifyAreaRel(man_made=bridge) → AreaRelKind.Bridge",
+            OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string> { { "man_made", "bridge" } })
+                == OsmMeshBuilder.AreaRelKind.Bridge
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var brOsm = new OsmData();
+        brOsm.Ways.Add(new OsmWay
+        {
+            Id = 95301,
+            Geometry = new[] { new[] { 46.7050, 38.2080 }, new[] { 46.7058, 38.2080 } }, // ~89 м
+            Tags = new() { { "highway", "trunk" }, { "bridge", "viaduct" }, { "layer", "2" } },
+        });
+        brOsm.Ways.Add(new OsmWay
+        {
+            Id = 95302,
+            Geometry = new[]
+            {
+                new[] { 46.7060, 38.2080 }, new[] { 46.7060, 38.2085 },
+                new[] { 46.7062, 38.2085 }, new[] { 46.7062, 38.2080 },
+                new[] { 46.7060, 38.2080 },
+            },
+            Tags = new() { { "man_made", "bridge" }, { "layer", "1" } },
+        });
+        brOsm.Ways.Add(new OsmWay
+        {
+            Id = 95303,
+            Geometry = new[] { new[] { 46.7052, 38.2082 }, new[] { 46.7054, 38.2082 } },
+            Tags = new() { { "highway", "service" }, { "tunnel", "building_passage" } },
+        });
+        var brRes = OsmMeshBuilder.Build(brOsm, awGrid, awFrame);
+        CheckTag("Ф11.3: эстакада > 25 м строит опоры (BridgePiers >= 2) и мост",
+            (brRes.Bridges == 1 && brRes.BridgePiers >= 2)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        CheckTag("Ф11.3: полигон man_made=bridge строится, tunnel=building_passage пропускается",
+            (brRes.BridgePolygons == 1 && brRes.TunnelsSkipped == 1)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 

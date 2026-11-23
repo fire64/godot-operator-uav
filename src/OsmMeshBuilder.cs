@@ -61,7 +61,7 @@ public static class OsmMeshBuilder
         public int InstancedPropCount, UndergroundHydrantCount, SeamarkCount, TactileCount, IslandCrossingCount;
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
-        public int Bridges, PartialsClipped, PartialsDropped, TriFallbacks;
+        public int Bridges, BridgePiers, BridgePolygons, PartialsClipped, PartialsDropped, TriFallbacks;
         public int Vertices;
         /// <summary>Записи объектов для отладочного выделения (GOR_PICK=1).</summary>
         public List<OsmPickInfo> Pickables = new();
@@ -91,7 +91,9 @@ public static class OsmMeshBuilder
             (UndergroundHydrantCount + SeamarkCount + TactileCount + IslandCrossingCount > 0
                 ? $" | ПГ-люк:{UndergroundHydrantCount} такт:{TactileCount} остр:{IslandCrossingCount} seamark:{SeamarkCount}" : "") +
             (PlinthSegs + LitWins + PhotoWins + FoamSegs + ShopfrontWins > 0
-                ? $" | цоколь:{PlinthSegs} горящих окон:{LitWins} фото-окон:{PhotoWins} витрин:{ShopfrontWins} пена:{FoamSegs}" : "");
+                ? $" | цоколь:{PlinthSegs} горящих окон:{LitWins} фото-окон:{PhotoWins} витрин:{ShopfrontWins} пена:{FoamSegs}" : "") +
+            (BridgePiers + BridgePolygons > 0
+                ? $" | опоры-мостов:{BridgePiers} настилы-мостов:{BridgePolygons}" : "");
     }
 
     /// <summary>
@@ -967,7 +969,8 @@ void fragment() {
                 var st = new RibbonStyle(rspec.FullWidth / 2f,
                     rspec.SurfaceColor,
                     rspec.Layer <= -1 ? -0.4f : rspec.Lift,  // layer=-1 (Ф4.2)
-                    rspec.InclineSm);
+                    rspec.InclineSm,
+                    rspec.Layer);
                 int s = rAcc.VertCount;
                 // v0.29: изношенный асфальт с трещинами/заплатками —
                 // ~45% дорог по hash (детерминировано по way id)
@@ -977,7 +980,7 @@ void fragment() {
                 rAcc.SetMaterial("roadsurface/" + surfKey);
                 foreach (var run in runs)
                 {
-                    BuildRibbonRun(run, st, grid, rAcc, res, true, bridge);
+                    BuildRibbonRun(run, st, grid, rAcc, res, true, bridge, barAcc);
                     // v0.36: lit=yes — процедурные фонари вдоль дороги
                     if (!bridge &&
                         w.Tags.GetValueOrDefault("lit") is "yes" or "true" or "1")
@@ -1234,7 +1237,7 @@ void fragment() {
                       mm == "pipeline" || mm == "storage_tank" ||
                       mm == "silo" || mm == "pumping_station" ||
                       mm == "wastewater_plant" || mm == "water_works" ||
-                      mm == "ventilation_shaft"))
+                      mm == "ventilation_shaft" || mm == "bridge"))
             {
                 // Порт и промышленность (Фаза 2).
                 if (mm == "storage_tank" || mm == "silo")
@@ -1282,6 +1285,17 @@ void fragment() {
                             grid, barAcc, MetalGray);
                     Record(res, barAcc, sC, 4, "way", w.Id, w.Tags, "man_made");
                     res.PortCount++;
+                }
+                else if (mm == "bridge")
+                {
+                    var ring = PolygonToWorld(EnsureClosed(w.Geometry),
+                        frame, extent, res, out _);
+                    if (ring != null)
+                    {
+                        int sBr = rAcc.VertCount;
+                        EmitBridgePolygon(w.Tags, ring, null, grid, rAcc, barAcc, res);
+                        Record(res, rAcc, sBr, 1, "way", w.Id, w.Tags, "bridge");
+                    }
                 }
                 else if (mm == "ventilation_shaft")
                 {
@@ -1739,6 +1753,7 @@ void fragment() {
                 string cat = kind switch
                 {
                     AreaRelKind.Building => "building",
+                    AreaRelKind.Bridge => "bridge",
                     AreaRelKind.Water => "water",
                     AreaRelKind.Parking => "parking",
                     AreaRelKind.Aeroway => "aeroway",
@@ -1751,6 +1766,9 @@ void fragment() {
                 {
                     case AreaRelKind.Building:
                         BuildBuilding(rel.Tags, outer, holes, grid, bAcc, res);
+                        break;
+                    case AreaRelKind.Bridge:
+                        EmitBridgePolygon(rel.Tags, outer, holes, grid, rAcc, barAcc, res);
                         break;
                     case AreaRelKind.Water:
                         BuildWaterArea(outer, holes, grid, wAcc, res);
@@ -3861,7 +3879,12 @@ void fragment() {
     // ------------------------------------------------------------------
 
     private readonly record struct RibbonStyle(float HalfWidth, Color Col,
-        float Lift, bool SmoothY = false);
+        float Lift, bool SmoothY = false, int Layer = 0);
+
+    /// <summary>Ф11.3: клиренс палубы моста/эстакады по тегу layer
+    /// (layer≤0 → 1.8 м, layer=1 → 5.5 м, layer=2 → 11.0 м, …).</summary>
+    internal static float BridgeClearance(int layer) =>
+        layer <= 0 ? 1.8f : 5.5f * Math.Clamp(layer, 1, 4);
 
     private static bool IsTunnel(Dictionary<string, string> tags) =>
         tags.TryGetValue("tunnel", out string t) &&
@@ -3909,7 +3932,8 @@ void fragment() {
     };
 
     private static void BuildRibbonRun(List<Vector3> pts, RibbonStyle st,
-        TerrainData grid, Acc acc, Result res, bool isRoad, bool bridge)
+        TerrainData grid, Acc acc, Result res, bool isRoad, bool bridge,
+        Acc pierAcc = null)
     {
         int m = pts.Count;
         if (m < 2) return;
@@ -3935,11 +3959,12 @@ void fragment() {
 
             if (bridge)
             {
-                // Палуба: хорда между концами (как пролёт моста), но не ниже рельефа.
+                // Ф11.3: эшелонированная палуба по layer (1 → +5.5 м, 2 → +11.0 м).
                 float t = m > 1 ? i / (float)(m - 1) : 0f;
+                float clearance = BridgeClearance(st.Layer);
                 float deck = Math.Max(
-                    grid.SampleClamped(p.X, p.Z),
-                    t0 + (t1 - t0) * t + 1.6f);
+                    grid.SampleClamped(p.X, p.Z) + 0.5f,
+                    t0 + (t1 - t0) * t + clearance);
                 lp.Y = deck;
                 rp.Y = deck;
             }
@@ -3970,9 +3995,11 @@ void fragment() {
 
         if (bridge)
         {
-            // Перила: низкие бортики по обеим кромкам.
+            // Ф11.3: бортики перил + бетонная балка пролёта (толщина 0.65 м вниз).
             var railCol = st.Col.Lightened(0.35f);
-            const float railH = 0.9f;
+            var slabCol = new Color(0.62f, 0.62f, 0.60f);
+            const float railH = 0.95f;
+            const float slabD = 0.65f;
             for (int i = 0; i < m - 1; i++)
                 for (int side = 0; side < 2; side++)
                 {
@@ -3982,7 +4009,54 @@ void fragment() {
                     var b2 = new Vector3(b.X, b.Y + railH, b.Z);
                     acc.Tri(a, Vector3.Up, b, Vector3.Up, b2, Vector3.Up, railCol);
                     acc.Tri(a, Vector3.Up, b2, Vector3.Up, a2, Vector3.Up, railCol);
+                    var ab = new Vector3(a.X, a.Y - slabD, a.Z);
+                    var bb = new Vector3(b.X, b.Y - slabD, b.Z);
+                    acc.Tri(ab, Vector3.Up, bb, Vector3.Up, b, Vector3.Up, slabCol);
+                    acc.Tri(ab, Vector3.Up, b, Vector3.Up, a, Vector3.Up, slabCol);
                 }
+            // Ф11.3: бетонные опоры под пролётами > 25 м до рельефа.
+            if (pierAcc != null)
+            {
+                float totalLen = 0f;
+                var segDist = new float[m];
+                for (int i = 1; i < m; i++)
+                {
+                    float dx = pts[i].X - pts[i - 1].X;
+                    float dz = pts[i].Z - pts[i - 1].Z;
+                    totalLen += MathF.Sqrt(dx * dx + dz * dz);
+                    segDist[i] = totalLen;
+                }
+                if (totalLen > 25f)
+                {
+                    pierAcc.SetMaterial("barriersurface/concrete");
+                    var pierCol = new Color(0.68f, 0.68f, 0.66f);
+                    bool twin = st.HalfWidth >= 4.5f;
+                    float colHalf = twin ? 0.62f : 0.58f;
+                    for (float d = 14f; d <= totalLen - 12f; d += 22f)
+                    {
+                        int k = 1;
+                        while (k < m - 1 && segDist[k] < d) k++;
+                        float segL = MathF.Max(1e-4f, segDist[k] - segDist[k - 1]);
+                        float f = Math.Clamp((d - segDist[k - 1]) / segL, 0f, 1f);
+                        Vector3 lp = left[k - 1].Lerp(left[k], f);
+                        Vector3 rp = right[k - 1].Lerp(right[k], f);
+                        Vector3 mid = (lp + rp) * 0.5f;
+                        float deckY = mid.Y - slabD * 0.8f;
+                        if (twin)
+                        {
+                            Vector3 p1 = mid.Lerp(lp, 0.55f);
+                            Vector3 p2 = mid.Lerp(rp, 0.55f);
+                            EmitBridgePier(pierAcc, p1.X, p1.Z, deckY, colHalf, grid, pierCol, res);
+                            EmitBridgePier(pierAcc, p2.X, p2.Z, deckY, colHalf, grid, pierCol, res);
+                        }
+                        else
+                        {
+                            EmitBridgePier(pierAcc, mid.X, mid.Z, deckY, colHalf, grid, pierCol, res);
+                        }
+                    }
+                    pierAcc.SetMaterial(null);
+                }
+            }
             res.Bridges++;
         }
 
@@ -4336,7 +4410,7 @@ void fragment() {
     /// <summary>Роль отношения-мультиполигона (v0.45.0, Ф10.2): какой
     /// диспетчер получает outer-кольца. None — МП не красим (place=*,
     /// landuse=industrial/residential — как way-ветка).</summary>
-    internal enum AreaRelKind { None, Building, Water, Parking, Aeroway, Paving, Landuse }
+    internal enum AreaRelKind { None, Building, Bridge, Water, Parking, Aeroway, Paving, Landuse }
 
     /// <summary>Классификатор тегов МП: приоритет building &gt; water &gt;
     /// parking &gt; aeroway &gt; area:highway &gt; landuse. Чистая функция
@@ -4346,6 +4420,8 @@ void fragment() {
         if (tags == null) return AreaRelKind.None;
         if (tags.ContainsKey("building") || tags.ContainsKey("building:part"))
             return AreaRelKind.Building;
+        if (tags.TryGetValue("man_made", out string mmBr) && mmBr == "bridge")
+            return AreaRelKind.Bridge;
         if (IsWaterArea(tags) ||
             (tags.TryGetValue("waterway", out string wwb) && wwb == "riverbank"))
             return AreaRelKind.Water;
@@ -4532,6 +4608,89 @@ void fragment() {
             EmitFlatTris(tris, verts, y, col, acc);
         }
         if (asWater) res.WaterCount++;
+    }
+
+    /// <summary>Ф11.3: бетонная колонна опоры эстакады от рельефа (−1.5 м) до низа балки.</summary>
+    private static void EmitBridgePier(Acc acc, float cx, float cz, float topY,
+        float half, TerrainData grid, Color col, Result res)
+    {
+        float gy = grid.SampleClamped(cx, cz);
+        if (topY - gy < 1.8f) return;
+        float botY = gy - 1.5f;
+        var p0 = new Vector3(cx - half, botY, cz - half);
+        var p1 = new Vector3(cx + half, botY, cz - half);
+        var p2 = new Vector3(cx + half, botY, cz + half);
+        var p3 = new Vector3(cx - half, botY, cz + half);
+        var q0 = new Vector3(cx - half, topY, cz - half);
+        var q1 = new Vector3(cx + half, topY, cz - half);
+        var q2 = new Vector3(cx + half, topY, cz + half);
+        var q3 = new Vector3(cx - half, topY, cz + half);
+        void Face(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Vector3 n)
+        {
+            acc.Tri(a, n, b, n, c, n, col);
+            acc.Tri(a, n, c, n, d, n, col);
+        }
+        Face(p0, p1, q1, q0, new Vector3(0, 0, -1));
+        Face(p1, p2, q2, q1, new Vector3(1, 0, 0));
+        Face(p2, p3, q3, q2, new Vector3(0, 0, 1));
+        Face(p3, p0, q0, q3, new Vector3(-1, 0, 0));
+        res.BridgePiers++;
+    }
+
+    /// <summary>Ф11.3: полигон/мультиполигон man_made=bridge — бетонный настил
+    /// с боковым бортом и перилами на высоте layer (мост «Багратион» и др.).</summary>
+    private static void EmitBridgePolygon(Dictionary<string, string> tags,
+        List<P2> outer, List<List<P2>> holes, TerrainData grid,
+        Acc rAcc, Acc barAcc, Result res)
+    {
+        if (outer == null || outer.Count < 3) return;
+        int lay = 1;
+        if (tags != null && tags.TryGetValue("layer", out string layS) &&
+            int.TryParse(layS, out int lv))
+            lay = Math.Max(1, lv);
+        float clearance = BridgeClearance(lay);
+        float minY = float.MaxValue, sumY = 0f;
+        foreach (var pt in outer)
+        {
+            float gy = grid.SampleClamped((float)pt.X, (float)pt.Z);
+            if (gy < minY) minY = gy;
+            sumY += gy;
+        }
+        float avgY = sumY / outer.Count;
+        float deckY = MathF.Max(avgY + 0.8f, minY + clearance);
+
+        var deckCol = new Color(0.74f, 0.74f, 0.72f);
+        rAcc.SetMaterial("roadsurface/concrete");
+        var tris = PolyMath.Triangulate(outer, holes, out var verts);
+        if (tris.Count == 0 || TriangulationIsBad(outer, holes, tris, verts, "bridge_poly"))
+        {
+            res.TriFallbacks++;
+            FanFallback(outer, deckY, deckCol, rAcc);
+        }
+        else
+        {
+            EmitFlatTris(tris, verts, deckY, deckCol, rAcc);
+        }
+        rAcc.SetMaterial(null);
+
+        // Боковая бетонная балка + парапет по внешнему контуру
+        barAcc.SetMaterial("barriersurface/concrete");
+        var sideCol = new Color(0.66f, 0.66f, 0.64f);
+        float yBot = deckY - 0.85f;
+        float yTop = deckY + 0.85f;
+        for (int i = 0; i < outer.Count; i++)
+        {
+            var a = outer[i];
+            var b = outer[(i + 1) % outer.Count];
+            var a1 = new Vector3((float)a.X, yBot, (float)a.Z);
+            var b1 = new Vector3((float)b.X, yBot, (float)b.Z);
+            var a2 = new Vector3((float)a.X, yTop, (float)a.Z);
+            var b2 = new Vector3((float)b.X, yTop, (float)b.Z);
+            barAcc.Tri(a1, Vector3.Up, b1, Vector3.Up, b2, Vector3.Up, sideCol);
+            barAcc.Tri(a1, Vector3.Up, b2, Vector3.Up, a2, Vector3.Up, sideCol);
+        }
+        barAcc.SetMaterial(null);
+        res.BridgePolygons++;
     }
 
     // v0.45.0 (Ф10.2): диспетчеры outer-колец мультиполигонов —
