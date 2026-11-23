@@ -2501,6 +2501,31 @@ public partial class Main : Node3D
             (instRes.InstancedPropCount >= 3 && instRes.Poi.Count >= 2 && instRes.Vertices == 0)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф10.5 (v0.49): лежачие полицейские (traffic_calming)
+        var humpOsm = new OsmData();
+        humpOsm.Nodes.Add(new OsmNode
+        {
+            Id = 92001, Lat = 46.710, Lon = 38.210,
+            Tags = new Dictionary<string, string> { { "traffic_calming", "bump" } },
+        });
+        humpOsm.Nodes.Add(new OsmNode { Id = 92002, Lat = 46.711, Lon = 38.210 });
+        humpOsm.Ways.Add(new OsmWay
+        {
+            Id = 92100,
+            NodeIds = new long[] { 92001, 92002 },
+            Geometry = new[] { new[] { 46.710, 38.210 }, new[] { 46.711, 38.210 } },
+            Tags = new Dictionary<string, string> { { "highway", "residential" } },
+        });
+        humpOsm.Nodes.Add(new OsmNode
+        {
+            Id = 92003, Lat = 46.712, Lon = 38.212,
+            Tags = new Dictionary<string, string> { { "traffic_calming", "hump" } },
+        });
+        var humpRes = OsmMeshBuilder.Build(humpOsm, awGrid, awFrame);
+        CheckTag("Ф10.5: traffic_calming на дороге → хамп, вне дороги → скип",
+            (humpRes.HumpCount == 1 && humpRes.HumpSkipped == 1)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 

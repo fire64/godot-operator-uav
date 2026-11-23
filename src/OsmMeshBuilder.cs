@@ -48,6 +48,8 @@ public static class OsmMeshBuilder
         public int PlayEquipPlaced;              // v0.39: предметы площадок
         public int RestrictionCount;             // v0.47 (Ф10.4): знаков ограничений
         public int RestrictionSkipped;           // v0.47 (Ф10.4): скипнуто (via-way/нет текстуры)
+        public int HumpCount;                    // v0.49 (Ф10.5): лежачих полицейских
+        public int HumpSkipped;                  // v0.49 (Ф10.5): скипнуто (узел не на дороге)
         public int CanopyCount, PedAreaCount;
         public List<ChunkOut> BuildingChunks, RoadChunks, BarrierChunks;
         public int PowerPoleCount, PowerSpanCount;
@@ -82,6 +84,7 @@ public static class OsmMeshBuilder
             $"ёмк:{TankCount} power:{PowerCount} спец:{ServiceCount} " +
             $"POI:{PoiCount} (деревья:{TreeCount}, инвентарь площадок:{PlayEquipPlaced}) навесы:{CanopyCount} " +
             $"знаки-ограничений:{RestrictionCount} (скипнуто:{RestrictionSkipped}) " +
+            $"лежачих:{HumpCount} (скипнуто:{HumpSkipped}) " +
             $"площади:{PedAreaCount}, " +
             $"вершин OSM-мешей:{Vertices}" +
             (InstancedPropCount > 0 ? $" | инстансов-пропов:{InstancedPropCount} ({Poi.Count} групп)" : "") +
@@ -1426,6 +1429,10 @@ void fragment() {
                 (nb == "gate" || nb == "lift_gate" || nb == "bollard" ||
                  nb == "cycle_barrier" || nb == "block" ||
                  nb == "turnstile");
+            // v0.49 (Ф10.5): лежачие полицейские — точечные узлы на дорогах
+            bool isCalming = n.Tags.TryGetValue("traffic_calming", out string tcN) &&
+                (tcN == "bump" || tcN == "hump" || tcN == "cushion" ||
+                 tcN == "table" || tcN == "chicane" || tcN == "dip");
             bool isManMade = n.Tags.TryGetValue("man_made", out string mmN) &&
                 (mmN == "mast" || mmN == "crane" || mmN == "column" ||
                  mmN == "flagpole" || mmN == "chimney" || mmN == "tower" ||
@@ -1459,7 +1466,8 @@ void fragment() {
                  spN == "table_tennis");
             bool isAerowayNode = n.Tags.TryGetValue("aeroway", out string aeroN) &&
                 (aeroN == "helipad" || aeroN == "parking_position");
-            if (!isBarrier && !isManMade && !isPower && !isPoiTag && !isAerowayNode) continue;
+            if (!isBarrier && !isManMade && !isPower && !isPoiTag &&
+                !isAerowayNode && !isCalming) continue;
             var (nx, nz) = frame.ToWorld(n.Lat, n.Lon);
             // Ориентация: у дороги — створ поперёк, у забора — вдоль линии.
             Vector2 lineDir = Vector2.Right;
@@ -1490,6 +1498,22 @@ void fragment() {
                         acrossWay, grid, barAcc);
                     Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "barrier");
                     res.BarrierCount++;
+                }
+                else if (isCalming)
+                {
+                    // v0.49 (Ф10.5): лежачий полицейский — полоса поперёк
+                    // проезда; ширина и Lift — от дороги-владельца узла
+                    if (ownerWay.TryGetValue(n.Id, out OsmWay cw) &&
+                        cw.Tags != null && cw.Tags.ContainsKey("highway"))
+                    {
+                        EmitSpeedHump(rAcc, (float)nx, (float)nz, lineDir,
+                            grid, RoadSpec.Parse(cw.Tags, cw.Tags["highway"]));
+                        res.HumpCount++;
+                    }
+                    else
+                    {
+                        res.HumpSkipped++;
+                    }
                 }
                 else if (isManMade)
                 {
@@ -7416,6 +7440,27 @@ void fragment() {
     };
 
     /// <summary>«Зебра» на дороге: 6 полос поперёк пешеходного пути.</summary>
+    /// <summary>v0.49 (Ф10.5): лежачий полицейский — асфальтовая полоса
+    /// поперёк проезда во всю ширину дороги, верх на 0.09 м над полотном
+    /// (0.07–0.10 м по спеке), сверху белые поперечные штрихи.</summary>
+    private static void EmitSpeedHump(Acc acc, float x, float z,
+        Vector2 roadDir, TerrainData grid, RoadSpec.Spec spec)
+    {
+        var across = new Vector2(-roadDir.Y, roadDir.X);
+        acc.SetMaterial("roadsurface/asphalt");
+        EmitBar(grid, acc, x, z, across, spec.FullWidth * 0.5f, 0.8f,
+            spec.Lift - 0.04f, spec.Lift + 0.09f, spec.SurfaceColor);
+        acc.SetMaterial("roadsurface/markings");
+        var white = new Color(0.92f, 0.92f, 0.90f);
+        for (int k = -2; k <= 1; k++)
+        {
+            float off = k * 0.5f + 0.25f;   // 4 штриха вдоль оси дороги
+            EmitFlatQuad(acc, x + roadDir.X * off, z + roadDir.Y * off,
+                across, spec.FullWidth * 0.32f, 0.14f, grid, white,
+                spec.Lift + 0.10f);
+        }
+    }
+
     private static void EmitZebra(Acc acc, float x, float z, Vector2 lineDir,
         TerrainData grid)
     {
@@ -7432,14 +7477,15 @@ void fragment() {
     }
 
     private static void EmitFlatQuad(Acc acc, float cx, float cz, Vector2 dir,
-        float halfLen, float halfWid, TerrainData grid, Color col)
+        float halfLen, float halfWid, TerrainData grid, Color col,
+        float height = 0.07f)
     {
         var p = new Vector2(-dir.Y, dir.X);
         Vector3 V(float dx, float dz)
         {
             float wx = cx + dir.X * dx + p.X * dz;
             float wz = cz + dir.Y * dx + p.Y * dz;
-            return new Vector3(wx, grid.SampleClamped(wx, wz) + 0.07f, wz);
+            return new Vector3(wx, grid.SampleClamped(wx, wz) + height, wz);
         }
         var a = V(-halfLen, -halfWid);
         var b = V(-halfLen, halfWid);
