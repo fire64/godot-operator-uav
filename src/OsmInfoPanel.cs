@@ -22,7 +22,45 @@ public partial class OsmInfoPanel : PanelContainer
         ["water"] = "вода",
         ["landuse"] = "ландшафт",
         ["label"] = "подпись (place/peak)",
+        ["barrier"] = "барьер",
+        ["railway"] = "ж/д",
+        ["aeroway"] = "аэродром",
+        ["parking"] = "парковка",
+        ["poi"] = "объект (POI)",
+        ["man_made"] = "сооружение",
+        ["power"] = "энергетика",
+        ["tank"] = "резервуар",
     };
+
+    /// <summary>v0.50 (Ф10.10): извлекает структурированные поля для шапки
+    /// панели — адрес (addr:*), часы работы (opening_hours), телефон и сайт.</summary>
+    public static (string Address, string Hours, string Phone, string Website) ExtractDetails(
+        Dictionary<string, string> tags)
+    {
+        if (tags == null || tags.Count == 0)
+            return ("", "", "", "");
+
+        string street = tags.GetValueOrDefault("addr:street", "").Trim();
+        string house = tags.GetValueOrDefault("addr:housenumber", "").Trim();
+        string city = tags.GetValueOrDefault("addr:city", "").Trim();
+        string addr = "";
+        if (street.Length > 0 && house.Length > 0) addr = $"{street}, {house}";
+        else if (street.Length > 0) addr = street;
+        else if (house.Length > 0) addr = $"д. {house}";
+        if (city.Length > 0 && addr.Length > 0) addr = $"{city}, {addr}";
+
+        string hours = tags.GetValueOrDefault("opening_hours", "").Trim();
+        string phone = tags.GetValueOrDefault("phone", "").Trim();
+        if (phone.Length == 0) phone = tags.GetValueOrDefault("contact:phone", "").Trim();
+
+        string web = tags.GetValueOrDefault("website", "").Trim();
+        if (web.Length == 0) web = tags.GetValueOrDefault("contact:website", "").Trim();
+        if (web.Length > 0 && !web.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !web.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            web = "https://" + web;
+
+        return (addr, hours, phone, web);
+    }
 
     public OsmInfoPanel()
     {
@@ -88,10 +126,16 @@ public partial class OsmInfoPanel : PanelContainer
         _title.Text = $"{typeRu} · {r.Id}";
 
         string cat = CatRu.GetValueOrDefault(r.Category, r.Category);
-        _sub.Text = $"категория: {cat}" +
-                    (string.IsNullOrEmpty(r.Name) ? "" : $"\nимя: {r.Name}");
+        var (addr, hours, phone, web) = ExtractDetails(r.Tags);
+        var subLines = new List<string> { $"категория: {cat}" };
+        if (!string.IsNullOrEmpty(r.Name)) subLines.Add($"имя: {r.Name}");
+        if (!string.IsNullOrEmpty(addr)) subLines.Add($"адрес: {addr}");
+        if (!string.IsNullOrEmpty(hours)) subLines.Add($"часы работы: {hours}");
+        if (!string.IsNullOrEmpty(phone)) subLines.Add($"тел.: {phone}");
+        _sub.Text = string.Join("\n", subLines);
 
-        _url.Text = $"[url={r.Url}]{r.Url}[/url]";
+        _url.Text = $"[url={r.Url}]{r.Url}[/url]" +
+            (string.IsNullOrEmpty(web) ? "" : $"\nсайт: [url={web}]{Escape(web)}[/url]");
 
         var sb = new System.Text.StringBuilder();
         if (r.Tags is { Count: > 0 })

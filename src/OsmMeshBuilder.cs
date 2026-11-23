@@ -58,7 +58,7 @@ public static class OsmMeshBuilder
         public int RoadLampCount;                 // фонари lit=yes (v0.36)
         public List<PoiGroup> Poi = new();
         internal readonly Dictionary<string, PoiGroup> PoiMap = new();
-        public int InstancedPropCount;
+        public int InstancedPropCount, UndergroundHydrantCount, SeamarkCount, TactileCount, IslandCrossingCount;
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
         public int Bridges, PartialsClipped, PartialsDropped, TriFallbacks;
@@ -88,6 +88,8 @@ public static class OsmMeshBuilder
             $"площади:{PedAreaCount}, " +
             $"вершин OSM-мешей:{Vertices}" +
             (InstancedPropCount > 0 ? $" | инстансов-пропов:{InstancedPropCount} ({Poi.Count} групп)" : "") +
+            (UndergroundHydrantCount + SeamarkCount + TactileCount + IslandCrossingCount > 0
+                ? $" | ПГ-люк:{UndergroundHydrantCount} такт:{TactileCount} остр:{IslandCrossingCount} seamark:{SeamarkCount}" : "") +
             (PlinthSegs + LitWins + PhotoWins + FoamSegs + ShopfrontWins > 0
                 ? $" | цоколь:{PlinthSegs} горящих окон:{LitWins} фото-окон:{PhotoWins} витрин:{ShopfrontWins} пена:{FoamSegs}" : "");
     }
@@ -1466,8 +1468,11 @@ void fragment() {
                  spN == "table_tennis");
             bool isAerowayNode = n.Tags.TryGetValue("aeroway", out string aeroN) &&
                 (aeroN == "helipad" || aeroN == "parking_position");
+            bool isSeamark = n.Tags.TryGetValue("seamark:type", out string smType) &&
+                (smType is "buoy_lateral" or "beacon_lateral" or "buoy_cardinal"
+                    or "buoy_safe_water" or "light_minor" or "light_major");
             if (!isBarrier && !isManMade && !isPower && !isPoiTag &&
-                !isAerowayNode && !isCalming) continue;
+                !isAerowayNode && !isCalming && !isSeamark) continue;
             var (nx, nz) = frame.ToWorld(n.Lat, n.Lon);
             // Ориентация: у дороги — створ поперёк, у забора — вдоль линии.
             Vector2 lineDir = Vector2.Right;
@@ -1531,6 +1536,14 @@ void fragment() {
                     EmitPowerNode(pwN, (float)nx, (float)nz, grid, barAcc);
                     Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "power");
                     res.PowerCount++;
+                }
+                else if (isSeamark)
+                {
+                    int sSM = barAcc.VertCount;
+                    EmitSeamark(barAcc, (float)nx, (float)nz, n.Tags, grid);
+                    if (barAcc.VertCount > sSM)
+                        Record(res, barAcc, sSM, 4, "node", n.Id, n.Tags, "man_made");
+                    res.SeamarkCount++;
                 }
                 else if (isAerowayNode)
                 {
@@ -6941,9 +6954,21 @@ void fragment() {
     /// MultiMesh-конусов. Три силуэта: лиственное (шар), тополь (узкая
     /// колонна из 3 блобов), ель (ярусы, темнее). Листва — текстура
     /// leaves с vertex-color тонированием per-tree.</summary>
+    /// <summary>v0.50 (Ф10.6): парсинг diameter_crown (метры).</summary>
+    internal static float ParseCrownDiameter(Dictionary<string, string> tags)
+    {
+        if (tags == null || !tags.TryGetValue("diameter_crown", out string raw) ||
+            string.IsNullOrWhiteSpace(raw))
+            return 0f;
+        raw = raw.Trim().TrimEnd('m', 'м', 'M', 'М', ' ').Replace(',', '.');
+        return float.TryParse(raw, System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out float d) && d > 0.4f
+            ? Math.Clamp(d, 0.8f, 25f) : 0f;
+    }
+
     private static void AddTree(Acc acc, Result res, float x, float z,
         TerrainData grid, long seed, float extraLift = 0f,
-        int leafHint = 0, float heightHint = 0f)
+        int leafHint = 0, float heightHint = 0f, float crownDiam = 0f)
     {
         float gy = grid.SampleClamped(x, z) + extraLift;
         // v0.33 (Ф6): leaf_type/leaf_cycle из OSM — точный выбор кроны;
@@ -6961,14 +6986,18 @@ void fragment() {
         if (ObjLoader.Get(model) != null)
         {
             float mh = variant == 1 ? 12.5f : variant == 2 ? 10f : 8f;
+            float baseCrown = variant == 1 ? 3.2f : variant == 2 ? 4.2f : 5.5f;
             float s = heightHint > 0
                 ? Math.Clamp(heightHint / mh, 0.55f, 1.5f)
                 : 0.8f + 0.45f * Hash01(seed, 1);
+            float sxz = crownDiam > 0
+                ? Math.Clamp(crownDiam / baseCrown, 0.45f, 2.0f)
+                : s;
             var leaf = Color.FromHsv(0.26f + 0.10f * Hash01(seed, 5),
                 0.38f + 0.24f * Hash01(seed, 6),
                 0.70f + 0.22f * Hash01(seed, 7));
             var t = Transform3D.Identity
-                .Scaled(new Vector3(s, s * (0.9f + 0.2f * Hash01(seed, 4)), s))
+                .Scaled(new Vector3(sxz, s * (0.9f + 0.2f * Hash01(seed, 4)), sxz))
                 .Rotated(Vector3.Right, (Hash01(seed, 3) - 0.5f) * 0.12f)
                 .Rotated(Vector3.Up, Hash01(seed, 2) * MathF.Tau)
                 .Translated(new Vector3(x, gy - 0.05f, z));
@@ -7045,7 +7074,8 @@ void fragment() {
             else if (lt.Contains("broad") || lt.Contains("deciduous"))
                 leafHint = 1;
             AddTree(barAcc, res, x, z, grid, id,
-                gy - grid.SampleClamped(x, z), leafHint, TagHeight(tags));
+                gy - grid.SampleClamped(x, z), leafHint, TagHeight(tags),
+                ParseCrownDiameter(tags));
             res.TreeCount++;
             res.PoiCount++;
             return;
@@ -7142,6 +7172,18 @@ void fragment() {
         }
         if (tags.GetValueOrDefault("emergency") == "fire_hydrant")
         {
+            // v0.50 (Ф10.6): подземный гидрант → люк «ПГ» в уровне земли
+            if (tags.GetValueOrDefault("fire_hydrant:type") == "underground")
+            {
+                barAcc.SetMaterial("barriersurface/metal");
+                EmitCylinder(barAcc, x, z, 0.36f, 0.36f, gy - 0.02f, gy + 0.05f,
+                    new Color(0.22f, 0.23f, 0.25f), 10);
+                EmitCylinder(barAcc, x, z, 0.24f, 0.24f, gy + 0.04f, gy + 0.07f,
+                    new Color(0.75f, 0.16f, 0.14f), 10);
+                res.UndergroundHydrantCount++;
+                res.PoiCount++;
+                return;
+            }
             // v0.40 (Ф8): гидрант из OBJ; фолбэк — красный цилиндр
             if (ObjLoader.Get("infra/hydrant") != null)
             {
@@ -7199,7 +7241,11 @@ void fragment() {
         }
         if (hw == "crossing")
         {
-            EmitZebra(rAcc, x, z, lineDir, grid);
+            bool tactile = tags.GetValueOrDefault("tactile_paving") is "yes" or "contrasted" or "primitive";
+            bool island = tags.GetValueOrDefault("crossing:island") is "yes" or "true" or "1";
+            if (tactile) res.TactileCount++;
+            if (island) res.IslandCrossingCount++;
+            EmitZebra(rAcc, x, z, lineDir, grid, tactile, island);
             // v0.40 (Ф8): знак перехода на тротуаре (или светофор на
             // оборудованном переходе); тротуар — вдоль пешеходной линии
             var road2 = new Vector2(-lineDir.Y, lineDir.X);
@@ -7462,17 +7508,80 @@ void fragment() {
     }
 
     private static void EmitZebra(Acc acc, float x, float z, Vector2 lineDir,
-        TerrainData grid)
+        TerrainData grid, bool tactile = false, bool hasIsland = false)
     {
         acc.SetMaterial("roadsurface/markings");
         var white = new Color(0.92f, 0.92f, 0.90f);
         var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
         var roadDir = new Vector2(-dir.Y, dir.X);
-        for (int k = -3; k <= 2; k++)
+        if (hasIsland)
         {
-            float off = k * 0.62f;
-            EmitFlatQuad(acc, x + dir.X * off, z + dir.Y * off, roadDir,
-                2.0f, 0.25f, grid, white);
+            // v0.50 (Ф10.6): зебра с разрывом и островком безопасности в центре
+            for (int k = -4; k <= -2; k++)
+            {
+                float off = k * 0.65f - 0.55f;
+                EmitFlatQuad(acc, x + dir.X * off, z + dir.Y * off, roadDir,
+                    2.0f, 0.25f, grid, white);
+            }
+            for (int k = 2; k <= 4; k++)
+            {
+                float off = k * 0.65f + 0.55f;
+                EmitFlatQuad(acc, x + dir.X * off, z + dir.Y * off, roadDir,
+                    2.0f, 0.25f, grid, white);
+            }
+            acc.SetMaterial("roadsurface/concrete");
+            EmitBar(grid, acc, x, z, roadDir, 2.3f, 0.85f, 0.02f, 0.18f,
+                new Color(0.76f, 0.76f, 0.74f));
+        }
+        else
+        {
+            for (int k = -3; k <= 2; k++)
+            {
+                float off = k * 0.62f;
+                EmitFlatQuad(acc, x + dir.X * off, z + dir.Y * off, roadDir,
+                    2.0f, 0.25f, grid, white);
+            }
+        }
+        // v0.50 (Ф10.6): тактильная плитка — жёлтая полоса 1×2.5 м перед зеброй
+        if (tactile)
+        {
+            acc.SetMaterial(null);
+            var yellow = new Color(0.96f, 0.80f, 0.12f);
+            float approach = hasIsland ? 3.9f : 2.75f;
+            EmitFlatQuad(acc, x + dir.X * approach, z + dir.Y * approach,
+                roadDir, 1.25f, 0.50f, grid, yellow, 0.085f);
+            EmitFlatQuad(acc, x - dir.X * approach, z - dir.Y * approach,
+                roadDir, 1.25f, 0.50f, grid, yellow, 0.085f);
+        }
+    }
+
+    /// <summary>v0.50 (Ф10.6): навигационные знаки seamark — буи lateral/cardinal
+    /// и портовые огни light_minor/major.</summary>
+    private static void EmitSeamark(Acc acc, float x, float z,
+        Dictionary<string, string> tags, TerrainData grid)
+    {
+        float gy = MathF.Max(grid.SampleClamped(x, z), SeaLevelY);
+        string st = tags.GetValueOrDefault("seamark:type", "");
+        string colStr = (tags.GetValueOrDefault("seamark:buoy_lateral:colour")
+            ?? tags.GetValueOrDefault("seamark:beacon_lateral:colour")
+            ?? tags.GetValueOrDefault("seamark:light:colour") ?? "").ToLowerInvariant();
+        Color bodyCol = colStr.Contains("red") ? new Color(0.84f, 0.16f, 0.14f)
+            : colStr.Contains("green") ? new Color(0.14f, 0.64f, 0.24f)
+            : colStr.Contains("yellow") ? new Color(0.92f, 0.78f, 0.12f)
+            : new Color(0.88f, 0.88f, 0.86f);
+        acc.SetMaterial("barriersurface/metal");
+        if (st.StartsWith("buoy"))
+        {
+            EmitCylinder(acc, x, z, 0.95f, 0.75f, gy - 0.1f, gy + 0.65f, bodyCol, 10);
+            EmitCylinder(acc, x, z, 0.45f, 0.14f, gy + 0.65f, gy + 2.3f, bodyCol, 8);
+            EmitCylinder(acc, x, z, 0.18f, 0.18f, gy + 2.3f, gy + 2.65f,
+                new Color(1f, 0.95f, 0.70f), 8);
+        }
+        else
+        {
+            EmitCylinder(acc, x, z, 0.35f, 0.22f, gy - 0.1f, gy + 4.2f, bodyCol, 8);
+            EmitCylinder(acc, x, z, 0.28f, 0.28f, gy + 4.2f, gy + 4.8f,
+                new Color(1f, 0.90f, 0.55f), 8);
         }
     }
 

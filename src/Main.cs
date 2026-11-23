@@ -1183,8 +1183,40 @@ public partial class Main : Node3D
         street.Sort((a, b) => a.Prio.CompareTo(b.Prio));
         if (street.Count > 48) street.RemoveRange(48, street.Count - 48);
 
+        // --- Ф10.6 (v0.50): inscription Label3D на мемориалах и стелах ---
+        var insc = new List<(string Text, double Lat, double Lon)>();
+        foreach (OsmNode n in osm.Nodes)
+        {
+            if (n.Tags == null || !n.Tags.TryGetValue("inscription", out string ins) ||
+                string.IsNullOrWhiteSpace(ins))
+                continue;
+            if (!n.Tags.ContainsKey("historic") && !n.Tags.ContainsKey("memorial") &&
+                n.Tags.GetValueOrDefault("tourism") != "artwork")
+                continue;
+            string txt = ins.Trim().Replace("\n", " ");
+            if (txt.Length > 42) txt = txt[..41] + "…";
+            insc.Add((txt, n.Lat, n.Lon));
+            if (insc.Count >= 40) break;
+        }
+
         var parent = new Node3D { Name = "osm_labels" };
         AddChild(parent);
+        foreach (var insItem in insc)
+        {
+            var (ix, iz) = frame.ToWorld(insItem.Lat, insItem.Lon);
+            float iy = grid.SampleClamped(ix, iz) + 4.2f;
+            parent.AddChild(new Label3D
+            {
+                Text = insItem.Text,
+                Position = new Vector3(ix, iy, iz),
+                PixelSize = 0.015f,
+                FontSize = 36,
+                OutlineSize = 8,
+                Modulate = new Color(1.0f, 0.96f, 0.82f),
+                OutlineModulate = new Color(0, 0, 0, 0.9f),
+                Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
+            });
+        }
         foreach (var c in cands)
         {
             var (x, z) = frame.ToWorld(c.Lat, c.Lon);
@@ -2525,6 +2557,67 @@ public partial class Main : Node3D
         CheckTag("Ф10.5: traffic_calming на дороге → хамп, вне дороги → скип",
             (humpRes.HumpCount == 1 && humpRes.HumpSkipped == 1)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // Ф10.6 + Ф10.10 (v0.50): пачка точности + UI-слой данных OsmInfoPanel
+        float cd = OsmMeshBuilder.ParseCrownDiameter(
+            new Dictionary<string, string> { { "diameter_crown", "8.5 m" } });
+        CheckTag("Ф10.6: ParseCrownDiameter '8.5 m' → 8.5",
+            MathF.Abs(cd - 8.5f) < 0.01f ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        var accOsm = new OsmData();
+        accOsm.Nodes.Add(new OsmNode
+        {
+            Id = 92001, Lat = 46.705, Lon = 38.208,
+            Tags = new Dictionary<string, string>
+            {
+                { "emergency", "fire_hydrant" }, { "fire_hydrant:type", "underground" },
+            },
+        });
+        accOsm.Nodes.Add(new OsmNode
+        {
+            Id = 92002, Lat = 46.7052, Lon = 38.2082,
+            Tags = new Dictionary<string, string>
+            {
+                { "highway", "crossing" }, { "tactile_paving", "yes" }, { "crossing:island", "yes" },
+            },
+        });
+        accOsm.Nodes.Add(new OsmNode
+        {
+            Id = 92003, Lat = 46.7054, Lon = 38.2084,
+            Tags = new Dictionary<string, string>
+            {
+                { "seamark:type", "buoy_lateral" }, { "seamark:buoy_lateral:colour", "red" },
+            },
+        });
+        var accRes = OsmMeshBuilder.Build(accOsm, awGrid, awFrame);
+        CheckTag("Ф10.6: подземный гидрант (ПГ-люк) считается и строится",
+            accRes.UndergroundHydrantCount == 1 ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        CheckTag("Ф10.6: переход с tactile_paving + crossing:island",
+            (accRes.TactileCount == 1 && accRes.IslandCrossingCount == 1)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        CheckTag("Ф10.6: seamark буй lateral строится",
+            accRes.SeamarkCount == 1 ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        var det = OsmInfoPanel.ExtractDetails(new Dictionary<string, string>
+        {
+            { "addr:city", "Ейск" }, { "addr:street", "ул. Ленина" },
+            { "addr:housenumber", "42" }, { "opening_hours", "Mo-Fr 09:00-18:00" },
+            { "contact:phone", "+7 86132 2-00-00" }, { "website", "yeysk.example.ru" },
+        });
+        CheckTag("Ф10.10: OsmInfoPanel.ExtractDetails (адрес + часы + телефон + https)",
+            (det.Address == "Ейск, ул. Ленина, 42" &&
+             det.Hours == "Mo-Fr 09:00-18:00" &&
+             det.Phone == "+7 86132 2-00-00" &&
+             det.Website == "https://yeysk.example.ru")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        var detEmpty = OsmInfoPanel.ExtractDetails(new Dictionary<string, string> { { "building", "yes" } });
+        CheckTag("Ф10.10: OsmInfoPanel.ExtractDetails пустой на голом building=yes",
+            (detEmpty.Address == "" && detEmpty.Hours == "" && detEmpty.Phone == "" && detEmpty.Website == "")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
 
         return fails;
     }
