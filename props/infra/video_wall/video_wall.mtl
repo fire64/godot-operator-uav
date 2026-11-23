@@ -1,0 +1,17 @@
+# Material library for infra/video_wall
+
+newmtl frame
+Ka 0.0540 0.0600 0.0720
+Kd 0.1800 0.2000 0.2400
+Ks 0.4500 0.4500 0.5000
+Ns 70.0
+d 1.0000
+
+newmtl screen
+Ka 0.2940 0.2940 0.2940
+Kd 0.9800 0.9800 0.9800
+Ks 0.6000 0.6000 0.6500
+Ns 90.0
+d 1.0000
+map_Kd video_screen.png
+

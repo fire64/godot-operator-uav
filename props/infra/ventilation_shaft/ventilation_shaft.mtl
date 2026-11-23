@@ -1,0 +1,16 @@
+# Material library for infra/ventilation_shaft
+
+newmtl base
+Ka 0.1920 0.1860 0.1800
+Kd 0.6400 0.6200 0.6000
+Ks 0.1400 0.1400 0.1400
+Ns 20.0
+d 1.0000
+
+newmtl louvers
+Ka 0.1020 0.1140 0.1260
+Kd 0.3400 0.3800 0.4200
+Ks 0.4500 0.4500 0.5000
+Ns 65.0
+d 1.0000
+

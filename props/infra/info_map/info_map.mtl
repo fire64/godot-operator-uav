@@ -1,0 +1,17 @@
+# Material library for infra/info_map
+
+newmtl frame
+Ka 0.0600 0.0660 0.0780
+Kd 0.2000 0.2200 0.2600
+Ks 0.4500 0.4500 0.4800
+Ns 65.0
+d 1.0000
+
+newmtl screen
+Ka 0.2880 0.2880 0.2880
+Kd 0.9600 0.9600 0.9600
+Ks 0.5500 0.5500 0.5800
+Ns 85.0
+d 1.0000
+map_Kd map_screen.png
+
