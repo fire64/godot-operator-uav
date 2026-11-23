@@ -139,100 +139,124 @@ public partial class Main : Node3D
         terrainFetcher.Progress += OnProgress;
         satFetcher.Progress += OnProgress;
 
-        // --- 1. Тайлы высот ---
+        // --- 1. Тайлы высот (11.6: при GOR_SCENE_LOAD с терраином в кеш-сцене
+        //     весь fetch/склейка/билд пропускаются — экономия сети и RAM) ---
         int cx = LonToTileX(_centerLon, _terrainZoom);
         int cy = LatToTileY(_centerLat, _terrainZoom);
         int tx0 = cx - _terrainRadius, tx1 = cx + _terrainRadius;
         int ty0 = cy - _terrainRadius, ty1 = cy + _terrainRadius;
         int colsT = tx1 - tx0 + 1, rowsT = ty1 - ty0 + 1;
 
-        var terrainCoords = new List<(int z, int x, int y)>(colsT * rowsT);
-        for (int y = ty0; y <= ty1; y++)
-            for (int x = tx0; x <= tx1; x++)
-                terrainCoords.Add((_terrainZoom, x, y));
-
-        SetStatus($"Загрузка terrain-rgb: 0/{terrainCoords.Count}");
-        long t0 = sw.ElapsedMilliseconds;
-        byte[][] terrainTiles = await terrainFetcher.GetTilesAsync(TileFetcher.TerrainUrl, terrainCoords);
-        GD.Print($"[1] terrain-тайлы {CountNotNull(terrainTiles)}/{terrainTiles.Length} " +
-                 $"за {sw.ElapsedMilliseconds - t0} мс");
-        if (CountNotNull(terrainTiles) == 0)
-            throw new Exception("Ни один terrain-тайл не загружен — проверьте токены/сеть");
-
-        // --- 2. Сетка высот ---
-        t0 = sw.ElapsedMilliseconds;
-        TerrainData grid = TerrainData.BuildGrid(
-            terrainTiles, colsT, rowsT, _terrainZoom, _centerLat, _meshResolution, _heightScale);
-        GD.Print($"[2] сетка {grid.W}x{grid.H}, шаг {grid.StepX:F1} м, " +
-                 $"высоты {grid.MinH:F0}..{grid.MaxH:F0} м ({sw.ElapsedMilliseconds - t0} мс)");
-
-        // --- 3. Гео-границы ландшафта ---
+        // --- 3. Гео-границы ландшафта (чистая математика — до fetch) ---
         double west = TileXToLon(tx0, _terrainZoom);
         double east = TileXToLon(tx1 + 1, _terrainZoom);
         double north = TileYToLat(ty0, _terrainZoom);
         double south = TileYToLat(ty1 + 1, _terrainZoom);
         GD.Print($"[3] bbox: N {north:F5}, S {south:F5}, W {west:F5}, E {east:F5}");
 
-        // --- 4/5. Спутник ИЛИ тайловая трава (GOR_TERRAIN=texture, v0.21) ---
         Texture2D terrainTexture;
         bool terrainTriplanar = false;
         Image satStitched = null;           // для дебаг-превью (шаг 7)
+        Image satFinal = null;              // 11.6: финальная текстура для кеша
+        string terrMode = _terrain == "texture" ? "texture" : "satellite";
         int satSx0 = 0, satSy0 = 0, satTilePx = 0;
-        if (_terrain == "texture")
+        long t0 = sw.ElapsedMilliseconds;
+        TerrainData grid = null;
+        ArrayMesh mesh = null;
+        if (SceneLoadDir.Length > 0 &&
+            TryLoadTerrainCache(SceneLoadDir, out mesh, out terrainTexture,
+                out grid, out terrMode))
         {
-            // Бесшовная трава вместо спутникового снимка: загрузка
-            // спутника пропускается (экономия тайлов и времени старта).
-            terrainTexture =
-                GD.Load<Texture2D>("res://materials/terrain/grass.png");
-            terrainTriplanar = true;
-            GD.Print("[4-5] терраин: тайловая трава (GOR_TERRAIN=texture), " +
-                     "спутник пропущен");
+            terrainTriplanar = terrMode == "texture";
+            GD.Print($"[1-6] терраин из кеша {SceneLoadDir}: сетка " +
+                     $"{grid.W}x{grid.H}, режим {terrMode} — fetch и склейка " +
+                     "пропущены (11.6)");
         }
         else
         {
-            int sx0 = LonToTileX(west, _satelliteZoom);
-            int sx1 = LonToTileX(east - EpsDeg, _satelliteZoom);
-            int sy0 = LatToTileY(north, _satelliteZoom);
-            int sy1 = LatToTileY(south + EpsDeg, _satelliteZoom);
-            int colsS = sx1 - sx0 + 1, rowsS = sy1 - sy0 + 1;
+            if (SceneLoadDir.Length > 0)
+                GD.Print("[1-6] терраина в кеш-сцене нет (кеш v1?) — " +
+                         "fetch как обычно");
 
-            var satCoords = new List<(int z, int x, int y)>(colsS * rowsS);
-            for (int y = sy0; y <= sy1; y++)
-                for (int x = sx0; x <= sx1; x++)
-                    satCoords.Add((_satelliteZoom, x, y));
+            var terrainCoords = new List<(int z, int x, int y)>(colsT * rowsT);
+            for (int y = ty0; y <= ty1; y++)
+                for (int x = tx0; x <= tx1; x++)
+                    terrainCoords.Add((_terrainZoom, x, y));
 
-            SetStatus($"Загрузка спутника: 0/{satCoords.Count}");
+            SetStatus($"Загрузка terrain-rgb: 0/{terrainCoords.Count}");
             t0 = sw.ElapsedMilliseconds;
-            byte[][] satTiles = await satFetcher.GetTilesAsync(TileFetcher.SatelliteUrl, satCoords);
-            int satOk = CountNotNull(satTiles);
-            GD.Print($"[4] satellite-тайлы {satOk}/{satTiles.Length} за {sw.ElapsedMilliseconds - t0} мс");
-            if (satOk == 0)
-                throw new Exception("Ни один спутниковый тайл не загружен — проверьте токены/сеть");
+            byte[][] terrainTiles = await terrainFetcher.GetTilesAsync(TileFetcher.TerrainUrl, terrainCoords);
+            GD.Print($"[1] terrain-тайлы {CountNotNull(terrainTiles)}/{terrainTiles.Length} " +
+                     $"за {sw.ElapsedMilliseconds - t0} мс");
+            if (CountNotNull(terrainTiles) == 0)
+                throw new Exception("Ни один terrain-тайл не загружен — проверьте токены/сеть");
 
-            // --- 5. Склейка + обрезка точно по bbox + текстура ---
+            // --- 2. Сетка высот ---
             t0 = sw.ElapsedMilliseconds;
-            (Image stitched, int failed, int tilePx) = SatelliteStitcher.Stitch(satTiles, colsS, rowsS);
-            GD.Print($"[5] склейка {colsS}x{rowsS} тайлов по {tilePx}px, " +
-                     $"пропущено {failed} ({sw.ElapsedMilliseconds - t0} мс)");
+            grid = TerrainData.BuildGrid(
+                terrainTiles, colsT, rowsT, _terrainZoom, _centerLat, _meshResolution, _heightScale);
+            GD.Print($"[2] сетка {grid.W}x{grid.H}, шаг {grid.StepX:F1} м, " +
+                     $"высоты {grid.MinH:F0}..{grid.MaxH:F0} м ({sw.ElapsedMilliseconds - t0} мс)");
 
-            Image cropped = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
-            satStitched = stitched;
-            satSx0 = sx0;
-            satSy0 = sy0;
-            satTilePx = tilePx;
-            cropped.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
-            if (_mipmaps)
-                cropped.GenerateMipmaps();
-            terrainTexture = ImageTexture.CreateFromImage(cropped);
-            GD.Print($"[5] текстура {_textureSize}x{_textureSize} готова");
+            // --- 4/5. Спутник ИЛИ тайловая трава (GOR_TERRAIN=texture, v0.21) ---
+            if (_terrain == "texture")
+            {
+                // Бесшовная трава вместо спутникового снимка: загрузка
+                // спутника пропускается (экономия тайлов и времени старта).
+                terrainTexture =
+                    GD.Load<Texture2D>("res://materials/terrain/grass.png");
+                terrainTriplanar = true;
+                GD.Print("[4-5] терраин: тайловая трава (GOR_TERRAIN=texture), " +
+                         "спутник пропущен");
+            }
+            else
+            {
+                int sx0 = LonToTileX(west, _satelliteZoom);
+                int sx1 = LonToTileX(east - EpsDeg, _satelliteZoom);
+                int sy0 = LatToTileY(north, _satelliteZoom);
+                int sy1 = LatToTileY(south + EpsDeg, _satelliteZoom);
+                int colsS = sx1 - sx0 + 1, rowsS = sy1 - sy0 + 1;
+
+                var satCoords = new List<(int z, int x, int y)>(colsS * rowsS);
+                for (int y = sy0; y <= sy1; y++)
+                    for (int x = sx0; x <= sx1; x++)
+                        satCoords.Add((_satelliteZoom, x, y));
+
+                SetStatus($"Загрузка спутника: 0/{satCoords.Count}");
+                t0 = sw.ElapsedMilliseconds;
+                byte[][] satTiles = await satFetcher.GetTilesAsync(TileFetcher.SatelliteUrl, satCoords);
+                int satOk = CountNotNull(satTiles);
+                GD.Print($"[4] satellite-тайлы {satOk}/{satTiles.Length} за {sw.ElapsedMilliseconds - t0} мс");
+                if (satOk == 0)
+                    throw new Exception("Ни один спутниковый тайл не загружен — проверьте токены/сеть");
+
+                // --- 5. Склейка + обрезка точно по bbox + текстура ---
+                t0 = sw.ElapsedMilliseconds;
+                (Image stitched, int failed, int tilePx) = SatelliteStitcher.Stitch(satTiles, colsS, rowsS);
+                GD.Print($"[5] склейка {colsS}x{rowsS} тайлов по {tilePx}px, " +
+                         $"пропущено {failed} ({sw.ElapsedMilliseconds - t0} мс)");
+
+                Image cropped = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
+                satStitched = stitched;
+                satSx0 = sx0;
+                satSy0 = sy0;
+                satTilePx = tilePx;
+                cropped.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
+                if (SceneSaveDir.Length > 0)
+                    satFinal = (Image)cropped.Duplicate(); // до mipmaps, для кеша 11.6
+                if (_mipmaps)
+                    cropped.GenerateMipmaps();
+                terrainTexture = ImageTexture.CreateFromImage(cropped);
+                GD.Print($"[5] текстура {_textureSize}x{_textureSize} готова");
+            }
+
+            // --- 6. Меш и материал ---
+            t0 = sw.ElapsedMilliseconds;
+            mesh = MeshBuilder.Build(grid);
+            GD.Print($"[6] меш: {grid.W * grid.H} вершин, {(grid.W - 1) * (grid.H - 1) * 2} треугольников " +
+                     $"({sw.ElapsedMilliseconds - t0} мс) [{EnvS("GOR_BUILDER", "arrays")}]");
+            GD.Print($"[chk] {MeshBuilder.CheckArrays(grid)} surface_aabb={mesh.GetAabb().Size}");
         }
-
-        // --- 6. Меш и материал ---
-        t0 = sw.ElapsedMilliseconds;
-        ArrayMesh mesh = MeshBuilder.Build(grid);
-        GD.Print($"[6] меш: {grid.W * grid.H} вершин, {(grid.W - 1) * (grid.H - 1) * 2} треугольников " +
-                 $"({sw.ElapsedMilliseconds - t0} мс) [{EnvS("GOR_BUILDER", "arrays")}]");
-        GD.Print($"[chk] {MeshBuilder.CheckArrays(grid)} surface_aabb={mesh.GetAabb().Size}");
 
         var material = new StandardMaterial3D
         {
@@ -437,7 +461,10 @@ public partial class Main : Node3D
 
         // Ф5.2: сохранение сцены; Ф5.3: ночные источники света у фонарей.
         if (SceneSaveDir.Length > 0 && osmMeshes != null)
-            SaveSceneCache(SceneSaveDir, osmMeshes);
+        {
+            var terrainMeta = SaveTerrainCache(SceneSaveDir, mesh, satFinal, grid, terrMode);
+            SaveSceneCache(SceneSaveDir, osmMeshes, terrainMeta);
+        }
         if (Night)
         {
             var lampPos = sceneLoaded
@@ -2882,7 +2909,141 @@ public partial class Main : Node3D
 
     /// <summary>Сохранение сцены (Ф5.2): меши узлов osm_*, POI-мультимеши,
     /// подписи, позиции фонарей → meta.json + .res ресурсы Godot.</summary>
-    private void SaveSceneCache(string dir, OsmMeshBuilder.Result res)
+    /// <summary>11.6: сохранение терраина в кеш-сцену — меш (terrain.res),
+    /// сетка высот (terrain_grid.bin, W*H float) и финальная спутниковая
+    /// текстура (satellite.png). Возвращает секцию для meta.json или null
+    /// при ошибке (кеш останется v1 — загрузка отработает как раньше).</summary>
+    private Dictionary<string, object> SaveTerrainCache(
+        string dir, ArrayMesh mesh, Image satImg, TerrainData grid,
+        string mode)
+    {
+        try
+        {
+            Directory.CreateDirectory(ProjectSettings.GlobalizePath(dir));
+            var meshCopy = mesh.Duplicate(true) as ArrayMesh;
+            if (meshCopy == null ||
+                ResourceSaver.Save(meshCopy, $"{dir}/terrain.res") != Error.Ok)
+            {
+                GD.Print("[7] save terrain.res: ошибка ResourceSaver");
+                return null;
+            }
+            using (var bw = new BinaryWriter(File.OpenWrite(
+                ProjectSettings.GlobalizePath($"{dir}/terrain_grid.bin"))))
+            {
+                bw.Write(grid.W);
+                bw.Write(grid.H);
+                bw.Write(grid.StepX);
+                bw.Write(grid.StepZ);
+                bw.Write(grid.MinH);
+                bw.Write(grid.MaxH);
+                foreach (float h in grid.Heights)
+                    bw.Write(h);
+            }
+            var section = new Dictionary<string, object>
+            {
+                ["mesh"] = "terrain.res",
+                ["grid"] = "terrain_grid.bin",
+                ["mode"] = mode,
+                ["w"] = (double)grid.W,
+                ["h"] = (double)grid.H,
+            };
+            if (mode != "texture" && satImg != null)
+            {
+                satImg.SavePng(ProjectSettings.GlobalizePath(
+                    $"{dir}/satellite.png"));
+                section["texture"] = "satellite.png";
+            }
+            return section;
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[7] кеш терраина: ошибка сохранения — {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>11.6: загрузка терраина из кеш-сцены (GOR_SCENE_LOAD) —
+    /// скип сетевого fetch высот и спутника, склейки и билда меша.
+    /// false — терраина в кеше нет (кеш v1), вызывающий код fetch'ит сам.</summary>
+    private bool TryLoadTerrainCache(string dir, out ArrayMesh mesh,
+        out Texture2D tex, out TerrainData grid, out string mode)
+    {
+        mesh = null;
+        tex = null;
+        grid = null;
+        mode = "satellite";
+        try
+        {
+            string metaPath = ProjectSettings.GlobalizePath($"{dir}/meta.json");
+            if (!File.Exists(metaPath))
+                return false;
+            var meta = JsonDocument.Parse(File.ReadAllText(metaPath))
+                .RootElement;
+            if (!meta.TryGetProperty("terrain", out var tr) ||
+                tr.ValueKind != JsonValueKind.Object)
+                return false; // кеш v1 без секции терраина
+            string meshFile = tr.GetProperty("mesh").GetString() ?? "";
+            string gridFile = tr.GetProperty("grid").GetString() ?? "";
+            if (tr.TryGetProperty("mode", out var m))
+                mode = m.GetString() ?? "satellite";
+            if (!File.Exists(ProjectSettings.GlobalizePath(
+                    $"{dir}/{meshFile}")) ||
+                !File.Exists(ProjectSettings.GlobalizePath(
+                    $"{dir}/{gridFile}")))
+                return false;
+            mesh = ResourceLoader.Load<ArrayMesh>(
+                $"{dir}/{meshFile}");
+            if (mesh == null)
+                return false;
+            using (var br = new BinaryReader(File.OpenRead(
+                ProjectSettings.GlobalizePath($"{dir}/{gridFile}"))))
+            {
+                int w = br.ReadInt32();
+                int h = br.ReadInt32();
+                var g = new TerrainData
+                {
+                    W = w,
+                    H = h,
+                    StepX = br.ReadSingle(),
+                    StepZ = br.ReadSingle(),
+                    MinH = br.ReadSingle(),
+                    MaxH = br.ReadSingle(),
+                };
+                var hs = new float[w * h];
+                for (int i = 0; i < hs.Length; i++)
+                    hs[i] = br.ReadSingle();
+                g.Heights = hs;
+                grid = g;
+            }
+            if (mode == "texture")
+            {
+                tex = GD.Load<Texture2D>(
+                    "res://materials/terrain/grass.png");
+                return tex != null;
+            }
+            if (!tr.TryGetProperty("texture", out var t))
+                return false; // сетка/меш есть, текстуры нет — редкий кейс
+            string texFile = t.GetString() ?? "";
+            var img = Image.LoadFromFile(
+                ProjectSettings.GlobalizePath($"{dir}/{texFile}"));
+            if (img == null)
+                return false;
+            img.Resize(_textureSize, _textureSize,
+                Image.Interpolation.Lanczos);
+            if (_mipmaps)
+                img.GenerateMipmaps();
+            tex = ImageTexture.CreateFromImage(img);
+            return tex != null;
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[1-6] терраин из кеша: ошибка — {ex.Message}");
+            return false;
+        }
+    }
+
+    private void SaveSceneCache(string dir, OsmMeshBuilder.Result res,
+        Dictionary<string, object> terrainMeta = null)
     {
         try
         {
@@ -2988,6 +3149,8 @@ public partial class Main : Node3D
                 ["lamps"] = lampsArr,
                 ["chimneys"] = chimArr,
             };
+            if (terrainMeta != null) // 11.6: секция терраина (mesh/grid/texture)
+                meta["terrain"] = terrainMeta;
             File.WriteAllText($"{g}/meta.json",
                 JsonSerializer.Serialize(meta));
             long bytes = new DirectoryInfo(g).EnumerateFiles()
