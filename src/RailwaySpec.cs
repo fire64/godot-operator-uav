@@ -9,7 +9,7 @@ using Godot;
 /// </summary>
 public static class RailwaySpec
 {
-    public enum Kind { Rail, Miniature, Disused, Platform, Turntable, Unknown }
+    public enum Kind { Rail, Miniature, Disused, Platform, Turntable, Ignore, Unknown }
 
     public sealed class Spec
     {
@@ -53,8 +53,23 @@ public static class RailwaySpec
                 sp.RailRise = 0.06f;
                 break;
             case "disused":
+            case "abandoned":
                 sp.Kind = Kind.Disused;   // насыпь без рельсов, заросшая
                 sp.BallastHalf = 1.4f;
+                break;
+            case "subway":
+                // v0.51 (Ф11.2): подземное метро (tunnel=yes или layer<0) — тихо игнорим;
+                // наземные/эстакадные участки (метромост) — рендерим как ЖД.
+                bool isUnderground =
+                    tags.GetValueOrDefault("tunnel") is "yes" or "true" or "1" ||
+                    (int.TryParse((tags.GetValueOrDefault("layer") ?? "0").Split(';')[0], out int lay) && lay < 0);
+                sp.Kind = isUnderground ? Kind.Ignore : Kind.Rail;
+                break;
+            case "proposed":
+            case "construction":
+            case "radio":
+            case "ventilation_shaft":
+                sp.Kind = Kind.Ignore;
                 break;
             case "platform":
                 sp.Kind = Kind.Platform;

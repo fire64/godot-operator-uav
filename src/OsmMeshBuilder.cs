@@ -1024,7 +1024,11 @@ void fragment() {
                 // контактная сеть по railway:electrified; платформы и
                 // поворотный круг — плоские полигоны бетона.
                 var rsp = RailwaySpec.Parse(w.Tags);
-                if (rsp.Kind == RailwaySpec.Kind.Unknown)
+                if (rsp.Kind == RailwaySpec.Kind.Ignore)
+                {
+                    // Подземное метро / планируемые / технические ЖД — тихо пропускаем
+                }
+                else if (rsp.Kind == RailwaySpec.Kind.Unknown)
                 {
                     NotImplementedLog.Skip($"жд '{rw}': тип не поддержан");
                 }
@@ -1440,7 +1444,7 @@ void fragment() {
                  mmN == "flagpole" || mmN == "chimney" || mmN == "tower" ||
                  mmN == "lighthouse" || mmN == "antenna" || mmN == "beacon" ||
                  mmN == "storage_tank" || mmN == "water_tower" ||
-                 mmN == "surveillance" || mmN == "cross");
+                 mmN == "surveillance" || mmN == "street_cabinet" || mmN == "cross");
             bool isPower = n.Tags.TryGetValue("power", out string pwN) &&
                 (pwN == "transformer" || pwN == "substation");
             bool isPoiTag = n.Tags.ContainsKey("amenity") ||
@@ -1454,7 +1458,7 @@ void fragment() {
                  (hwN == "crossing" || hwN == "street_lamp" ||
                   hwN == "bus_stop" || hwN == "traffic_signals" ||
                   hwN == "give_way" || hwN == "stop" ||
-                  hwN == "speed_camera")) ||
+                  hwN == "speed_camera" || hwN == "traffic_signals" || hwN == "give_way" || hwN == "stop")) ||
                 (n.Tags.TryGetValue("railway", out string rwN) &&
                  (rwN == "level_crossing" || rwN == "buffer_stop")) ||
                 (n.Tags.TryGetValue("advertising", out string adN) &&
@@ -2624,10 +2628,14 @@ void fragment() {
         Vector3 h = b0 - a0; h.Y = 0;
         float L = h.Length();
         if (L < 3.0f) return;
+        float wallH = topY - bottomY;
         int floors = Math.Max(1,
-            (int)MathF.Round((topY - bottomY) / MathF.Max(floorH, 2.4f)));
-        int rows = Math.Clamp(floors - 1, 1, 12);
-        float step = 3.4f;
+            (int)MathF.Round(wallH / MathF.Max(floorH, 2.4f)));
+        int maxRows = wallH > 50f ? 14 : 12;
+        int rows = Math.Clamp(floors - 1, 1, maxRows);
+        // v0.51 (Ф11.1): на высотках (>45 м) укрупняем шаг окон, чтобы небоскрёбы
+        // не раздували bld до 5.5M+ вершин (экономия ~2–3M вершин на 4-ГиБ стенде).
+        float step = wallH > 90f ? 6.0f : (wallH > 45f ? 4.8f : 3.4f);
         int count = Math.Max(1, (int)((L - 1.6f) / step));
         float start = (L - (count - 1) * step) / 2f;
         var dir = h / L;
@@ -2641,6 +2649,9 @@ void fragment() {
         // v0.43 (Ф10.7): фото-витражи (window1/2.png) — 1 квад с альфа-вырезом
         int photoStyle = SelectWindowPhotoStyle(spec, floors,
             bseed != 0 ? bseed : wseed);
+        // v0.51 (Ф11.1): на высотках > 40 м всегда 1-квадовые фото-окна (вместо 6 квадов на окно)
+        if (photoStyle == 0 && wallH > 40f)
+            photoStyle = Hash01(bseed != 0 ? bseed : wseed, 79) < 0.5f ? 1 : 2;
         if (photoStyle > 0)
         {
             string baseMat = photoStyle == 1
@@ -5583,6 +5594,7 @@ void fragment() {
                     1.0f, 1.15f, GateMetal);
                 break;
             case "lift_gate":
+            case "sliding_beam":
                 // v0.40 (Ф8): шлагбаум из OBJ (стрела поднята 30°);
                 // фолбэк — столбы со стрелой
                 if (ObjLoader.Get("infra/lift_gate") != null)
@@ -6194,6 +6206,16 @@ void fragment() {
                 }
                 EmitCylinder(acc, cx, cz, 4f, 4f, gy - 0.3f, gy + 8f,
                     TankMetalColor, 14, 0.7f);
+                break;
+            case "street_cabinet":
+                if (ObjLoader.Get("infra/transformer_box") != null)
+                {
+                    var tSC = Transform3D.Identity
+                        .Scaled(new Vector3(0.55f, 0.55f, 0.55f))
+                        .Rotated(Vector3.Up, MathF.Atan2(-lineDir.Y, lineDir.X))
+                        .Translated(new Vector3(cx, gy, cz));
+                    EmitObj(acc, "infra/transformer_box", tSC);
+                }
                 break;
             case "surveillance":
                 // v0.40 (Ф8): камера наблюдения на стойке 3.5 м
@@ -7237,6 +7259,32 @@ void fragment() {
                 new Vector3(sx, gy + 2.8f, sz), 0.045f, gray);
             EmitBar(grid, barAcc, sx, sz, dir, 0.26f, 0.03f, 2.35f, 2.72f, blue);
             res.PoiCount++;
+            return;
+        }
+        if (hw == "traffic_signals")
+        {
+            if (ObjLoader.Get("infra/traffic_light") != null)
+            {
+                var dirS = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+                var tTS = Transform3D.Identity
+                    .Rotated(Vector3.Up, MathF.Atan2(-dirS.Y, dirS.X))
+                    .Translated(new Vector3(x, gy, z));
+                EmitObj(barAcc, "infra/traffic_light", tTS);
+                res.PoiCount++;
+            }
+            return;
+        }
+        if (hw is "give_way" or "stop")
+        {
+            if (ObjLoader.Get("infra/sign_give_way") != null)
+            {
+                var dirS = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+                var tGW = Transform3D.Identity
+                    .Rotated(Vector3.Up, MathF.Atan2(-dirS.Y, dirS.X))
+                    .Translated(new Vector3(x, gy, z));
+                EmitObj(barAcc, "infra/sign_give_way", tGW);
+                res.PoiCount++;
+            }
             return;
         }
         if (hw == "crossing")

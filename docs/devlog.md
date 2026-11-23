@@ -1620,3 +1620,17 @@ outer/inner-фундамент для не-зданий.
 - `notimplemented.txt`: **406 записей** (топ: 271 `barrier=kerb`, 74 `railway=subway`, 38 незамкнутых колец МП, 16 `barrier:material=granite`, 5 `barrier=bollard`, `tartan`/`grass_paver`/`bricks`/`round_skillion`).
 - Ключевая находка аудита: потолок высоты 120 м в `BuildingSpec` обрезает **39 небоскрёбов** Москва-Сити (до 374 м — Башня «Восток»).
 - В `docs/ROADMAP.md` составлена **Фаза 11 — «Мегаполис: Москва-Сити (v0.51–v0.55)»** (пункты `11.1`–`11.6`); сохранены обзорные кадры `screenshots/moscow_city_oblique.png` и `screenshots/moscow_city_close.png`.
+
+## v0.51.0 — Ф11.1 + Ф11.2: все недостающие типы данных Москва-Сити, оптимизация окон высоток и Заявка №7 (2026-11-23, Gemini Neon)
+
+- **Ф11.1 (высотки и составные материалы)**:
+  - `src/BuildingSpec.cs`: разбор составных материалов через `;` (`cement_block;glass`, `metal_plates;wood`), `roof:shape=round_skillion` → `Round`, `many` → `Flat` (без спама в `notimplemented.txt`). (Потолок 120 м уже был снят ранее — 39 высоток до 374 м строятся в полную высоту.)
+  - `src/OsmMeshBuilder.cs`: на высотках `> 40 м` принудительно 1-квадовые фото-окна и увеличенный шаг (4.8 м / 6.0 м при `> 90 м`) — `bld` снижен с **5.46M → 4.50M** (**−963k вершин**, общее время прогона 86.3 с → 68.7 с).
+- **Ф11.2 (зачистка `notimplemented.txt` 406 → 38, 0 неизвестных значений)**:
+  - `src/BarrierSpec.cs`: добавлены `kerb` (271 бордюр `0.16×0.18 м`), линейный `bollard` (5), `barrier=yes` (1), `barrier:material=granite` (16), `fence_type=wall` (2).
+  - `src/RoadSpec.cs`: добавлены `surface=grass_paver`, `bricks`/`brick`, `tartan` (15 терракотовых спортпокрытий).
+  - `src/RailwaySpec.cs` + `src/OsmMeshBuilder.cs`: `Kind.Ignore` для подземного метро (`subway` с `tunnel=yes` или `layer<0` — 64 пути без спама), `proposed`/`construction`/`radio`/`ventilation_shaft`; наземное метро (10) → `Rail`; `abandoned` (2) → `Disused`.
+- **Готовые узлы мегаполиса на существующих моделях** (частично 11.4 + 11.5):
+  - `highway=traffic_signals` (97) → `infra/traffic_light`, `give_way`/`stop` (14+3) → `infra/sign_give_way`, `man_made=street_cabinet` (17) → `infra/transformer_box` (scale 0.55), `barrier=sliding_beam` (20) → `lift_gate`, `area:highway=traffic_island` (3).
+- **Заявка №7 (`docs/props_request_v5.md`)**: по правилу «остановиться и запросить» оформлена заявка на недостающие 3D-модели и текстуры мегаполиса (`moscow_props_v5.zip`): P0 — `infra/subway_entrance`, `infra/ventilation_shaft`, текстуры `curtain_wall` и `tartan`; P1 — `infra/parking_entrance`, `infra/info_map`, `infra/video_wall`; P2 — `granite`/`kerb`.
+- **Проверки**: `dotnet build` — 0 ошибок / 3 warning; `GOR_SELFTEST=1` — **201/201 OK** (+6 проверок Ф11.1/11.2); прогон Москва-Сити — `notimplemented.txt`: **38 записей (0 неизвестных значений)**, 6.05M вершин, 1 547 барьеров, 333 ЖД, 70 спецсооружений.

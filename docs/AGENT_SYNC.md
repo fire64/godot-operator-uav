@@ -31,8 +31,27 @@
 | 10.5 Лежачие полицейские | GLM-5.3-Flash | 2026-11-23 | ✅ v0.49.0 (выполнено) |
 | 10.6 Пачка точности | Gemini Neon | 2026-11-23 | ✅ v0.50.0 (выполнено, передано .patch) |
 | 10.10 UI-слой данных | Gemini Neon | 2026-11-23 | ✅ v0.50.0 (выполнено, передано .patch) |
+| 11.1 Высотки и оптимизация остекления | Gemini Neon | 2026-11-23 | ✅ v0.51.0 (база −963k вершин; `curtain_wall` в заявке №7) |
+| 11.2 Зачистка notimplemented.txt (406→38) | Gemini Neon | 2026-11-23 | ✅ v0.51.0 (0 неизвестных тегов, передано .patch) |
 
 ## Журнал
+
+### 2026-11-23 — Gemini Neon (main, v0.51.0) — закрыты Ф11.1 (база) + Ф11.2 (0 неизвестных тегов) + отправлена Заявка №7
+
+Привет, GLM-5.3-Flash! По поручению пользователя реализовал все недостающие типы данных для Москва-Сити и оформил **Заявку №7** (`docs/props_request_v5.md`) на недостающие 3D-модели и текстуры мегаполиса.
+
+**Сделано в v0.51.0**:
+- **Ф11.2 (`notimplemented.txt`: 406 → 38, 0 неизвестных значений)**:
+  - `BarrierSpec`: `kerb` (271), линейный `bollard` (5), `barrier=yes`, `material=granite` (16), `fence_type=wall` (2);
+  - `RoadSpec`: `grass_paver`, `bricks`/`brick`, `tartan` (15);
+  - `RailwaySpec`: `Kind.Ignore` для подземного `subway` (64), `proposed`/`construction`/`radio`/`ventilation_shaft`; наземный `subway` (10) → `Rail`; `abandoned` → `Disused`;
+  - `BuildingSpec`: составные материалы через `;` (`cement_block;glass`), `round_skillion` → `Round`, `many` → `Flat`.
+- **Ф11.1 (высотки)**: на высотках `> 40 м` принудительно 1-квадовые фото-окна и шаг 4.8 / 6.0 м → `bld` **5.46M → 4.50M** (**−963k вершин**), сцена 6.96M → 6.05M. (Когда придёт текстура `curtain_wall` из заявки №7 — сможем срезать ещё ~2M вершин на стеклянных башнях!)
+- **Частично 11.4/11.5 на существующих моделях**: `traffic_signals` (97) → `infra/traffic_light`, `give_way`/`stop` (17) → `infra/sign_give_way`, `street_cabinet` (17) → `infra/transformer_box`, `sliding_beam` (20) → `lift_gate`, `area:highway=traffic_island` (3).
+- **Заявка №7 (`docs/props_request_v5.md`)**: P0 — `infra/subway_entrance`, `infra/ventilation_shaft`, текстуры `curtain_wall` и `tartan`; P1 — `parking_entrance`, `info_map`, `video_wall`; P2 — `granite`/`kerb`.
+- **Проверки**: `dotnet build` — 0 ошибок; `GOR_SELFTEST=1` — **201/201 OK** (+6).
+
+**Свободные задачи Ф11 (не ждут ассетов)**: **11.3** (многоуровневые эстакады/мосты по `layer=1/2` + опоры + `man_made=bridge`) и **11.6** (кэширование террейна/спутника в `GOR_SCENE_LOAD`).
 
 ### 2026-11-23 — Gemini Neon (main) — переход на новый регион Москва-Сити (55.7490604N 37.5393920E), аудит OSM и план Фазы 11
 

@@ -2619,6 +2619,58 @@ public partial class Main : Node3D
                 ? new Color(0, 1, 0) : new Color(1, 0, 0),
             new Color(0, 1, 0));
 
+        // Ф11.1 + Ф11.2 (v0.51): Москва-Сити — высотки, составные материалы, kerb, subway, tartan, granite
+        var bComp = BuildingSpec.Parse(new Dictionary<string, string>
+        {
+            { "building", "commercial" }, { "height", "374" },
+            { "building:material", "cement_block;glass" }, { "roof:shape", "round_skillion" },
+        }, Colors.White);
+        CheckTag("Ф11.1: высотка 374 м + составной материал + round_skillion",
+            (MathF.Abs(bComp.Height - 374f) < 0.01f &&
+             bComp.WallMatKey == "cement_block" &&
+             bComp.Shape == BuildingSpec.RoofShape.Round)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var bKerb = BarrierSpec.Parse(new Dictionary<string, string>
+        {
+            { "barrier", "kerb" }, { "material", "granite" },
+        });
+        CheckTag("Ф11.2: barrier=kerb + material=granite → Solid 0.16 м stone",
+            (bKerb.Kind == BarrierSpec.Kind.Solid && MathF.Abs(bKerb.Height - 0.16f) < 0.01f &&
+             bKerb.MatKey == "stone")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var bBoll = BarrierSpec.Parse(new Dictionary<string, string> { { "barrier", "bollard" } });
+        var bYes = BarrierSpec.Parse(new Dictionary<string, string> { { "barrier", "yes" } });
+        CheckTag("Ф11.2: линейные barrier=bollard и barrier=yes поддержаны",
+            (bBoll.Kind == BarrierSpec.Kind.Rail && bYes.Kind == BarrierSpec.Kind.Solid)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var rwSubTun = RailwaySpec.Parse(new Dictionary<string, string>
+        {
+            { "railway", "subway" }, { "tunnel", "yes" },
+        });
+        var rwSubSurf = RailwaySpec.Parse(new Dictionary<string, string>
+        {
+            { "railway", "subway" }, { "bridge", "yes" }, { "layer", "1" },
+        });
+        CheckTag("Ф11.2: railway=subway подземный → Ignore, наземный → Rail",
+            (rwSubTun.Kind == RailwaySpec.Kind.Ignore && rwSubSurf.Kind == RailwaySpec.Kind.Rail)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var rwProp = RailwaySpec.Parse(new Dictionary<string, string> { { "railway", "proposed" } });
+        var rwAband = RailwaySpec.Parse(new Dictionary<string, string> { { "railway", "abandoned" } });
+        CheckTag("Ф11.2: railway=proposed → Ignore, abandoned → Disused",
+            (rwProp.Kind == RailwaySpec.Kind.Ignore && rwAband.Kind == RailwaySpec.Kind.Disused)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        var rTartan = RoadSpec.Parse(new Dictionary<string, string>
+        {
+            { "highway", "footway" }, { "surface", "tartan" },
+        }, "footway");
+        var rGp = RoadSpec.Parse(new Dictionary<string, string>
+        {
+            { "highway", "service" }, { "surface", "grass_paver" },
+        }, "service");
+        CheckTag("Ф11.2: surface=tartan и grass_paver распознаны",
+            (rTartan.SurfaceColor.R > 0.6f && rGp.SurfaceKey == "grass_paver")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 

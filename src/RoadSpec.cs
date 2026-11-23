@@ -76,7 +76,7 @@ internal static class RoadSpec
     public static string SurfaceTextureKey(string s) => s switch
     {
         "asphalt" or "chipseal" => "asphalt",
-        "paved" => "paved",                  // v0.21: своя текстура
+        "paved" or "tartan" => "paved",      // v0.21/v0.51: своя текстура + спортпокрытие
         "concrete" => "concrete",
         "concrete:plates" or "concrete:lanes" => "concrete_plates",
         "paving_stones" or "bricks" or "brick" or "tiles" => "paving",
@@ -125,6 +125,10 @@ internal static class RoadSpec
         ["woodchips"] = new(0.58f, 0.50f, 0.34f),
         ["metal"] = new(0.50f, 0.50f, 0.55f),
         ["unpaved"] = new(0.46f, 0.40f, 0.32f),
+        ["grass_paver"] = new(0.42f, 0.50f, 0.34f),
+        ["bricks"] = new(0.56f, 0.38f, 0.32f),
+        ["brick"] = new(0.56f, 0.38f, 0.32f),
+        ["tartan"] = new(0.68f, 0.28f, 0.22f),
     };
 
     private static readonly HashSet<string> Vehicular = new()

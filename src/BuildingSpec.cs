@@ -296,13 +296,20 @@ internal static class BuildingSpec
             wallTagged = mat != null;
             if (mat != null)
             {
-                string key = mat.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
-                if (WallMaterial.TryGetValue(key, out Color mc))
+                // v0.51 (Ф11.1): составные материалы через ';' (cement_block;glass)
+                bool matched = false;
+                foreach (string part in mat.Split(';', StringSplitOptions.RemoveEmptyEntries))
                 {
-                    sp.WallColor = mc;
-                    sp.WallMatKey = WallTextureKey(key);
+                    string key = part.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
+                    if (WallMaterial.TryGetValue(key, out Color mc))
+                    {
+                        sp.WallColor = mc;
+                        sp.WallMatKey = WallTextureKey(key);
+                        matched = true;
+                        break;
+                    }
                 }
-                else
+                if (!matched)
                     NotImplementedLog.Note("wall:material", mat);
             }
         }
@@ -343,8 +350,8 @@ internal static class BuildingSpec
             sp.ShapeExplicit = true;
             sp.Shape = ShapeFromTag(shape);
             // Неизвестные формы тихо падают в Flat — логируем для доработки.
-            if (sp.Shape == RoofShape.Flat &&
-                shape.Trim().ToLowerInvariant() != "flat")
+            string shLow = shape.Trim().ToLowerInvariant();
+            if (sp.Shape == RoofShape.Flat && shLow != "flat" && shLow != "many")
                 NotImplementedLog.Note("roof:shape", shape);
         }
         else
@@ -448,7 +455,7 @@ internal static class BuildingSpec
             "round" or "cylindrical" or "half_cylinder" or "half_dome" => RoofShape.Round,
             // v0.42.1: закомара — полукруглая арка над апсидой (Лавра
             // Сергиева Посада, 4 шт) — по силуэту ближе всего полуцилиндр.
-            "zakomar" or "zacomara" => RoofShape.Round,
+            "round_skillion" or "zakomar" or "zacomara" => RoofShape.Round,
             "onion" => RoofShape.Onion,
             "saltbox" or "catslide" or "crosspitched" => RoofShape.Saltbox,
             "hipped" or "hipped2" or "side_hipped" => RoofShape.Hip,

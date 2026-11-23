@@ -55,8 +55,8 @@ internal static class BarrierSpec
     public static Color MaterialColor(string m) => m switch
     {
         "wood" => Wood,
-        "brick" => Brick,
-        "stone" => Stone,
+        "brick" or "wall" => Brick,
+        "stone" or "granite" => Stone,
         "gabion" => new(0.50f, 0.49f, 0.47f),
         "concrete" => Concrete,
         "metal" or "steel" or "iron" or "aluminium" or "metal_bars" => Steel,
@@ -77,7 +77,7 @@ internal static class BarrierSpec
         "concrete" or "panel" => Concrete,
         "corrugated_metal" => new(0.44f, 0.46f, 0.50f),
         "stone" => Stone,
-        "brick" => Brick,
+        "brick" or "wall" => Brick,
         "glass" => Glass,
         "paling" or "post_and_rail" or "roundpole" or "slatted" or
         "split_rail" or "pole" or "knee_rail" or "rope" => Wood,
@@ -93,7 +93,7 @@ internal static class BarrierSpec
         "metal" or "corrugated_metal" or "steel" or "metal_bars" => "metal",
         "wood" or "timber" => "wood",
         "brick" or "bricks" => "brick",
-        "stone" => "stone",
+        "stone" or "granite" => "stone",
         "concrete" or "cement_block" => "concrete",
         _ => null,
     };
@@ -186,6 +186,20 @@ internal static class BarrierSpec
                 sp.Kind = Kind.Rail; sp.Height = 0.95f; sp.Thickness = 0.06f;
                 sp.Color = DarkMetal; sp.MatKey = "metal";
                 break;
+            case "kerb":
+                // v0.51 (Ф11.2): гранитный/бетонный бордюр (271 в Москва-Сити)
+                sp.Kind = Kind.Solid; sp.Height = 0.16f; sp.Thickness = 0.18f;
+                sp.Color = Concrete; sp.MatKey = "concrete";
+                break;
+            case "bollard":
+                // v0.51 (Ф11.2): линейный ряд столбиков
+                sp.Kind = Kind.Rail; sp.Height = 0.75f; sp.Thickness = 0.14f;
+                sp.Color = DarkMetal; sp.MatKey = "metal"; sp.Posts = true;
+                break;
+            case "yes":
+                sp.Kind = Kind.Solid; sp.Height = 1.5f; sp.Thickness = 0.08f;
+                sp.Color = Steel; sp.MatKey = "metal"; sp.Posts = true;
+                break;
             default:
                 // gate/bollard/stile — узловые; ditch/kerb — не объёмные;
                 // tank_trap/tyres — нестандартная геометрия.
@@ -201,7 +215,7 @@ internal static class BarrierSpec
             {
                 "wood" => "wood",
                 "brick" => "brick",
-                "stone" => "stone",
+                "stone" or "granite" => "stone",
                 "concrete" => "concrete",
                 "metal" or "steel" or "corrugated_metal" or "metal_bars"
                     or "iron" or "aluminium" => "metal",
