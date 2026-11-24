@@ -2992,6 +2992,49 @@ public partial class Main : Node3D
             (horTiles.Count == 7 && !horTiles.Contains(new TileKey(10, 20)) && !horTiles.Contains(new TileKey(11, 20)))
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф13.1 + Ф13.2 (v0.57): тесселяция дорог по рельефу и ориентация пропов к ближайшей дороге
+        var gHill = new TerrainData { W = 5, H = 5, StepX = 10f, StepZ = 10f, Heights = new float[25] };
+        for (int j = 0; j < 5; j++)
+            for (int i = 0; i < 5; i++)
+                gHill.Heights[j * 5 + i] = i == 2 ? 8f : 0f;
+        var flatRoad = new List<Vector3> { new(0f, 0f, 20f), new(40f, 0f, 20f) };
+        var tessRoad = OsmMeshBuilder.TessellateRoadRun(flatRoad, gHill);
+        bool hasCrest = false;
+        foreach (var tp in tessRoad)
+            if (MathF.Abs(tp.X - 20f) < 1f) hasCrest = true;
+        CheckTag("Ф13.1: TessellateRoadRun дробит длинный прогон на гребне рельефа (>=5 точек, есть вершина на гребне)",
+            (tessRoad.Count >= 5 && hasCrest)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var gFlat = new TerrainData { W = 4, H = 4, StepX = 10f, StepZ = 10f, Heights = new float[16] };
+        var flatShort = new List<Vector3> { new(0f, 0f, 5f), new(10f, 0f, 5f) };
+        var tessFlat = OsmMeshBuilder.TessellateRoadRun(flatShort, gFlat);
+        CheckTag("Ф13.1: TessellateRoadRun не раздувает плоский короткий участок (ровно 2 точки)",
+            tessFlat.Count == 2 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var rIdx = new OsmMeshBuilder.RoadSpatialIndex();
+        rIdx.AddSegment(0f, 0f, 0f, 100f, vehicular: true);
+        var nrE = rIdx.FindNearest(5f, 50f, 40f);
+        CheckTag("Ф13.2: RoadSpatialIndex находит касательную (0,1) и направление к дороге (-1,0)",
+            (nrE.Found && MathF.Abs(nrE.Tangent.Y - 1f) < 0.01f &&
+             nrE.ToRoad.X < -0.99f && MathF.Abs(nrE.Dist - 5f) < 0.01f)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var propOsm = new OsmData();
+        propOsm.Ways.Add(new OsmWay
+        {
+            Id = 95701,
+            Geometry = new[] { new[] { 46.7050, 38.2080 }, new[] { 46.7060, 38.2080 } },
+            Tags = new() { { "highway", "residential" } },
+        });
+        propOsm.Nodes.Add(new OsmNode { Id = 95702, Lat = 46.7055, Lon = 38.2081, Tags = new() { { "highway", "bus_stop" } } });
+        propOsm.Nodes.Add(new OsmNode { Id = 95703, Lat = 46.7055, Lon = 38.2079, Tags = new() { { "amenity", "bench" } } });
+        propOsm.Nodes.Add(new OsmNode { Id = 95704, Lat = 46.7053, Lon = 38.20805, Tags = new() { { "barrier", "lift_gate" } } });
+        var propRes = OsmMeshBuilder.Build(propOsm, awGrid, awFrame);
+        CheckTag("Ф13.2: отдельно стоящие bus_stop + bench + lift_gate ориентируются и строятся",
+            (propRes.PoiCount >= 2 && propRes.BarrierCount >= 1)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 

@@ -978,8 +978,11 @@ void fragment() {
                 if (surfKey == "asphalt" && Hash01(w.Id, 71) < 0.45f)
                     surfKey = "asphalt_worn";
                 rAcc.SetMaterial("roadsurface/" + surfKey);
-                foreach (var run in runs)
+                foreach (var rawRun in runs)
                 {
+                    // Ф13.1: адаптивная тесселяция полотна по рельефу (защита от проваливания на склонах)
+                    var run = (!bridge && !rspec.InclineSm)
+                        ? TessellateRoadRun(rawRun, grid) : rawRun;
                     BuildRibbonRun(run, st, grid, rAcc, res, true, bridge, barAcc);
                     // v0.36: lit=yes — процедурные фонари вдоль дороги
                     if (!bridge &&
@@ -1474,6 +1477,9 @@ void fragment() {
             if (w.NodeIds != null)
                 foreach (long id in w.NodeIds)
                     ownerWay.TryAdd(id, w);
+        // Ф13.2: пространственный индекс ближайших дорог для ориентации знаков,
+        // шлагбаумов, остановок и скамеек, стоящих рядом с проезжей частью.
+        var roadIndex = BuildRoadSpatialIndex(osm.Ways, frame);
         int nodeIdx = 0;
         foreach (OsmNode n in osm.Nodes)
         {
@@ -1533,8 +1539,12 @@ void fragment() {
             if (!isBarrier && !isManMade && !isPower && !isPoiTag &&
                 !isAerowayNode && !isCalming && !isSeamark) continue;
             var (nx, nz) = frame.ToWorld(n.Lat, n.Lon);
-            // Ориентация: у дороги — створ поперёк, у забора — вдоль линии.
+            // Ориентация: у дороги — створ поперёк, у забора — вдоль линии;
+            // для отдельно стоящих знаков/остановок/скамеек/шлагбаумов — по ближайшей дороге (Ф13.2).
             Vector2 lineDir = Vector2.Right;
+            Vector2 toRoad = Vector2.Zero;
+            float roadDist = float.MaxValue;
+            bool hasLineDir = false;
             bool acrossWay = false;
             if (ownerWay.TryGetValue(n.Id, out OsmWay ow) &&
                 ow.Geometry is { Length: >= 2 })
@@ -1549,7 +1559,26 @@ void fragment() {
                 var (x0, z0) = frame.ToWorld(ow.Geometry[i0][0], ow.Geometry[i0][1]);
                 var (x1, z1) = frame.ToWorld(ow.Geometry[i1][0], ow.Geometry[i1][1]);
                 var d = new Vector2((float)(x1 - x0), (float)(z1 - z0));
-                if (d.LengthSquared() > 1e-8f) lineDir = d.Normalized();
+                if (d.LengthSquared() > 1e-8f)
+                {
+                    lineDir = d.Normalized();
+                    hasLineDir = true;
+                }
+            }
+            if (!hasLineDir || (isPoiTag && !acrossWay))
+            {
+                var nr = roadIndex.FindNearest((float)nx, (float)nz, 40f);
+                if (nr.Found)
+                {
+                    if (!hasLineDir)
+                    {
+                        lineDir = nr.Tangent;
+                        hasLineDir = true;
+                        if (isBarrier && nr.Dist <= 6f) acrossWay = true;
+                    }
+                    toRoad = nr.ToRoad;
+                    roadDist = nr.Dist;
+                }
             }
             NotImplementedLog.Begin($"node {n.Id}");
             try
@@ -1622,7 +1651,7 @@ void fragment() {
                 {
                     int sP = barAcc.VertCount;
                     BuildPoiNode(n.Tags, n.Id, (float)nx, (float)nz, lineDir,
-                        grid, barAcc, rAcc, res);
+                        grid, barAcc, rAcc, res, toRoad, roadDist);
                     if (barAcc.VertCount > sP)
                         Record(res, barAcc, sP, 4, "node", n.Id, n.Tags, "poi");
                 }
@@ -3878,6 +3907,159 @@ void fragment() {
     // Ленты: дороги и линейные водотоки (этап 3: мосты/тоннели)
     // ------------------------------------------------------------------
 
+    /// <summary>
+    /// Ф13.1: адаптивная тесселяция дорожной ленты по рельефу.
+    /// На плоских участках оставляет исходные вершины (шаг до maxFlatStep=16 м);
+    /// на перегибах и склонах (|hMid - avg| > sagTol или |dh| > 0.45 м) дробит до ~5 м.
+    /// </summary>
+    internal static List<Vector3> TessellateRoadRun(List<Vector3> pts, TerrainData grid,
+        float maxFlatStep = 16f, float minStep = 5.0f, float sagTol = 0.06f)
+    {
+        if (pts == null || pts.Count < 2 || grid == null) return pts;
+        var outPts = new List<Vector3>(pts.Count * 2) { pts[0] };
+
+        void Subdivide(Vector3 a, Vector3 b, int depth)
+        {
+            float dx = b.X - a.X, dz = b.Z - a.Z;
+            float len = MathF.Sqrt(dx * dx + dz * dz);
+            if (len <= minStep || depth >= 4)
+            {
+                outPts.Add(b);
+                return;
+            }
+            Vector3 mid = (a + b) * 0.5f;
+            float hA = grid.SampleClamped(a.X, a.Z);
+            float hB = grid.SampleClamped(b.X, b.Z);
+            float hM = grid.SampleClamped(mid.X, mid.Z);
+            float sag = MathF.Abs(hM - 0.5f * (hA + hB));
+            if (len > maxFlatStep || sag > sagTol || (len > minStep * 1.8f && MathF.Abs(hB - hA) > 0.45f))
+            {
+                Subdivide(a, mid, depth + 1);
+                Subdivide(mid, b, depth + 1);
+            }
+            else
+            {
+                outPts.Add(b);
+            }
+        }
+
+        for (int i = 0; i < pts.Count - 1; i++)
+            Subdivide(pts[i], pts[i + 1], 0);
+        return outPts;
+    }
+
+    /// <summary>Ф13.2: 2D пространственный индекс дорожных сегментов для быстрой ориентации пропов.</summary>
+    internal sealed class RoadSpatialIndex
+    {
+        private readonly struct Seg
+        {
+            public readonly float Ax, Az, Bx, Bz, Tx, Tz;
+            public readonly bool Vehicular;
+            public Seg(float ax, float az, float bx, float bz, float tx, float tz, bool veh)
+            {
+                Ax = ax; Az = az; Bx = bx; Bz = bz; Tx = tx; Tz = tz; Vehicular = veh;
+            }
+        }
+
+        private const float CellSize = 32f;
+        private readonly List<Seg> _segs = new();
+        private readonly Dictionary<(int cx, int cz), List<int>> _cells = new();
+
+        public void AddSegment(float ax, float az, float bx, float bz, bool vehicular)
+        {
+            float dx = bx - ax, dz = bz - az;
+            float len = MathF.Sqrt(dx * dx + dz * dz);
+            if (len < 0.1f) return;
+            int idx = _segs.Count;
+            _segs.Add(new Seg(ax, az, bx, bz, dx / len, dz / len, vehicular));
+
+            int x0 = (int)MathF.Floor(MathF.Min(ax, bx) / CellSize);
+            int x1 = (int)MathF.Floor(MathF.Max(ax, bx) / CellSize);
+            int z0 = (int)MathF.Floor(MathF.Min(az, bz) / CellSize);
+            int z1 = (int)MathF.Floor(MathF.Max(az, bz) / CellSize);
+            for (int cz = z0; cz <= z1; cz++)
+                for (int cx = x0; cx <= x1; cx++)
+                {
+                    if (!_cells.TryGetValue((cx, cz), out var list))
+                        _cells[(cx, cz)] = list = new List<int>(4);
+                    list.Add(idx);
+                }
+        }
+
+        public (bool Found, Vector2 Tangent, Vector2 ToRoad, float Dist) FindNearest(
+            float x, float z, float maxDist = 40f)
+        {
+            int cx = (int)MathF.Floor(x / CellSize);
+            int cz = (int)MathF.Floor(z / CellSize);
+            int r = (int)MathF.Ceiling(maxDist / CellSize);
+
+            float bestVehDistSq = maxDist * maxDist;
+            int bestVehIdx = -1;
+            Vector2 bestVehTo = Vector2.Zero;
+
+            float bestAnyDistSq = maxDist * maxDist;
+            int bestAnyIdx = -1;
+            Vector2 bestAnyTo = Vector2.Zero;
+
+            for (int dz = -r; dz <= r; dz++)
+                for (int dx = -r; dx <= r; dx++)
+                {
+                    if (!_cells.TryGetValue((cx + dx, cz + dz), out var list)) continue;
+                    foreach (int idx in list)
+                    {
+                        var sg = _segs[idx];
+                        float vx = sg.Bx - sg.Ax, vz = sg.Bz - sg.Az;
+                        float lenSq = vx * vx + vz * vz;
+                        float t = lenSq > 1e-6f
+                            ? Math.Clamp(((x - sg.Ax) * vx + (z - sg.Az) * vz) / lenSq, 0f, 1f)
+                            : 0f;
+                        float px = sg.Ax + vx * t;
+                        float pz = sg.Az + vz * t;
+                        float rx = px - x, rz = pz - z;
+                        float d2 = rx * rx + rz * rz;
+                        if (sg.Vehicular && d2 < bestVehDistSq)
+                        {
+                            bestVehDistSq = d2;
+                            bestVehIdx = idx;
+                            bestVehTo = d2 > 1e-6f ? new Vector2(rx, rz) / MathF.Sqrt(d2) : Vector2.Zero;
+                        }
+                        if (d2 < bestAnyDistSq)
+                        {
+                            bestAnyDistSq = d2;
+                            bestAnyIdx = idx;
+                            bestAnyTo = d2 > 1e-6f ? new Vector2(rx, rz) / MathF.Sqrt(d2) : Vector2.Zero;
+                        }
+                    }
+                }
+
+            int chosen = bestVehIdx >= 0 ? bestVehIdx : bestAnyIdx;
+            if (chosen < 0) return (false, Vector2.Right, Vector2.Zero, float.MaxValue);
+            float dist = MathF.Sqrt(bestVehIdx >= 0 ? bestVehDistSq : bestAnyDistSq);
+            var seg = _segs[chosen];
+            var toR = bestVehIdx >= 0 ? bestVehTo : bestAnyTo;
+            return (true, new Vector2(seg.Tx, seg.Tz), toR, dist);
+        }
+    }
+
+    private static RoadSpatialIndex BuildRoadSpatialIndex(List<OsmWay> ways, OsmGeoFrame frame)
+    {
+        var idx = new RoadSpatialIndex();
+        if (ways == null) return idx;
+        foreach (OsmWay w in ways)
+        {
+            if (w.Geometry is not { Length: >= 2 } || w.Tags == null ||
+                !w.Tags.TryGetValue("highway", out string hw)) continue;
+            bool veh = hw is not ("footway" or "path" or "steps" or "cycleway" or "pedestrian" or "bridleway");
+            for (int i = 0; i < w.Geometry.Length - 1; i++)
+            {
+                var (x0, z0) = frame.ToWorld(w.Geometry[i][0], w.Geometry[i][1]);
+                var (x1, z1) = frame.ToWorld(w.Geometry[i + 1][0], w.Geometry[i + 1][1]);
+                idx.AddSegment(x0, z0, x1, z1, veh);
+            }
+        }
+        return idx;
+    }
+
     private readonly record struct RibbonStyle(float HalfWidth, Color Col,
         float Lift, bool SmoothY = false, int Layer = 0);
 
@@ -3979,9 +4161,12 @@ void fragment() {
             }
             else
             {
-                // Кромки следуют рельефу — лента не проваливается в склон.
-                lp.Y = grid.SampleClamped(lp.X, lp.Z) + st.Lift;
-                rp.Y = grid.SampleClamped(rp.X, rp.Z) + st.Lift;
+                // Кромки + центр следуют рельефу: защита от проваливания середины полотна на выпуклых гребнях (Ф13.1).
+                float hC = grid.SampleClamped(p.X, p.Z);
+                float hL = grid.SampleClamped(lp.X, lp.Z);
+                float hR = grid.SampleClamped(rp.X, rp.Z);
+                lp.Y = MathF.Max(hL, hC - 0.03f) + st.Lift;
+                rp.Y = MathF.Max(hR, hC - 0.03f) + st.Lift;
             }
             left[i] = lp;
             right[i] = rp;
@@ -4087,7 +4272,8 @@ void fragment() {
             Vector3 p = pts[i] + perp * offset;
             // 0.12 м над полотном: при near/far дальней камеры z-разрешение
             // ~12 см на 1 км — линии в 3 см з-файтились и пропадали издалека.
-            p.Y = grid.SampleClamped(p.X, p.Z) + lift + 0.12f;
+            p.Y = MathF.Max(grid.SampleClamped(p.X, p.Z),
+                grid.SampleClamped(pts[i].X, pts[i].Z) - 0.03f) + lift + 0.12f;
             c[i] = p;
         }
         return c;
@@ -7309,7 +7495,8 @@ void fragment() {
     /// <summary>Точечные POI (Ф3): MultiMesh-мебель + barAcc-объекты.</summary>
     private static void BuildPoiNode(Dictionary<string, string> tags,
         long id, float x, float z, Vector2 lineDir, TerrainData grid,
-        Acc barAcc, Acc rAcc, Result res)
+        Acc barAcc, Acc rAcc, Result res, Vector2 toRoad = default,
+        float roadDist = float.MaxValue)
     {
         float gy = grid.SampleClamped(x, z) + LanduseLiftAt(res, x, z);
         if (tags.TryGetValue("natural", out string nat) && nat == "tree")
@@ -7388,7 +7575,16 @@ void fragment() {
                 t = t.Rotated(Vector3.Up, BearingYaw(dirDeg));
             }
             else if (orient && lineDir.LengthSquared() > 1e-8f)
-                t = t.Rotated(Vector3.Up, MathF.Atan2(-lineDir.Y, lineDir.X));
+            {
+                float yawO = MathF.Atan2(-lineDir.Y, lineDir.X);
+                if (cat == "bench" && toRoad.LengthSquared() > 1e-6f)
+                {
+                    // bench.obj: фронт по +Z → (-lineDir.Y, lineDir.X) при yawO
+                    float dotFront = -lineDir.Y * toRoad.X + lineDir.X * toRoad.Y;
+                    if (dotFront < 0f) yawO += MathF.PI;
+                }
+                t = t.Rotated(Vector3.Up, yawO);
+            }
             else
                 t = t.Rotated(Vector3.Up, Hash01(id, 9) * MathF.Tau);
             t = t.Translated(new Vector3(x, gy, z));
@@ -7472,7 +7668,11 @@ void fragment() {
             // к проезду, сторона по хешу); табличка-столбик остаётся рядом
             if (ObjLoader.Get("infra/busstop") != null)
             {
-                bool flip = Hash01(id, 21) < 0.5f;
+                // Ф13.2: busstop.obj открытой стороной (-Z) к проезжей части;
+                // при yaw = atan2(-dir.Y, dir.X) локальный -Z направлен вдоль (dir.Y, -dir.X).
+                bool flip = toRoad.LengthSquared() > 1e-6f
+                    ? (dir.Y * toRoad.X - dir.X * toRoad.Y) < 0f
+                    : Hash01(id, 21) < 0.5f;
                 var t = Transform3D.Identity
                     .Rotated(Vector3.Up, MathF.Atan2(-dir.Y, dir.X)
                         + (flip ? MathF.PI : 0f))
@@ -7688,7 +7888,7 @@ void fragment() {
                 _ => Hash01(id, 83) * MathF.Tau,
             };
             float pxP = x, pzP = z;
-            if (pk == "highway" && lineDir.LengthSquared() > 1e-8f)
+            if (pk == "highway" && lineDir.LengthSquared() > 1e-8f && roadDist < 2.0f)
             {
                 // дорожные знаки/светофоры — обочина поперёк линии
                 var perpP = new Vector2(-lineDir.Y, lineDir.X);
