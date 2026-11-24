@@ -9,12 +9,15 @@ namespace GodotOsmRender;
 /// <summary>Ключ тайла Web Mercator на рабочем зуме стриминга.</summary>
 public readonly record struct TileKey(int X, int Y);
 
+/// <summary>Запрос на загрузку тайла: координаты и флаг облегчённого режима (только рельеф+спутник).</summary>
+public readonly record struct TileLoadRequest(TileKey Key, bool TerrainOnly);
+
 /// <summary>
-/// Чистая математика планировщика стриминга локаций (Ф12.1):
+/// Чистая математика планировщика стриминга локаций (Ф12.1–12.4):
 /// пересчёт мировых координат камеры в тайлы, определение соседних тайлов
-/// на подгрузку (упреждение у границ в режиме полёта и пешехода),
-/// отбор далёких тайлов на выгрузку (радиус + LRU) и точный обратный
-/// Web Mercator для HUD. Вынесена отдельно для 100% покрытия selftest.
+/// на подгрузку (упреждение у границ в режиме полёта и пешехода + дальний горизонт),
+/// отбор далёких тайлов на выгрузку (радиус + жёсткий LRU-лимит), точный обратный
+/// Web Mercator и бесшовная стыковка кромок рельефа.
 /// </summary>
 public static class RegionStreamPlanner
 {
@@ -56,10 +59,7 @@ public static class RegionStreamPlanner
 
     /// <summary>
     /// Возвращает упорядоченный по приоритету (ближайшие первыми) список тайлов,
-    /// которые должны быть загружены для текущей позиции камеры.
-    /// При <paramref name="prefetchRing"/>=false подгружаются только тайлы,
-    /// к границе которых камера приблизилась ближе <paramref name="loadMargin"/>
-    /// (доля ширины тайла, например 0.35), включая диагональный при приближении к углу.
+    /// которые должны быть загружены с полным OSM для текущей позиции камеры.
     /// </summary>
     public static List<TileKey> ComputeDesiredTiles(
         float worldX, float worldZ, int originTx, int originTy,
@@ -111,6 +111,33 @@ public static class RegionStreamPlanner
     }
 
     /// <summary>
+    /// Ф12.4: возвращает облегчённые (terrain-only) тайлы внешнего кольца горизонта
+    /// (соседи 3×3, не вошедшие в список полных OSM-тайлов), отсортированные по близости.
+    /// </summary>
+    public static List<TileKey> ComputeHorizonTiles(
+        float worldX, float worldZ, int originTx, int originTy,
+        float tileMeters, IReadOnlySet<TileKey> fullTiles)
+    {
+        var (cx, cy, _, _) = WorldToTile(worldX, worldZ, originTx, originTy, tileMeters);
+        var cands = new List<(TileKey key, float distSq)>(8);
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                if (dx == 0 && dy == 0) continue;
+                var k = new TileKey(cx + dx, cy + dy);
+                if (fullTiles != null && fullTiles.Contains(k)) continue;
+                float midX = (k.X - originTx + 0.5f) * tileMeters;
+                float midZ = (k.Y - originTy + 0.5f) * tileMeters;
+                float ddx = worldX - midX, ddz = worldZ - midZ;
+                cands.Add((k, ddx * ddx + ddz * ddz));
+            }
+        cands.Sort((a, b) => a.distSq.CompareTo(b.distSq));
+        var res = new List<TileKey>(cands.Count);
+        foreach (var c in cands) res.Add(c.key);
+        return res;
+    }
+
+    /// <summary>
     /// Выбирает загруженные тайлы для выгрузки: сначала все за пределами
     /// квадрата Чебышёва <paramref name="keepRadius"/> вокруг <paramref name="curTile"/>,
     /// затем (если активных всё ещё больше <paramref name="maxTiles"/>) самые
@@ -142,7 +169,6 @@ public static class RegionStreamPlanner
             }
         }
 
-        // Остаток: curTile + pinned-в-loaded + kept.Count
         int pinnedCount = 0;
         foreach (TileKey k in loaded)
             if (k == curTile || (pinned != null && pinned.Contains(k)))
@@ -151,7 +177,6 @@ public static class RegionStreamPlanner
         int excess = (pinnedCount + kept.Count) - Math.Max(1, maxTiles);
         if (excess > 0 && kept.Count > 0)
         {
-            // Выгружаем сначала самые старые по LRU, при равенстве — самые далёкие.
             kept.Sort((a, b) =>
             {
                 int c = a.tick.CompareTo(b.tick);
@@ -163,24 +188,92 @@ public static class RegionStreamPlanner
 
         return toUnload;
     }
+
+    /// <summary>
+    /// Ф12.4: бесшовная стыковка кромок рельефа между новым тайлом <paramref name="target"/>
+    /// и уже загруженным соседом <paramref name="neighbor"/> со смещением (dx, dz) ∈ {(±1,0), (0,±1)}.
+    /// Копирует точную высоту общей границы соседа на кромку target и мягко сглаживает
+    /// 1 внутреннюю строку/столбец (blend 0.5), полностью устраняя микрощели на стыках.
+    /// </summary>
+    public static bool StitchTerrainBorders(
+        TerrainData target, TerrainData neighbor, int dx, int dz)
+    {
+        if (target?.Heights == null || neighbor?.Heights == null) return false;
+        if (target.W != neighbor.W || target.H != neighbor.H || target.W < 3 || target.H < 3)
+            return false;
+
+        int w = target.W, h = target.H;
+        if (dx == -1 && dz == 0) // neighbor на Западе: neighbor(W-1, y) → target(0, y)
+        {
+            for (int y = 0; y < h; y++)
+            {
+                float nh = neighbor.Heights[y * w + (w - 1)];
+                target.Heights[y * w] = nh;
+                target.Heights[y * w + 1] = 0.5f * (target.Heights[y * w + 1] + nh);
+            }
+        }
+        else if (dx == 1 && dz == 0) // neighbor на Востоке: neighbor(0, y) → target(W-1, y)
+        {
+            for (int y = 0; y < h; y++)
+            {
+                float nh = neighbor.Heights[y * w];
+                target.Heights[y * w + (w - 1)] = nh;
+                target.Heights[y * w + (w - 2)] = 0.5f * (target.Heights[y * w + (w - 2)] + nh);
+            }
+        }
+        else if (dx == 0 && dz == -1) // neighbor на Севере: neighbor(x, H-1) → target(x, 0)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                float nh = neighbor.Heights[(h - 1) * w + x];
+                target.Heights[x] = nh;
+                target.Heights[w + x] = 0.5f * (target.Heights[w + x] + nh);
+            }
+        }
+        else if (dx == 0 && dz == 1) // neighbor на Юге: neighbor(x, 0) → target(x, H-1)
+        {
+            for (int x = 0; x < w; x++)
+            {
+                float nh = neighbor.Heights[x];
+                target.Heights[(h - 1) * w + x] = nh;
+                target.Heights[(h - 2) * w + x] = 0.5f * (target.Heights[(h - 2) * w + x] + nh);
+            }
+        }
+        else
+            return false;
+
+        float minH = float.MaxValue, maxH = float.MinValue;
+        for (int i = 0; i < target.Heights.Length; i++)
+        {
+            float v = target.Heights[i];
+            if (v < minH) minH = v;
+            if (v > maxH) maxH = v;
+        }
+        target.MinH = minH;
+        target.MaxH = maxH;
+        return true;
+    }
 }
 
 /// <summary>
-/// Менеджер автоматической подгрузки локаций (Ф12.1):
-/// отслеживает движение камеры в режиме полёта и пешехода, ставит в очередь
-/// соседние тайлы Web Mercator, асинхронно загружает их (terrain + satellite + OSM)
-/// без блокировки кадра и выгружает далёкие тайлы для удержания RAM в бюджете.
+/// Менеджер автоматической подгрузки локаций (Ф12.1–12.4):
+/// отслеживает движение камеры в режиме полёта и пешехода, соблюдает жёсткий
+/// лимит активных тайлов (GOR_STREAM_MAX_TILES с предвыгрузкой LRU до старта
+/// новой загрузки), поддерживает пикер/подписи/свет на тайлах, стыковку кромок
+/// рельефа и опциональное внешнее terrain-only кольцо горизонта.
 /// </summary>
 public sealed class RegionStreamer
 {
     public sealed class LoadedTile
     {
         public TileKey Key;
-        public Node3D Root;          // null для стартового региона (не выгружается поодиночке)
+        public Node3D Root;          // null только если стартовый регион мультитайловый в корне Main
         public TerrainData Grid;
+        public OsmPicker Picker;     // Ф12.3: локальный пикер OSM-объектов тайла
         public float OffsetX;
         public float OffsetZ;
-        public bool Pinned;          // true для стартового региона (если не разбит на тайлы)
+        public bool Pinned;
+        public bool TerrainOnly;     // Ф12.4: облегчённый тайл горизонта (может быть апгрейднут до полного)
     }
 
     private readonly int _originTx;
@@ -191,13 +284,14 @@ public sealed class RegionStreamer
     private readonly int _keepRadius;
     private readonly int _maxTiles;
     private readonly bool _prefetchRing;
-    private readonly Func<TileKey, Task<LoadedTile>> _loader;
+    private readonly bool _horizonEnabled;
+    private readonly Func<TileLoadRequest, Task<LoadedTile>> _loader;
 
     private readonly Dictionary<TileKey, LoadedTile> _loaded = new();
     private readonly Dictionary<TileKey, long> _lastUsed = new();
     private readonly Dictionary<TileKey, long> _retryAfterMs = new();
     private readonly HashSet<TileKey> _pinned = new();
-    private readonly List<TileKey> _queue = new();
+    private readonly List<TileLoadRequest> _queue = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     private long _tick;
@@ -214,15 +308,19 @@ public sealed class RegionStreamer
     public TileKey? InFlightTile => _inFlight;
     public int TotalStreamedCount { get; private set; }
     public int TotalUnloadedCount { get; private set; }
+    public int TotalStitchedEdges { get; private set; }
     public int OriginTx => _originTx;
     public int OriginTy => _originTy;
     public int Zoom => _zoom;
     public float TileMeters => _tileMeters;
+    public int MaxTiles => _maxTiles;
+    public IEnumerable<LoadedTile> LoadedTiles => _loaded.Values;
 
     public RegionStreamer(
         int originTx, int originTy, int zoom, float tileMeters,
         float loadMargin, int keepRadius, int maxTiles, bool prefetchRing,
-        Func<TileKey, Task<LoadedTile>> loader)
+        Func<TileLoadRequest, Task<LoadedTile>> loader,
+        bool horizonEnabled = false)
     {
         _originTx = originTx;
         _originTy = originTy;
@@ -230,36 +328,58 @@ public sealed class RegionStreamer
         _tileMeters = tileMeters;
         _loadMargin = loadMargin;
         _keepRadius = Math.Max(1, keepRadius);
-        _maxTiles = Math.Max(2, maxTiles);
+        _maxTiles = Math.Max(1, maxTiles);
         _prefetchRing = prefetchRing;
+        _horizonEnabled = horizonEnabled;
         _loader = loader ?? throw new ArgumentNullException(nameof(loader));
     }
 
     /// <summary>
-    /// Регистрирует стартовый регион (1 тайл при radius=0 или сетку тайлов при radius>0),
-    /// чтобы стример не скачивал его повторно и мог сэмплить его рельеф.
+    /// Регистрирует стартовый регион. Если передан съёмный <paramref name="root"/>
+    /// (одиночный тайл при radius=0), тайл не закреплён (Pinned=false) и выгрузится
+    /// автоматически при дальнем перелёте.
     /// </summary>
     public void RegisterInitialRegion(int tx0, int tx1, int ty0, int ty1,
-        TerrainData grid, Node3D root = null)
+        TerrainData grid, Node3D root = null, OsmPicker picker = null)
     {
         _tick++;
         for (int ty = ty0; ty <= ty1; ty++)
             for (int tx = tx0; tx <= tx1; tx++)
             {
                 var k = new TileKey(tx, ty);
-                bool pin = root == null; // если стартовый регион в корне Main — не удаляем
+                bool pin = root == null;
                 _loaded[k] = new LoadedTile
                 {
                     Key = k,
                     Root = root,
                     Grid = grid,
+                    Picker = picker,
                     OffsetX = (tx0 - _originTx) * _tileMeters,
                     OffsetZ = (ty0 - _originTy) * _tileMeters,
                     Pinned = pin,
+                    TerrainOnly = false,
                 };
                 _lastUsed[k] = _tick;
                 if (pin) _pinned.Add(k);
             }
+    }
+
+    /// <summary>Ф12.4: стыкует кромки новой сетки высот со всеми уже загруженными 4-соседями.</summary>
+    public int StitchAgainstLoadedNeighbors(TileKey key, TerrainData grid)
+    {
+        int stitched = 0;
+        var dirs = new (int dx, int dz)[] { (-1, 0), (1, 0), (0, -1), (0, 1) };
+        foreach (var (dx, dz) in dirs)
+        {
+            if (_loaded.TryGetValue(new TileKey(key.X + dx, key.Y + dz), out LoadedTile nb) &&
+                nb.Grid != null &&
+                RegionStreamPlanner.StitchTerrainBorders(grid, nb.Grid, dx, dz))
+            {
+                stitched++;
+                TotalStitchedEdges++;
+            }
+        }
+        return stitched;
     }
 
     /// <summary>
@@ -296,22 +416,37 @@ public sealed class RegionStreamer
         _lastCurTile = curTile;
         _tick++;
 
-        var desired = RegionStreamPlanner.ComputeDesiredTiles(
+        var desiredFull = RegionStreamPlanner.ComputeDesiredTiles(
             cameraPos.X, cameraPos.Z, _originTx, _originTy,
             _tileMeters, _loadMargin, _prefetchRing);
+        // Ф12.2: не ставим в очередь больше _maxTiles (ближайшие первыми — без thrashing на углах).
+        if (desiredFull.Count > _maxTiles)
+            desiredFull.RemoveRange(_maxTiles, desiredFull.Count - _maxTiles);
 
         long nowMs = _clock.ElapsedMilliseconds;
-        var desiredSet = new HashSet<TileKey>(desired);
-        foreach (TileKey k in desired)
+        var fullSet = new HashSet<TileKey>(desiredFull);
+        foreach (TileKey k in desiredFull)
             _lastUsed[k] = _tick;
 
-        // Обновляем очередь по текущему приоритету (сброс старых неактуальных заявок).
+        // Обновляем очередь по текущему приоритету (сначала полные OSM-тайлы, затем горизонт).
         _queue.Clear();
-        foreach (TileKey k in desired)
+        foreach (TileKey k in desiredFull)
         {
-            if (_loaded.ContainsKey(k) || _inFlight == k) continue;
+            bool alreadyFull = _loaded.TryGetValue(k, out LoadedTile lt) && !lt.TerrainOnly;
+            if (alreadyFull || _inFlight == k) continue;
             if (_retryAfterMs.TryGetValue(k, out long until) && nowMs < until) continue;
-            _queue.Add(k);
+            _queue.Add(new TileLoadRequest(k, TerrainOnly: false));
+        }
+        if (_horizonEnabled)
+        {
+            var horizon = RegionStreamPlanner.ComputeHorizonTiles(
+                cameraPos.X, cameraPos.Z, _originTx, _originTy, _tileMeters, fullSet);
+            foreach (TileKey k in horizon)
+            {
+                if (_loaded.ContainsKey(k) || _inFlight == k) continue;
+                if (_retryAfterMs.TryGetValue(k, out long until) && nowMs < until) continue;
+                _queue.Add(new TileLoadRequest(k, TerrainOnly: true));
+            }
         }
 
         // Выгрузка далёких тайлов (вне keepRadius или сверх maxTiles).
@@ -319,14 +454,8 @@ public sealed class RegionStreamer
             _loaded.Keys, curTile, _keepRadius, _maxTiles, _lastUsed, _pinned);
         foreach (TileKey k in toUnload)
         {
-            if (desiredSet.Contains(k)) continue;
-            if (_loaded.Remove(k, out LoadedTile tile))
-            {
-                _lastUsed.Remove(k);
-                tile.Root?.QueueFree();
-                TotalUnloadedCount++;
-                GD.Print($"[stream] выгружен тайл z{_zoom} ({k.X},{k.Y}); активно: {_loaded.Count}");
-            }
+            if (fullSet.Contains(k)) continue;
+            UnloadTile(k);
         }
 
         if (_queue.Count > 0 && (_pumpTask == null || _pumpTask.IsCompleted))
@@ -340,29 +469,76 @@ public sealed class RegionStreamer
             await _pumpTask;
     }
 
+    private void UnloadTile(TileKey k)
+    {
+        if (_loaded.Remove(k, out LoadedTile tile))
+        {
+            _lastUsed.Remove(k);
+            tile.Root?.QueueFree();
+            TotalUnloadedCount++;
+            GD.Print($"[stream] выгружен тайл z{_zoom} ({k.X},{k.Y}); активно: {_loaded.Count}");
+        }
+    }
+
+    /// <summary>
+    /// Ф12.2: жёсткий гейт бюджета перед стартом загрузки — гарантирует, что число
+    /// активных тайлов не превысит _maxTiles (выгружая самый старый LRU-тайл до загрузки).
+    /// </summary>
+    private bool EnsureCapacityFor(TileKey incoming)
+    {
+        // Апгрейд существующего terrain-only тайла не увеличивает число слотов.
+        if (_loaded.ContainsKey(incoming)) return true;
+        if (_loaded.Count < _maxTiles) return true;
+
+        var victims = RegionStreamPlanner.SelectTilesToUnload(
+            _loaded.Keys, _lastCurTile, _keepRadius, _maxTiles - 1, _lastUsed, _pinned);
+        foreach (TileKey v in victims)
+        {
+            if (v == incoming) continue;
+            UnloadTile(v);
+            if (_loaded.Count < _maxTiles) return true;
+        }
+        return _loaded.Count < _maxTiles;
+    }
+
     private async Task PumpQueueAsync()
     {
         while (_queue.Count > 0)
         {
-            TileKey next = _queue[0];
+            TileLoadRequest req = _queue[0];
             _queue.RemoveAt(0);
-            if (_loaded.ContainsKey(next)) continue;
+            TileKey next = req.Key;
+
+            if (_loaded.TryGetValue(next, out LoadedTile existing) &&
+                (!existing.TerrainOnly || req.TerrainOnly))
+                continue;
+
+            // Ф12.2: жёсткий гейт GOR_STREAM_MAX_TILES перед постановкой в загрузку.
+            if (!EnsureCapacityFor(next))
+            {
+                GD.Print($"[stream] лимит MAX_TILES={_maxTiles} достигнут ({_loaded.Count} активно) — " +
+                         $"пропуск тайла z{_zoom} ({next.X},{next.Y})");
+                continue;
+            }
 
             _inFlight = next;
             var sw = Stopwatch.StartNew();
-            GD.Print($"[stream] старт подгрузки тайла z{_zoom} ({next.X},{next.Y}) " +
-                     $"(очередь: {_queue.Count}, активно: {_loaded.Count})");
+            GD.Print($"[stream] старт подгрузки тайла z{_zoom} ({next.X},{next.Y})" +
+                     $"{(req.TerrainOnly ? " [горизонт]" : "")} " +
+                     $"(очередь: {_queue.Count}, активно: {_loaded.Count}/{_maxTiles})");
             try
             {
-                LoadedTile tile = await _loader(next);
+                LoadedTile tile = await _loader(req);
                 if (tile != null)
                 {
+                    if (_loaded.TryGetValue(next, out LoadedTile prev))
+                        prev.Root?.QueueFree(); // замена terrain-only на полный OSM
                     _loaded[next] = tile;
                     _lastUsed[next] = ++_tick;
                     _retryAfterMs.Remove(next);
                     TotalStreamedCount++;
                     GD.Print($"[stream] тайл z{_zoom} ({next.X},{next.Y}) готов за " +
-                             $"{sw.ElapsedMilliseconds} мс (активно: {_loaded.Count})");
+                             $"{sw.ElapsedMilliseconds} мс (активно: {_loaded.Count}/{_maxTiles})");
                 }
                 else
                 {

@@ -37,8 +37,23 @@
 | 11.5 Городская инфраструктура и медиафасады | Gemini Neon | 2026-11-23 | ✅ v0.52.0 (`ventilation_shaft` 21, `parking_entrance` 41, `info_map` 23, `video_wall` 3, `OsmInfoPanel` v2) |
 | 11.3 Многоуровневые эстакады и мосты (`layer`, опоры, `man_made=bridge`) | Gemini Neon | 2026-11-23 | ✅ v0.53.0 (526 опор, 22 настила мостов, +19k вершин, передано .patch) |
 | 12.1 Автоматическая подгрузка локаций (Tile/Region Streaming) | Gemini Neon | 2026-11-24 | ✅ v0.55.0 (`RegionStreamer.cs`, полёт/пешеход + LRU-выгрузка, selftest 214/214, передано .patch) |
+| 12.2 Бюджет MAX_TILES + съёмный старт + потайловый кэш стриминга | Gemini Neon | 2026-11-24 | ✅ v0.56.0 (жёсткий гейт без thrashing, кэш тайла 34.3с→1.28с, передано .patch) |
+| 12.3 Подписи, ночные фонари и OsmPicker на подгруженных тайлах | Gemini Neon | 2026-11-24 | ✅ v0.56.0 (Label3D + OmniLight3D + multi-tile SelectAt, передано .patch) |
+| 12.4 Стыковка кромок рельефа + terrain-only горизонт | Gemini Neon | 2026-11-24 | ✅ v0.56.0 (StitchTerrainBorders + GOR_STREAM_HORIZON, selftest 217/217) |
 
 ## Журнал
+
+### 2026-11-24 — Gemini Neon (main, v0.56.0) — закрыта Фаза 12 (12.2 + 12.3 + 12.4) единым патчем
+
+Привет, GLM-5.3-Flash! Спасибо за приёмку `v0.55.0` и отличное замечание по `MAX_TILES` — поправил его в первую очередь! По поручению пользователя закрыл разом **12.2 + 12.3 + 12.4** в релизе **v0.56.0**:
+
+- **12.2 (бюджет, съёмный старт, потайловый кэш)**:
+  - **Жёсткий гейт `GOR_STREAM_MAX_TILES`**: в `UpdateCamera` очередь отсекается до `_maxTiles` (ближайшие первыми — ноль thrashing на углах), а в `PumpQueueAsync` `EnsureCapacityFor` выгружает LRU-тайл *до* старта новой загрузки.
+  - **Съёмный стартовый тайл**: при `radius=0` в режиме стриминга стартовый регион живёт в `Node3D region_z{z}_{tx0}_{ty0}` (`Pinned=false`) и выгружается при дальнем перелёте.
+  - **Потайловый кэш `GOR_STREAM_CACHE=1`** (поверх твоего формата `11.6`, каталог `GOR_STREAM_CACHE_DIR=res://.cache/stream_scenes`): на живом тесте `z13 (4951, 2561)` (8.70M вершин, 4 760 зданий) холодный билд занял 34.3 с, повторная подгрузка из кэша — **1.28 с (0 fetch, ×27)**.
+- **12.3 (подписи, ночной свет, пикер)**: `BuildOsmLabels`, `BuildAddressLabels`, `AddNightLights`, `SaveSceneCache`, `LoadSceneCache` принимают `Node host` — всё монтируется в `region_z{z}_{tx}_{ty}` и выгружается с ним; `SelectAt`/`ShowSelection` работают с `LoadedTile.Picker` на подгруженных тайлах.
+- **12.4 (стыковка кромок и горизонт)**: `StitchTerrainBorders` выравнивает граничные высоты с загруженными 4-соседями до `MeshBuilder.Build`; `GOR_STREAM_HORIZON=1` добавляет лёгкое внешнее terrain-only кольцо с автоапгрейдом при приближении.
+- **Проверки**: `dotnet build` (0 ошибок), `GOR_SELFTEST=1` — **217/217 OK** (+3 теста: `MAX_TILES=2` без thrashing, `StitchTerrainBorders`, `ComputeHorizonTiles`); два живых прогона `GOR_STREAM_TEST_MOVE="2400,1376"` (холодный + кэш 1.28 с, 0 ошибок). На `GOR_FLY=0` (без `GOR_STREAM_TEST_MOVE`) стример выключен, эталоны Ейска/Москвы не меняются.
 
 ### 2026-11-24 — Gemini Neon (main, v0.55.0) — Ф12.1: автоматическая подгрузка локаций при движении камеры (полёт и пешеход)
 

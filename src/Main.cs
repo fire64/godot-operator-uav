@@ -60,6 +60,9 @@ public partial class Main : Node3D
     private readonly int _streamKeepRadius = EnvI("GOR_STREAM_KEEP_RADIUS", 1);
     private readonly int _streamMaxTiles = EnvI("GOR_STREAM_MAX_TILES", 6);
     private readonly bool _streamPrefetch = EnvS("GOR_STREAM_PREFETCH", "0") == "1";
+    private readonly bool _streamCache = EnvS("GOR_STREAM_CACHE", "1") == "1";
+    private readonly bool _streamHorizon = EnvS("GOR_STREAM_HORIZON", "0") == "1";
+    private string _streamCacheRootRef;
     private RegionStreamer _streamer;
     private TileFetcher _terrainFetcherRef;
     private TileFetcher _satFetcherRef;
@@ -148,6 +151,7 @@ public partial class Main : Node3D
         var terrainFetcher = _terrainFetcherRef = new TileFetcher(tokens, Path.Combine(cacheDir, "terrain"), "terrain");
         var satFetcher = _satFetcherRef = new TileFetcher(tokens, Path.Combine(cacheDir, "satellite"), "satellite");
         _cacheDirRef = cacheDir;
+        _streamCacheRootRef = SysEnv("GOR_STREAM_CACHE_DIR", "res://.cache/stream_scenes");
         _overpassServersRef = _overpassUrls.Length > 0
             ? _overpassUrls.Split(',', StringSplitOptions.RemoveEmptyEntries)
             : new[]
@@ -306,8 +310,18 @@ public partial class Main : Node3D
             material.Roughness = 0.98f;
         }
 
-        var terrainNode = new MeshInstance3D { Mesh = mesh, MaterialOverride = material };
-        AddChild(terrainNode);
+        // Ф12.2: в режиме стриминга одиночного тайла (radius=0) монтируем стартовый
+        // регион в съёмный Node3D, чтобы при дальнем перелёте он тоже мог выгружаться.
+        Node3D initRegionRoot = null;
+        if ((_streamEnabled || EnvS("GOR_STREAM_TEST_MOVE", "").Length > 0) &&
+            _terrainRadius == 0 && SceneSaveDir.Length == 0)
+        {
+            initRegionRoot = new Node3D { Name = $"region_z{_terrainZoom}_{tx0}_{ty0}" };
+            AddChild(initRegionRoot);
+        }
+        Node initParent = (Node)initRegionRoot ?? this;
+        var terrainNode = new MeshInstance3D { Name = "terrain", Mesh = mesh, MaterialOverride = material };
+        initParent.AddChild(terrainNode);
         GD.Print($"[dbg] surface_count={mesh.GetSurfaceCount()} aabb_pos={mesh.GetAabb().Position} " +
                  $"aabb_size={mesh.GetAabb().Size}");
 
@@ -391,22 +405,22 @@ public partial class Main : Node3D
             };
             osmMeshes = OsmMeshBuilder.Build(osm, grid, frame);
             if (osmMeshes.BuildingChunks != null)
-                AddChunkNodes(osmMeshes.BuildingChunks, "osm_buildings");
+                AddChunkNodes(osmMeshes.BuildingChunks, "osm_buildings", initParent);
             else
-                AddOsmNode(osmMeshes.Buildings, "osm_buildings", true);
+                AddOsmNode(osmMeshes.Buildings, "osm_buildings", true, initParent);
             if (osmMeshes.RoadChunks != null)
-                AddChunkNodes(osmMeshes.RoadChunks, "osm_roads");
+                AddChunkNodes(osmMeshes.RoadChunks, "osm_roads", initParent);
             else
-                AddOsmNode(osmMeshes.Roads, "osm_roads", true);
+                AddOsmNode(osmMeshes.Roads, "osm_roads", true, initParent);
             if (osmMeshes.BarrierChunks != null)
-                AddChunkNodes(osmMeshes.BarrierChunks, "osm_barriers");
+                AddChunkNodes(osmMeshes.BarrierChunks, "osm_barriers", initParent);
             else if (osmMeshes.Barriers != null)
-                AddOsmNode(osmMeshes.Barriers, "osm_barriers", true);
+                AddOsmNode(osmMeshes.Barriers, "osm_barriers", true, initParent);
             // v0.20: textured — вода получает материал sea.tres
             // (roughness 0.12 → отражение неба/солнца в compatibility).
-            AddOsmNode(osmMeshes.Water, "osm_water", true);
-            AddOsmNode(osmMeshes.Landuse, "osm_landuse");
-            AddPoiLayers(osmMeshes.Poi);
+            AddOsmNode(osmMeshes.Water, "osm_water", true, initParent);
+            AddOsmNode(osmMeshes.Landuse, "osm_landuse", false, initParent);
+            AddPoiLayers(osmMeshes.Poi, initParent);
             // notimplemented.txt пишем сразу после билда: свободный полёт
             // (GOR_FLY=1) завершается раньше «хвоста» RunAsync.
             WriteNotImplementedLog();
@@ -442,8 +456,8 @@ public partial class Main : Node3D
             List<Vector3> labelVerts = _pick && _fly ? new List<Vector3>() : null;
             try
             {
-                var lc = BuildOsmLabels(osm, grid, frame, _pick && _fly ? _picks : null, labelVerts);
-                int addrCount = BuildAddressLabels(osm, grid, frame);
+                var lc = BuildOsmLabels(osm, grid, frame, _pick && _fly ? _picks : null, labelVerts, initParent);
+                int addrCount = BuildAddressLabels(osm, grid, frame, initParent);
                 labelCount = lc.Place + lc.Poi + lc.Street + addrCount;
                 GD.Print($"[9] подписи: place {lc.Place} + POI {lc.Poi} + " +
                          $"улиц {lc.Street} + адресных {addrCount} " +
@@ -491,7 +505,7 @@ public partial class Main : Node3D
             var lampPos = sceneLoaded
                 ? _cachedLamps
                 : osmMeshes?.LampHeads ?? new List<Vector3>();
-            int nl = AddNightLights(lampPos, center);
+            int nl = AddNightLights(lampPos, center, initParent);
             GD.Print($"[9b] ночной режим: источников света {nl}");
         }
 
@@ -551,8 +565,8 @@ public partial class Main : Node3D
             _streamer = new RegionStreamer(
                 tx0, ty0, _terrainZoom, tileMeters,
                 _streamMargin, _streamKeepRadius, _streamMaxTiles, _streamPrefetch,
-                LoadStreamTileAsync);
-            _streamer.RegisterInitialRegion(tx0, tx1, ty0, ty1, grid);
+                LoadStreamTileAsync, _streamHorizon);
+            _streamer.RegisterInitialRegion(tx0, tx1, ty0, ty1, grid, initRegionRoot);
             GD.Print($"[stream] стример готов: z{_terrainZoom} старт ({tx0},{ty0})..({tx1},{ty1}), " +
                      $"тайл {tileMeters:F0} м, margin {_streamMargin:F2}, keepRadius {_streamKeepRadius}, maxTiles {_streamMaxTiles}");
         }
@@ -1084,17 +1098,39 @@ public partial class Main : Node3D
     {
         Vector3 origin = _camera.ProjectRayOrigin(screenPos);
         Vector3 dir = _camera.ProjectRayNormal(screenPos);
-        OsmPickInfo rec = _picker.Pick(origin, dir, _gridRef);
+        OsmPickInfo rec = _picker?.Pick(origin, dir, _gridRef);
+        OsmPicker hitPicker = _picker;
+        Vector3 hitOffset = Vector3.Zero;
+
+        // Ф12.3: если клик не попал в стартовый тайл — проверяем пикеры подгруженных тайлов.
+        if (rec == null && _streamer != null)
+        {
+            foreach (var tile in _streamer.LoadedTiles)
+            {
+                if (tile.Picker == null || tile.Grid == null) continue;
+                var off = new Vector3(tile.OffsetX, 0f, tile.OffsetZ);
+                var r = tile.Picker.Pick(origin - off, dir, tile.Grid);
+                if (r != null)
+                {
+                    rec = r;
+                    hitPicker = tile.Picker;
+                    hitOffset = off;
+                    break;
+                }
+            }
+        }
         if (rec == null)
         {
             ClearSelection();
             return;
         }
-        ShowSelection(rec);
+        ShowSelection(rec, hitPicker, hitOffset);
     }
 
-    private void ShowSelection(OsmPickInfo rec)
+    private void ShowSelection(OsmPickInfo rec, OsmPicker picker = null, Vector3 offset = default)
     {
+        picker ??= _picker;
+        if (picker == null) return;
         _hlMat ??= new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
@@ -1107,13 +1143,14 @@ public partial class Main : Node3D
         };
 
         ClearSelectionMesh();
-        ArrayMesh hl = _picker.BuildHighlightMesh(rec);
+        ArrayMesh hl = picker.BuildHighlightMesh(rec);
         if (hl != null)
         {
             _selNode = new MeshInstance3D
             {
                 Name = "pick_highlight",
                 Mesh = hl,
+                Position = offset,
                 MaterialOverride = _hlMat,
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             };
@@ -1194,7 +1231,7 @@ public partial class Main : Node3D
     /// <summary>Этап 3/5.5: подписи Label3D — place/peak, названия POI и улиц.</summary>
     private (int Place, int Poi, int Street) BuildOsmLabels(OsmData osm,
         TerrainData grid, OsmGeoFrame frame, List<OsmPickInfo> picks,
-        List<Vector3> labelVerts)
+        List<Vector3> labelVerts, Node host = null)
     {
         var cands = new List<(int Prio, string Text, double Lat, double Lon, float Px,
             long OsmId, string OsmName)>();
@@ -1304,7 +1341,7 @@ public partial class Main : Node3D
         }
 
         var parent = new Node3D { Name = "osm_labels" };
-        AddChild(parent);
+        (host ?? this).AddChild(parent);
         foreach (var insItem in insc)
         {
             var (ix, iz) = frame.ToWorld(insItem.Lat, insItem.Lon);
@@ -1404,7 +1441,7 @@ public partial class Main : Node3D
     /// Позиция: узел entrance на контуре (точный фасад) либо середина
     /// длиннейшей кромки; ориентация — наружу от центроида.
     /// </summary>
-    private int BuildAddressLabels(OsmData osm, TerrainData grid, OsmGeoFrame frame)
+    private int BuildAddressLabels(OsmData osm, TerrainData grid, OsmGeoFrame frame, Node host = null)
     {
         var addrWays = new List<OsmWay>();
         var entranceOf = new Dictionary<long, OsmNode>();
@@ -1427,11 +1464,12 @@ public partial class Main : Node3D
         }
 
         int placed = 0;
-        var parent = GetNodeOrNull<Node3D>("osm_labels");
+        Node owner = host ?? this;
+        var parent = owner.GetNodeOrNull<Node3D>("osm_labels");
         if (parent == null)
         {
             parent = new Node3D { Name = "osm_labels" };
-            AddChild(parent);
+            owner.AddChild(parent);
         }
         foreach (OsmWay w in addrWays)
         {
@@ -2904,9 +2942,9 @@ public partial class Main : Node3D
         var g0 = new TerrainData { W = 2, H = 2, StepX = 100f, StepZ = 100f, Heights = new[] { 10f, 10f, 10f, 10f } };
         var g1 = new TerrainData { W = 2, H = 2, StepX = 100f, StepZ = 100f, Heights = new[] { 42f, 42f, 42f, 42f } };
         var stMock = new RegionStreamer(10, 20, 13, 100f, 0.35f, 1, 4, false,
-            k => Task.FromResult(new RegionStreamer.LoadedTile
+            req => Task.FromResult(new RegionStreamer.LoadedTile
             {
-                Key = k, Grid = g1, OffsetX = (k.X - 10) * 100f, OffsetZ = (k.Y - 20) * 100f,
+                Key = req.Key, Grid = g1, OffsetX = (req.Key.X - 10) * 100f, OffsetZ = (req.Key.Y - 20) * 100f,
             }));
         stMock.RegisterInitialRegion(10, 10, 20, 20, g0);
         stMock.UpdateCamera(new Vector3(85f, 20f, 50f), force: true); // near E edge → loads (11,20)
@@ -2915,6 +2953,43 @@ public partial class Main : Node3D
             (stMock.LoadedCount == 2 && stMock.TotalStreamedCount == 1 &&
              MathF.Abs(stMock.SampleGround(50f, 50f, g0) - 10f) < 0.1f &&
              MathF.Abs(stMock.SampleGround(150f, 50f, g0) - 42f) < 0.1f)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // Ф12.2 (v0.56): жёсткий гейт MAX_TILES=2 на углу (4 желаемых тайла → активно ≤ 2)
+        int maxObserved = 0;
+        var stCap = new RegionStreamer(10, 20, 13, 100f, 0.35f, 1, maxTiles: 2, false,
+            req =>
+            {
+                var lt = new RegionStreamer.LoadedTile
+                {
+                    Key = req.Key, Grid = g1, OffsetX = (req.Key.X - 10) * 100f, OffsetZ = (req.Key.Y - 20) * 100f,
+                };
+                return Task.FromResult(lt);
+            });
+        stCap.RegisterInitialRegion(10, 10, 20, 20, g0);
+        stCap.UpdateCamera(new Vector3(90f, 20f, 10f), force: true); // угол NE (3 соседа в очереди)
+        stCap.WaitIdleAsync().GetAwaiter().GetResult();
+        maxObserved = stCap.LoadedCount;
+        CheckTag("Ф12.2: жёсткий гейт MAX_TILES=2 ограничивает очередь без thrashing (≤2, streamed=1)",
+            (maxObserved <= 2 && stCap.LoadedCount == 2 && stCap.TotalStreamedCount == 1 && stCap.TotalUnloadedCount == 0)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // Ф12.4 (v0.56): бесшовная стыковка кромок рельефа StitchTerrainBorders
+        var gWest = new TerrainData { W = 4, H = 4, StepX = 10f, StepZ = 10f, Heights = new float[16] };
+        var gEast = new TerrainData { W = 4, H = 4, StepX = 10f, StepZ = 10f, Heights = new float[16] };
+        for (int i = 0; i < 16; i++) { gWest.Heights[i] = 100f; gEast.Heights[i] = 104f; }
+        bool stOk = RegionStreamPlanner.StitchTerrainBorders(gEast, gWest, -1, 0);
+        CheckTag("Ф12.4: StitchTerrainBorders выравнивает общую кромку (100 м) и сглаживает 1-й столбец (102 м)",
+            (stOk && MathF.Abs(gEast.Heights[0] - 100f) < 0.01f &&
+             MathF.Abs(gEast.Heights[1] - 102f) < 0.01f &&
+             MathF.Abs(gEast.Heights[3] - 104f) < 0.01f)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // Ф12.4 (v0.56): внешнее terrain-only кольцо горизонта ComputeHorizonTiles
+        var fullSetH = new HashSet<TileKey> { new(10, 20), new(11, 20) };
+        var horTiles = RegionStreamPlanner.ComputeHorizonTiles(80f, 50f, 10, 20, 100f, fullSetH);
+        CheckTag("Ф12.4: ComputeHorizonTiles возвращает 7 остальных соседей 3×3 без дублей",
+            (horTiles.Count == 7 && !horTiles.Contains(new TileKey(10, 20)) && !horTiles.Contains(new TileKey(11, 20)))
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         return fails;
@@ -2953,12 +3028,50 @@ public partial class Main : Node3D
     /// Ф12.1: асинхронная подгрузка одного соседнего тайла Web Mercator (terrain + satellite + OSM)
     /// и монтирование в отдельную ноду region_z{z}_{tx}_{ty} со смещением от стартового тайла.
     /// </summary>
-    private async Task<RegionStreamer.LoadedTile> LoadStreamTileAsync(TileKey key)
+    private async Task<RegionStreamer.LoadedTile> LoadStreamTileAsync(TileLoadRequest req)
     {
+        TileKey key = req.Key;
+        bool terrainOnly = req.TerrainOnly;
         double west = TileXToLon(key.X, _terrainZoom);
         double east = TileXToLon(key.X + 1, _terrainZoom);
         double north = TileYToLat(key.Y, _terrainZoom);
         double south = TileYToLat(key.Y + 1, _terrainZoom);
+
+        Vector3 origin = RegionStreamPlanner.TileWorldOrigin(
+            key.X, key.Y, _streamer.OriginTx, _streamer.OriginTy, _streamer.TileMeters);
+        var root = new Node3D
+        {
+            Name = $"region_z{_terrainZoom}_{key.X}_{key.Y}",
+            Position = origin,
+        };
+
+        string tileCacheDir = $"{_streamCacheRootRef}/z{_terrainZoom}_{key.X}_{key.Y}";
+        bool cacheEligible = _streamCache && !terrainOnly && !_noOsm && !(_pick && _fly);
+
+        // Ф12.2: быстрая загрузка тайла из потайлового дискового кеша (11.6) без сети и билда.
+        if (cacheEligible &&
+            TryLoadTerrainCache(tileCacheDir, out ArrayMesh cachedTMesh, out Texture2D cachedTTex,
+                out TerrainData cachedGrid, out string cachedMode))
+        {
+            bool triplanarC = cachedMode == "texture";
+            var tMatC = MakeTerrainMaterial(cachedTTex, triplanarC);
+            root.AddChild(new MeshInstance3D { Name = "terrain", Mesh = cachedTMesh, MaterialOverride = tMatC });
+            AddChild(root);
+            if (LoadSceneCache(tileCacheDir, out long cVerts, out _, out _, root))
+            {
+                if (Night && _cachedLamps.Count > 0)
+                    AddNightLights(_cachedLamps,
+                        new Vector3(_streamer.TileMeters * 0.5f, 0f, _streamer.TileMeters * 0.5f), root);
+                GD.Print($"[stream] тайл ({key.X},{key.Y}) загружен из дискового кеша ({cVerts} верш., 0 fetch)");
+                return new RegionStreamer.LoadedTile
+                {
+                    Key = key, Root = root, Grid = cachedGrid,
+                    OffsetX = origin.X, OffsetZ = origin.Z, Pinned = false, TerrainOnly = false,
+                };
+            }
+            root.QueueFree();
+            root = new Node3D { Name = $"region_z{_terrainZoom}_{key.X}_{key.Y}", Position = origin };
+        }
 
         var tCoords = new List<(int z, int x, int y)> { (_terrainZoom, key.X, key.Y) };
         byte[][] tBytes = await _terrainFetcherRef.GetTilesAsync(TileFetcher.TerrainUrl, tCoords);
@@ -2967,8 +3080,13 @@ public partial class Main : Node3D
 
         TerrainData tileGrid = TerrainData.BuildGrid(
             tBytes, 1, 1, _terrainZoom, _centerLat, _meshResolution, _heightScale);
+        // Ф12.4: бесшовная стыковка кромок рельефа со всеми уже загруженными соседями.
+        int stitched = _streamer.StitchAgainstLoadedNeighbors(key, tileGrid);
+        if (stitched > 0)
+            GD.Print($"[stream] стыковка кромок рельефа тайла ({key.X},{key.Y}): {stitched} гран.");
 
         Texture2D tex;
+        Image satFinalTile = null;
         bool triplanar = false;
         if (_terrain == "texture")
         {
@@ -2989,9 +3107,10 @@ public partial class Main : Node3D
             byte[][] sBytes = await _satFetcherRef.GetTilesAsync(TileFetcher.SatelliteUrl, sCoords);
             if (CountNotNull(sBytes) > 0)
             {
-                var (stitched, _, tilePx) = SatelliteStitcher.Stitch(sBytes, colsS, rowsS);
-                Image cropped = CropToBbox(stitched, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
+                var (stitchedImg, _, tilePx) = SatelliteStitcher.Stitch(sBytes, colsS, rowsS);
+                Image cropped = CropToBbox(stitchedImg, sx0, sy0, tilePx, west, east, north, south, _satelliteZoom);
                 cropped.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
+                if (cacheEligible) satFinalTile = (Image)cropped.Duplicate();
                 if (_mipmaps) cropped.GenerateMipmaps();
                 tex = ImageTexture.CreateFromImage(cropped);
             }
@@ -3002,42 +3121,14 @@ public partial class Main : Node3D
             }
         }
 
-        Vector3 origin = RegionStreamPlanner.TileWorldOrigin(
-            key.X, key.Y, _streamer.OriginTx, _streamer.OriginTy, _streamer.TileMeters);
-        var root = new Node3D
-        {
-            Name = $"region_z{_terrainZoom}_{key.X}_{key.Y}",
-            Position = origin,
-        };
-
         ArrayMesh tMesh = MeshBuilder.Build(tileGrid);
-        var tMat = new StandardMaterial3D
-        {
-            Roughness = triplanar ? 0.98f : 1.0f,
-            Metallic = 0.0f,
-            AlbedoColor = _noTex ? Colors.Red : Colors.White,
-            TextureFilter = _mipmaps
-                ? BaseMaterial3D.TextureFilterEnum.LinearWithMipmaps
-                : BaseMaterial3D.TextureFilterEnum.Linear,
-            ShadingMode = _unshaded
-                ? BaseMaterial3D.ShadingModeEnum.Unshaded
-                : BaseMaterial3D.ShadingModeEnum.PerPixel,
-            CullMode = _cull == "disabled"
-                ? BaseMaterial3D.CullModeEnum.Disabled
-                : BaseMaterial3D.CullModeEnum.Back,
-        };
-        if (!_noTex) tMat.AlbedoTexture = tex;
-        if (triplanar && !_noTex)
-        {
-            tMat.Uv1Triplanar = true;
-            tMat.Uv1WorldTriplanar = true;
-            tMat.Uv1Scale = new Vector3(0.08f, 0.08f, 0.08f);
-        }
+        var tMat = MakeTerrainMaterial(tex, triplanar);
         root.AddChild(new MeshInstance3D { Name = "terrain", Mesh = tMesh, MaterialOverride = tMat });
         AddChild(root);
         await WaitFrames(1);
 
-        if (!_noOsm)
+        OsmPicker tilePicker = null;
+        if (!_noOsm && !terrainOnly)
         {
             try
             {
@@ -3047,7 +3138,8 @@ public partial class Main : Node3D
                     osmBbox, osmCacheDir, _osmSrc, _overpassServersRef, _osmTimeout);
                 if (tileOsm != null)
                 {
-                    OsmMeshBuilder.CollectPicks = false;
+                    bool buildPick = _pick && _fly;
+                    OsmMeshBuilder.CollectPicks = buildPick;
                     var tileFrame = new OsmGeoFrame
                     {
                         West = west,
@@ -3070,8 +3162,62 @@ public partial class Main : Node3D
                     AddOsmNode(tileMeshes.Water, "osm_water", true, root);
                     AddOsmNode(tileMeshes.Landuse, "osm_landuse", false, root);
                     AddPoiLayers(tileMeshes.Poi, root);
+
+                    // Ф12.3: подписи Label3D и ночной свет внутри ноды тайла (автовыгрузка вместе с root).
+                    var tilePicks = buildPick ? new List<OsmPickInfo>(tileMeshes.Pickables) : null;
+                    var tileLabelVerts = buildPick ? new List<Vector3>() : null;
+                    if (!_noLabels)
+                    {
+                        try
+                        {
+                            BuildOsmLabels(tileOsm, tileGrid, tileFrame, tilePicks, tileLabelVerts, root);
+                            BuildAddressLabels(tileOsm, tileGrid, tileFrame, root);
+                        }
+                        catch (Exception lex)
+                        {
+                            GD.PrintErr($"[stream] подписи тайла ({key.X},{key.Y}): {lex.Message}");
+                        }
+                    }
+                    if (Night && tileMeshes.LampHeads.Count > 0)
+                    {
+                        AddNightLights(tileMeshes.LampHeads,
+                            new Vector3(_streamer.TileMeters * 0.5f, 0f, _streamer.TileMeters * 0.5f), root);
+                    }
+                    if (buildPick && tilePicks is { Count: > 0 })
+                    {
+                        var srcs = new List<Vector3[]>
+                        {
+                            VertArray(tileMeshes.BuildingsPick),
+                            VertArray(tileMeshes.RoadsPick),
+                            VertArray(tileMeshes.Water),
+                            VertArray(tileMeshes.Landuse),
+                            VertArray(tileMeshes.BarriersPick),
+                            tileLabelVerts?.ToArray() ?? Array.Empty<Vector3>(),
+                        };
+                        var norms = new List<Vector3[]>
+                        {
+                            NormalArray(tileMeshes.BuildingsPick),
+                            NormalArray(tileMeshes.RoadsPick),
+                            NormalArray(tileMeshes.Water),
+                            NormalArray(tileMeshes.Landuse),
+                            NormalArray(tileMeshes.BarriersPick),
+                            new Vector3[srcs[5].Length],
+                        };
+                        tilePicker = new OsmPicker(tilePicks, srcs);
+                        tilePicker.SetNormals(norms);
+                    }
+
+                    // Ф12.2: сохраняем собранный тайл в потайловый кеш для мгновенного повторного входа.
+                    if (cacheEligible)
+                    {
+                        string modeStr = triplanar ? "texture" : "satellite";
+                        var tMeta = SaveTerrainCache(tileCacheDir, tMesh, satFinalTile, tileGrid, modeStr);
+                        SaveSceneCache(tileCacheDir, tileMeshes, tMeta, root);
+                    }
+
                     GD.Print($"[stream] OSM тайла ({key.X},{key.Y}): зд:{tileMeshes.BuildingCount} " +
-                             $"дор:{tileMeshes.RoadCount} верш:{tileMeshes.Vertices} инст:{tileMeshes.InstancedPropCount}");
+                             $"дор:{tileMeshes.RoadCount} верш:{tileMeshes.Vertices} инст:{tileMeshes.InstancedPropCount}" +
+                             (tilePicker != null ? $" pick:{tilePicks.Count}" : ""));
                 }
             }
             catch (Exception ex)
@@ -3086,10 +3232,39 @@ public partial class Main : Node3D
             Key = key,
             Root = root,
             Grid = tileGrid,
+            Picker = tilePicker,
             OffsetX = origin.X,
             OffsetZ = origin.Z,
             Pinned = false,
+            TerrainOnly = terrainOnly,
         };
+    }
+
+    private StandardMaterial3D MakeTerrainMaterial(Texture2D tex, bool triplanar)
+    {
+        var tMat = new StandardMaterial3D
+        {
+            Roughness = triplanar ? 0.98f : 1.0f,
+            Metallic = 0.0f,
+            AlbedoColor = _noTex ? Colors.Red : Colors.White,
+            TextureFilter = _mipmaps
+                ? BaseMaterial3D.TextureFilterEnum.LinearWithMipmaps
+                : BaseMaterial3D.TextureFilterEnum.Linear,
+            ShadingMode = _unshaded
+                ? BaseMaterial3D.ShadingModeEnum.Unshaded
+                : BaseMaterial3D.ShadingModeEnum.PerPixel,
+            CullMode = _cull == "disabled"
+                ? BaseMaterial3D.CullModeEnum.Disabled
+                : BaseMaterial3D.CullModeEnum.Back,
+        };
+        if (!_noTex) tMat.AlbedoTexture = tex;
+        if (triplanar && !_noTex)
+        {
+            tMat.Uv1Triplanar = true;
+            tMat.Uv1WorldTriplanar = true;
+            tMat.Uv1Scale = new Vector3(0.08f, 0.08f, 0.08f);
+        }
+        return tMat;
     }
 
     // POI-инстансинг (Ф3): одна MultiMesh-нода на категорию.
@@ -3333,7 +3508,7 @@ public partial class Main : Node3D
     }
 
     private void SaveSceneCache(string dir, OsmMeshBuilder.Result res,
-        Dictionary<string, object> terrainMeta = null)
+        Dictionary<string, object> terrainMeta = null, Node host = null)
     {
         try
         {
@@ -3342,7 +3517,8 @@ public partial class Main : Node3D
             int i = 0;
             var nodes = new List<object>();
             var plain = new List<string>();
-            foreach (var child in GetChildren())
+            Node owner = host ?? this;
+            foreach (var child in owner.GetChildren())
             {
                 if (child is MultiMeshInstance3D pm &&
                     pm.Name.ToString().StartsWith("osm_poi_"))
@@ -3394,7 +3570,7 @@ public partial class Main : Node3D
                 }
             }
             var labelsArr = new List<object>();
-            var labelsNode = GetNodeOrNull<Node3D>("osm_labels");
+            var labelsNode = owner.GetNodeOrNull<Node3D>("osm_labels");
             if (labelsNode != null)
                 foreach (var c in labelsNode.GetChildren())
                     if (c is Label3D lb)
@@ -3490,7 +3666,7 @@ public partial class Main : Node3D
     /// <summary>Загрузка сцены из кеша (Ф5.2): меши/POI/подписи/фонари.
     /// true — сцена восстановлена, шаги OSM/билд/подписи пропускаются.</summary>
     private bool LoadSceneCache(string dir, out long verts, out string summary,
-        out SceneCounts counts)
+        out SceneCounts counts, Node host = null)
     {
         verts = 0;
         summary = "";
@@ -3535,7 +3711,7 @@ public partial class Main : Node3D
                                 .Unshaded,
                             CullMode = BaseMaterial3D.CullModeEnum.Disabled,
                         };
-                    AddChild(node);
+                    (host ?? this).AddChild(node);
                     poiN++;
                 }
                 else
@@ -3561,7 +3737,7 @@ public partial class Main : Node3D
                                 : BaseMaterial3D.ShadingModeEnum.PerPixel,
                             CullMode = BaseMaterial3D.CullModeEnum.Disabled,
                         };
-                    AddChild(node);
+                    (host ?? this).AddChild(node);
                     meshN++;
                 }
             }
@@ -3570,7 +3746,7 @@ public partial class Main : Node3D
                 labels.GetArrayLength() > 0)
             {
                 var parent = new Node3D { Name = "osm_labels" };
-                AddChild(parent);
+                (host ?? this).AddChild(parent);
                 foreach (var l in labels.EnumerateArray())
                 {
                     float vr = l.TryGetProperty("v", out var vEl)
@@ -3628,7 +3804,7 @@ public partial class Main : Node3D
 
     /// <summary>Ночные источники (Ф5.3): OmniLight у головок фонарей в
     /// радиусе GOR_NIGHT_RADIUS (450 м) от центра сцены, максимум 150.</summary>
-    private int AddNightLights(List<Vector3> lamps, Vector3 origin)
+    private int AddNightLights(List<Vector3> lamps, Vector3 origin, Node host = null)
     {
         if (lamps.Count == 0) return 0;
         float radius = 450f;
@@ -3637,7 +3813,7 @@ public partial class Main : Node3D
                 out float r) && r > 0f)
             radius = r;
         var parent = new Node3D { Name = "osm_night_lights" };
-        AddChild(parent);
+        (host ?? this).AddChild(parent);
         int n = 0;
         foreach (var p in lamps)
         {
