@@ -856,6 +856,99 @@ void fragment() {
 
     private static Result _activeRes;
 
+    /// <summary>
+    /// v0.57.2 (GOR_DEDUP_PARTS=1): дедуп детализированных корпусов —
+    /// «нехорошая практика OSM», когда поверх детального здания
+    /// (building:part) начерчен отдельный грубый корпус (building=*),
+    /// и при рендере грубый бокс режет/прячет детальные части.
+    /// Порт ClearPartsedBuilding/IsUseInParts из Unity-рендера
+    /// пользователя (BuildingMaker.cs): корпус БЕЗ building:part
+    /// удаляется из выборки, если его состав полностью повторяется
+    /// building:part-объектами:
+    ///  - way-корпус: part-way повторяет его точный набор узлов
+    ///    (равные количества, все узлы part содержатся в main);
+    ///  - relation-корпус: part-relation имеет общий way-член.
+    /// Outline/parts корректных type=building отношений (Simple 3D)
+    /// не трогаются — билдер и так не рендерит их outline.
+    /// </summary>
+    /// <returns>число удалённых way- и relation-корпусов</returns>
+    public static (int Ways, int Relations) DeduplicatePartedBuildings(OsmData osm)
+    {
+        if (osm?.Ways == null) return (0, 0);
+
+        static bool HasPart(Dictionary<string, string> t) =>
+            t != null && t.ContainsKey("building:part");
+        static bool IsBuilding(Dictionary<string, string> t) =>
+            t != null && t.TryGetValue("building", out string b) && b != "no";
+
+        // Оже-защита: way-члены type=building отношений (outline и part)
+        var outlineIds = new HashSet<long>();
+        foreach (OsmRelation rel in osm.Relations)
+        {
+            if (rel.Tags == null ||
+                !rel.Tags.TryGetValue("type", out string rt) || rt != "building")
+                continue;
+            foreach (OsmMember m in rel.Members ?? new List<OsmMember>())
+                if (m.Type == "way") outlineIds.Add(m.Ref);
+        }
+
+        List<OsmWay> partWays = new();
+        foreach (OsmWay w in osm.Ways)
+            if (HasPart(w.Tags)) partWays.Add(w);
+        List<OsmRelation> partRels = new();
+        foreach (OsmRelation r in osm.Relations)
+            if (HasPart(r.Tags)) partRels.Add(r);
+        if (partWays.Count == 0 && partRels.Count == 0) return (0, 0);
+
+        var dropWays = new List<OsmWay>();
+        foreach (OsmWay w in osm.Ways)
+        {
+            if (w.NodeIds is not { Length: > 0 } || outlineIds.Contains(w.Id))
+                continue;
+            if (!IsBuilding(w.Tags) || HasPart(w.Tags)) continue;
+            foreach (OsmWay p in partWays)
+            {
+                if (p.NodeIds == null || p.NodeIds.Length != w.NodeIds.Length)
+                    continue;
+                var mainNodes = new HashSet<long>(w.NodeIds);
+                bool all = true;
+                foreach (long id in p.NodeIds)
+                    if (!mainNodes.Contains(id)) { all = false; break; }
+                if (all) { dropWays.Add(w); break; }
+            }
+        }
+
+        var dropRels = new List<OsmRelation>();
+        foreach (OsmRelation rel in osm.Relations)
+        {
+            if (!IsBuilding(rel.Tags) || HasPart(rel.Tags)) continue;
+            var mainIds = new HashSet<long>();
+            foreach (OsmMember m in rel.Members ?? new List<OsmMember>())
+                if (m.Type == "way") mainIds.Add(m.Ref);
+            if (mainIds.Count == 0) continue;
+            foreach (OsmRelation pr in partRels)
+            {
+                bool hit = false;
+                foreach (OsmMember m in pr.Members ?? new List<OsmMember>())
+                    if (m.Type == "way" && mainIds.Contains(m.Ref))
+                    { hit = true; break; }
+                if (hit) { dropRels.Add(rel); break; }
+            }
+        }
+
+        if (dropWays.Count > 0)
+        {
+            var ids = new HashSet<long>(dropWays.Select(x => x.Id));
+            osm.Ways.RemoveAll(x => ids.Contains(x.Id));
+        }
+        if (dropRels.Count > 0)
+        {
+            var ids = new HashSet<long>(dropRels.Select(x => x.Id));
+            osm.Relations.RemoveAll(x => ids.Contains(x.Id));
+        }
+        return (dropWays.Count, dropRels.Count);
+    }
+
     public static Result Build(OsmData osm, TerrainData grid, OsmGeoFrame frame)
     {
         PlinthSegs = 0; LitWins = 0; PhotoWins = 0; FoamSegs = 0; ShopfrontWins = 0;

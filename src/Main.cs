@@ -383,6 +383,16 @@ public partial class Main : Node3D
                          $"отношений {osm.Relations.Count}");
             }
 
+            // v0.57.2 (GOR_DEDUP_PARTS=1): дедуп детализированных корпусов —
+            // грубый building поверх building:part удаляется до построения
+            // мешей (порт логики Unity-рендера пользователя).
+            if (EnvD("GOR_DEDUP_PARTS", 0) == 1)
+            {
+                var (ddWays, ddRels) = OsmMeshBuilder.DeduplicatePartedBuildings(osm);
+                GD.Print($"[dedup] корпусов-дублей поверх building:part " +
+                         $"убрано: путей {ddWays}, отношений {ddRels}");
+            }
+
             GD.Print($"[7] OSM: {osm.Nodes.Count} узлов, {osm.Ways.Count} путей, " +
                      $"{osm.Relations.Count} отношений, источник {osm.Source}" +
                      $"{(osm.FromCache ? " (из кэша)" : "")} " +
@@ -3081,6 +3091,55 @@ public partial class Main : Node3D
                     ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         }
 
+        // v0.57.2 (GOR_DEDUP_PARTS): дедуп корпусов-дублей building:part
+        {
+            var ddOsm = new OsmData();
+            ddOsm.Ways.Add(new OsmWay   // грубый корпус поверх детальной части
+            {
+                Id = 97001,
+                NodeIds = new long[] { 11, 12, 13, 14, 11 },
+                Tags = new() { { "building", "yes" } },
+            });
+            ddOsm.Ways.Add(new OsmWay   // part с тем же контуром → main лишний
+            {
+                Id = 97002,
+                NodeIds = new long[] { 11, 12, 13, 14, 11 },
+                Tags = new() { { "building:part", "yes" } },
+            });
+            ddOsm.Ways.Add(new OsmWay   // обычное здание — не тронуть
+            {
+                Id = 97003,
+                NodeIds = new long[] { 21, 22, 23, 21 },
+                Tags = new() { { "building", "house" } },
+            });
+            var (ddW, ddR) = OsmMeshBuilder.DeduplicatePartedBuildings(ddOsm);
+            CheckTag("Дедуп корпусов: way-дубль building поверх building:part удалён, соседи целы",
+                (ddW == 1 && ddR == 0 &&
+                 ddOsm.Ways.All(x => x.Id != 97001) &&
+                 ddOsm.Ways.Any(x => x.Id == 97002) &&
+                 ddOsm.Ways.Any(x => x.Id == 97003))
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
+        {
+            var drOsm = new OsmData();
+            drOsm.Relations.Add(new OsmRelation
+            {
+                Id = 97101,
+                Members = new() { new OsmMember { Type = "way", Ref = 97201, Role = "outer" } },
+                Tags = new() { { "building", "yes" }, { "type", "multipolygon" } },
+            });
+            drOsm.Relations.Add(new OsmRelation
+            {
+                Id = 97102,
+                Members = new() { new OsmMember { Type = "way", Ref = 97201, Role = "part" } },
+                Tags = new() { { "building:part", "yes" } },
+            });
+            var (prW, prR) = OsmMeshBuilder.DeduplicatePartedBuildings(drOsm);
+            CheckTag("Дедуп корпусов: relation-дубль с общим way-членом удалён",
+                (prW == 0 && prR == 1 && drOsm.Relations.All(x => x.Id != 97101))
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
+
         return fails;
     }
 
@@ -3225,6 +3284,16 @@ public partial class Main : Node3D
                 string osmCacheDir = Path.Combine(_cacheDirRef, "osm");
                 OsmData tileOsm = await OsmLoader.LoadAsync(
                     osmBbox, osmCacheDir, _osmSrc, _overpassServersRef, _osmTimeout);
+                // v0.57.2: дедуп корпусов-дублей и в стриминговых тайлах
+                // (main и его building:part обычно в одном тайле; межтайловые
+                // случаи не ловятся — известно).
+                if (tileOsm != null && EnvD("GOR_DEDUP_PARTS", 0) == 1)
+                {
+                    var (sdW, sdR) = OsmMeshBuilder.DeduplicatePartedBuildings(tileOsm);
+                    if (sdW + sdR > 0)
+                        GD.Print($"[dedup] тайл ({key.X},{key.Y}): убрано " +
+                                 $"путей {sdW}, отношений {sdR}");
+                }
                 if (tileOsm != null)
                 {
                     bool buildPick = _pick && _fly;
