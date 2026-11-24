@@ -494,6 +494,27 @@ public partial class Main : Node3D
         var center = new Vector3(extent / 2f, 0, extent / 2f);
         center.Y = grid.SampleClamped(center.X, center.Z);
 
+        // v0.57.1: точка спавна камеры = мировые координаты ровно
+        // (_centerLat, _centerLon) — точное обращение Web Mercator
+        // RegionStreamPlanner.WorldToLatLon (мир (0,0) = СЗ-угол тайла
+        // (tx0,ty0), tileMeters как у стримера). Раньше камера вставала
+        // в геометрический центр тайловой сетки и уезжала от запрошенной
+        // точки до полтайла (~1.4–1.7 км на z13).
+        double nMerc = Math.Pow(2.0, _terrainZoom);
+        double fxMerc = (_centerLon + 180.0) / 360.0 * nMerc;
+        double fyMerc = nMerc * (1.0 -
+            Math.Asinh(Math.Tan(_centerLat * Math.PI / 180.0)) / Math.PI) / 2.0;
+        float spawnTileMeters = (float)TerrainData.TileWidthMeters(_terrainZoom, _centerLat);
+        var focusPoint = new Vector3(
+            (float)((fxMerc - tx0) * spawnTileMeters), 0f,
+            (float)((fyMerc - ty0) * spawnTileMeters));
+        focusPoint.Y = grid.SampleClamped(focusPoint.X, focusPoint.Z);
+        var (chkLat, chkLon) = RegionStreamPlanner.WorldToLatLon(
+            focusPoint.X, focusPoint.Z, tx0, ty0, _terrainZoom, spawnTileMeters);
+        GD.Print($"[spawn] точка {_centerLat:F6},{_centerLon:F6} → мир " +
+                 $"({focusPoint.X:F1}, {focusPoint.Z:F1}), обратное: " +
+                 $"{chkLat:F6},{chkLon:F6}");
+
         // Ф5.2: сохранение сцены; Ф5.3: ночные источники света у фонарей.
         if (SceneSaveDir.Length > 0 && osmMeshes != null)
         {
@@ -602,12 +623,20 @@ public partial class Main : Node3D
             fly.ScreenshotRequested += OnManualShot;
             _shotDirRef = shotDir;
 
-            Vector3 pos = center + new Vector3(-0.55f * extent, 0.42f * extent, 0.62f * extent);
+            // v0.57.1: спавн ровно в точке (_centerLat, _centerLon), на высоте
+            // глаз (GOR_SPAWN_ALT, по умолчанию 1.7 м над рельефом), лицом к
+            // северу; GOR_SPAWN_YAW поворачивает по часовой от севера (°).
+            float spawnAlt = (float)EnvD("GOR_SPAWN_ALT", 1.7);
+            float spawnYaw = (float)EnvD("GOR_SPAWN_YAW", 0.0);
+            Vector3 pos = focusPoint + new Vector3(0f, spawnAlt, 0f);
             float ground = grid.SampleClamped(pos.X, pos.Z);
-            if (pos.Y < ground + 250f)
-                pos.Y = ground + 250f;
+            if (pos.Y < ground + 1.7f)
+                pos.Y = ground + 1.7f;
             _camera.Position = pos;
-            _camera.LookAt(center, Vector3.Up);
+            double yawRad = spawnYaw * Math.PI / 180.0;
+            _camera.LookAt(
+                pos + new Vector3(MathF.Sin((float)yawRad), 0f, -MathF.Cos((float)yawRad)),
+                Vector3.Up);
             fly.SyncAngles();
 
             _hint.Text =
@@ -3034,6 +3063,23 @@ public partial class Main : Node3D
         CheckTag("Ф13.2: отдельно стоящие bus_stop + bench + lift_gate ориентируются и строятся",
             (propRes.PoiCount >= 2 && propRes.BarrierCount >= 1)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // v0.57.1: спавн по координатам — обращение Mercator в обе стороны
+        {
+            int stx = 4950, sty = 2561, sz = 13;
+            float stm = 2753f;
+            var (rtLat, rtLon) = RegionStreamPlanner.WorldToLatLon(
+                1234f, 567f, stx, sty, sz, stm);
+            double nm = Math.Pow(2.0, sz);
+            double fx = (rtLon + 180.0) / 360.0 * nm;
+            double fy = nm * (1.0 -
+                Math.Asinh(Math.Tan(rtLat * Math.PI / 180.0)) / Math.PI) / 2.0;
+            float wx = (float)((fx - stx) * stm);
+            float wz = (float)((fy - sty) * stm);
+            CheckTag("Спавн: LatLon→World — точная инверсия WorldToLatLon (±0.5 м)",
+                (MathF.Abs(wx - 1234f) <= 0.5f && MathF.Abs(wz - 567f) <= 0.5f)
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
 
         return fails;
     }
