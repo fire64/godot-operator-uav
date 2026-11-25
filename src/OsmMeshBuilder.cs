@@ -2518,9 +2518,14 @@ void fragment() {
             or BuildingSpec.RoofShape.Round;
         bool roofable = domeLike
             ? (holes == null || holes.Count == 0) && outer.Count >= 4 &&
-              // 10 м2: узкие башни-ротонды (way 1067655673 — 10.2 м2)
-              // прежде отсекались порогом 30 и получали плоскую крышу.
-              area >= 10 && IsConvexPoly(outer)
+              // 5 м2: порог против вырожденных щепок; купольная форма —
+              // явный roof:shape, уважаем даже на малых главках.
+              // История: порог 30 отсекал узкие башни-ротонды (v0.42.1,
+              // way 1067655673 — 10.2 м2 → 10); малые главки-луковки
+              // барабанов Лавры ниже и его: way 447441545 (8.3 м2,
+              // 9-угольник r≈1.7 м, onion, height 32/min_height 20) —
+              // получал плоский верх. Порог → 5.
+              area >= 5 && IsConvexPoly(outer)
             : quad;
         acc.SetMaterial("buildingroof/" + spec.RoofMatKey); // крыша (и плоская)
         if (roofable && spec.Shape != BuildingSpec.RoofShape.Flat)

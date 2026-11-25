@@ -3140,6 +3140,62 @@ public partial class Main : Node3D
                     ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         }
 
+        // v0.57.3: onion на малой главке — барабан way 447441545 (8.3 м2,
+        // 9-угольник r≈1.7 м, height 32/min_height 20/roof:height 6) прежде
+        // отсекался порогом площади 10 и получал плоский верх.
+        {
+            double oLat = 56.310203, oLon = 38.132289, rM = 1.72;
+            var lFrame = new OsmGeoFrame
+            {
+                West = 38.12, North = 56.32,
+                Scale = Math.Cos(oLat * Math.PI / 180.0),
+            };
+            var lGrid = new TerrainData
+            {
+                W = 26, H = 26, StepX = 60f, StepZ = 60f,
+                Heights = new float[26 * 26],
+            };
+            OsmData Drum(bool onion)
+            {
+                var d = new OsmData();
+                var tags = new Dictionary<string, string>
+                {
+                    ["building:part"] = "yes",
+                    ["height"] = "32",
+                    ["min_height"] = "20",
+                    ["roof:height"] = "6",
+                    ["roof:colour"] = "#FFBE60",
+                };
+                if (onion) tags["roof:shape"] = "onion";
+                double kM = 111320.0 * Math.Cos(oLat * Math.PI / 180.0);
+                var geom = new double[9][];
+                for (int i = 0; i < 8; i++)
+                {
+                    double a = i / 8.0 * 2.0 * Math.PI;
+                    geom[i] = new[]
+                    {
+                        oLat + rM * Math.Sin(a) / 111320.0,
+                        oLon + rM * Math.Cos(a) / kM,
+                    };
+                }
+                geom[8] = geom[0];
+                d.Ways.Add(new OsmWay
+                {
+                    Id = 447441545,
+                    NodeIds = new long[] { 1, 2, 3, 4, 5, 6, 7, 8, 1 },
+                    Tags = tags,
+                    Geometry = geom,
+                });
+                return d;
+            }
+            var onRes = OsmMeshBuilder.Build(Drum(true), lGrid, lFrame);
+            var flRes = OsmMeshBuilder.Build(Drum(false), lGrid, lFrame);
+            CheckTag("Onion на малой главке 8.3 м2 (way 447441545): купол строится",
+                (onRes.BuildingCount == 1 && flRes.BuildingCount == 1 &&
+                 onRes.Vertices > flRes.Vertices)
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
+
         return fails;
     }
 
