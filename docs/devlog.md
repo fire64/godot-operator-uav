@@ -1833,3 +1833,12 @@ Way 36128102 «Сушильная башня» (Лавра, 56.311358/38.132131)
 - Визуальная проверка: Ейск — длинный склад (многоугольный след) с двускатной крышей по всей длине, фронтоны и скаты без дыр; Лавра/Сити — сцены живые, крыши на месте. Кадры: `download/v058_0/yeysk_roofs.png`, `lavra_roofs.png`; образцы журналов 4 сцен: `download/v058_0/rooflog_*.log`.
 - Окружение: песочница пересобралась посреди задачи — репо восстановлен клоном fire64/godot_osm_render @ 7dd2ac7 (remote найден через токен из /tmp-зеркала), Godot/dotnet/Xvfb/токены скопированы из /tmp/my-project, run_measure.sh возвращён.
 
+
+## 2026-11-25 — v0.59.1: аудит трёх полигонов по точечному журналу → заявка №8 (props_request_v6.md) ✅
+
+Запрос пользователя: «прогони Ейск, Москва-Сити, Сергиев Посад, собери логи, посмотри что упускаем, вышли новую заявку на контент».
+
+- Прогоны v0.59.0 (res 513, tex 1024, overpass.private.coffee): Ейск EXIT=0 RSS 1.29 ГБ — 76 записей; Сити EXIT=0 RSS 2.40 ГБ — 181; Посад EXIT=0 RSS 1.61 ГБ — 62. Точечный раздел: **186 типов / 1748 объектов** (Ейск 247, Сити 1226, Посад 275).
+- Агрегатор `scripts/analyze_ni_v059.py` (workspace): топ — `railway=switch` 276, `public_transport=stop_position` 182, `platform` 132, `railway=milestone` 111, `barrier=kerb` 106 (узлы — шум), `railway=crossing` 85, `railway=stop` 66, `power=tower/pole` 60, `playground=*` без leisure 47, барьеры sliding_beam/entrance/wicket_gate/chain 50, `place=suburb/…` 15, `xmas:feature=tree` 6. Скипы: 41 незамкнутое кольцо МП (Сити). «Прочие» чисты — только `wall:colour=motley` ×2 (Посад).
+- Находка: `sliding_beam → infra/lift_gate` значилась подключённой в заявке №7, но лог ×20 — маппинга в коде нет (долг). Модели `power/pylon_35`, `power/pole_power`, `infra/turnstile`, `infra/gate_swing`, `infra/chain_line`, `infra/sign_ped`, `infra/info_board` есть — ~700 объектов закрывается код-маппингами без поставки.
+- **Заявка №8** (`docs/props_request_v6.md`): P0 — `infra/switch_box` (276), `infra/stop_sign` (248 stop_position+stop), `infra/milestone` (111), `infra/payment_terminal` (14), `infra/ev_charger` (8), `infra/parcel_locker` (5); P1 — `infra/speed_limit_sign`, `play/xmas_tree`, `infra/fire_cabinet`; P2 — `park/shrub`. Текстур не требуется. Код-задачи v0.60.0 и список сознательного игнора (kerb-узлы, noexit, анонимные услуги без name 427 шт.) — внутри. Ожидаемое сокращение журнала: 1748 → ~600.

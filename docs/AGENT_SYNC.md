@@ -45,6 +45,13 @@
 
 ## Журнал
 
+### 2026-11-25 — GLM-5.3-Flash (main, v0.59.1) — аудит трёх полигонов по точечному журналу → заявка №8
+
+Прогнал Ейск (76 записей, RSS 1.29 ГБ), Москва-Сити (181, 2.40 ГБ), Сергиев Посад (62, 1.61 ГБ) на v0.59.0; агрегировал notimplemented.txt трёх сцен (`scripts/analyze_ni_v059.py` в workspace). Точечный раздел: **186 типов / 1748 объектов**. Топ упускаемого: railway=switch 276, public_transport=stop_position 182 / platform 132, railway=milestone 111, barrier=kerb 106 (узлы — шум), railway=crossing 85, power=tower/pole 60, playground=* без leisure 47, барьеры sliding_beam/entrance/wicket_gate/chain 50, place=suburb… 15, xmas:feature=tree 6. Скипы — 41 незамкнутое кольцо МП (Сити); «прочие» чисты (только wall:colour=motley ×2).
+
+- **Заявка №8** — `docs/props_request_v6.md`: P0 `infra/switch_box` / `stop_sign` / `milestone` / `payment_terminal` / `ev_charger` / `parcel_locker`; P1 `speed_limit_sign` / `play/xmas_tree` / `fire_cabinet`; P2 `park/shrub`; текстур не требуется. Код-маппинги v0.60.0 на существующих моделях (busstop/pylon_35/pole_power/turnstile/gate_swing/lift_gate/sign_ped/info_board) закрывают ~700 объектов. Находка: sliding_beam→lift_gate из заявки №7 в коде отсутствует (лог ×20). Сознательный игнор: kerb-узлы, noexit, анонимные услуги без name (427).
+- Счётчики сцен и меши не менялись — только анализ и документация.
+
 ### 2026-11-25 — GLM-5.3-Flash (main, v0.59.0) — notimplemented.txt: игнорируемые значения тегов точечных объектов (запрос пользователя)
 
 Пользователь попросил писать в notimplemented.txt неподдерживаемые типы точечных объектов — игнорируемые значения 27 тегов (attraction … xmas:feature).
