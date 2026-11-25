@@ -460,6 +460,9 @@ internal static class BuildingSpec
             "saltbox" or "catslide" or "crosspitched" => RoofShape.Saltbox,
             "hipped" or "hipped2" or "side_hipped" => RoofShape.Hip,
             "gabled" or "cross_gabled" => RoofShape.Gable,
+            // v0.58.0: apse_gabled — апсида с двускатной крышей (Москва,
+            // 6 шт в журнале [rooflog]) — по силуэту двускатная.
+            "apse_gabled" => RoofShape.Gable,
             "pyramidal" or "pyramid" => RoofShape.Pyramid,
             "skillion" or "flat_slope" or "shed" => RoofShape.Skillion,
             "dome" or "round" or "onion" or "halfonion" or "salient"

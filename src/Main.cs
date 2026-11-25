@@ -3272,7 +3272,8 @@ public partial class Main : Node3D
                     ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         }
 
-        // v0.57.5: классификатор причин плоских крыш (журнал [rooflog]).
+        // v0.58.0: классификатор причин плоских крыш (журнал [rooflog]) —
+        // отсечения по вогнутости/4-угольности/порогу 40 м² убраны.
         {
             void CheckReason(string name, string got, string want)
             {
@@ -3280,30 +3281,29 @@ public partial class Main : Node3D
                 GD.Print($"[selftest] {(ok ? "OK  " : "FAIL")} {name}: {got}");
                 if (!ok) fails++;
             }
-            // Сливер 4.2 м² ниже порога купольных форм 5 (v0.57.3);
-            // главка 8.3 м² с v0.57.3 строится — не отклонение.
-            CheckReason("rooflog: сливер 4.2 м² → площадь",
+            // Сливер 1.5 м² ниже мусорного порога купольных форм 2
+            // (v0.58.0: порог 5 → 2, главки 2.5–4.9 м² строятся).
+            CheckReason("rooflog: сливер 1.5 м² → площадь",
                 OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Onion,
-                    "onion", false, 9, 4.2, true, false),
-                "площадь 4.2 м² < 5");
-            CheckReason("rooflog: главка 8.3 м² → строится (null)",
+                    "onion", false, 9, 1.5),
+                "площадь 1.5 м² < 2");
+            CheckReason("rooflog: главка 4.2 м² → строится (null)",
                 OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Onion,
-                    "onion", false, 9, 8.3, true, false),
+                    "onion", false, 9, 4.2),
                 null);
-            // Купол на вогнутом кольце.
-            CheckReason("rooflog: вогнутый купол → вогнутый контур",
+            // v0.58.0: вогнутые кольца валидны для всех купольных форм.
+            CheckReason("rooflog: вогнутый купол → строится (null)",
                 OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Dome,
-                    "dome", false, 8, 171.9, false, false),
-                "вогнутый контур");
-            // Пирамида на вогнутом кольце — строится (v0.57.4).
+                    "dome", false, 8, 171.9),
+                null);
             CheckReason("rooflog: вогнутая пирамида → строится (null)",
                 OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Pyramid,
-                    "pyramidal", false, 8, 171.9, false, false),
+                    "pyramidal", false, 8, 171.9),
                 null);
             // Неизвестное значение тега — сырой тег в причине.
             string unk = OsmMeshBuilder.RoofFlatReason(
                 BuildingSpec.RoofShape.Flat, "quadruple_saltbox_dome",
-                false, 4, 100, true, true);
+                false, 4, 100);
             CheckReason("rooflog: неизвестное значение → сырой тег",
                 unk.StartsWith("неизвестное roof:shape 'quadruple_saltbox_dome'")
                     ? "неизвестное roof:shape '…'" : unk ?? "null",
@@ -3311,13 +3311,133 @@ public partial class Main : Node3D
             // Плоская по умолчанию — не отклонение.
             CheckReason("rooflog: без тега формы → не отклонение (null)",
                 OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Flat,
-                    null, false, 4, 100, true, true),
+                    null, false, 4, 100),
                 null);
-            // Двускатная на 5 вершинах — не 4-угольник.
-            CheckReason("rooflog: двускатная 5 вершин → не 4-угольник",
+            // v0.58.0: N-угольники и малые площади — строятся.
+            CheckReason("rooflog: двускатная 5 вершин → строится (null)",
                 OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Gable,
-                    "gabled", false, 5, 100, true, false),
-                "не 4-угольник (5 вершин)");
+                    "gabled", false, 5, 100),
+                null);
+            CheckReason("rooflog: двускатная 20 м² → строится (null)",
+                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Gable,
+                    "gabled", false, 4, 20),
+                null);
+            CheckReason("rooflog: дырки → отклонение",
+                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Gable,
+                    "gabled", true, 4, 100),
+                "внутренние кольца (дырки)");
+            CheckReason("rooflog: купол на треугольнике → меньше 4 вершин",
+                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Dome,
+                    "dome", false, 3, 100),
+                "меньше 4 вершин (3)");
+        }
+
+        // v0.58.0: N-угольный билдер скатных — крыша строится там, где
+        // прежний гейт отдавал плоский верх (гексагон, вогнутый L-след,
+        // треугольник skillion way 55466936, пентагон hip, вогнутый dome).
+        {
+            double tLat = 46.737291, tLon = 38.288904; // Ейск
+            var tFrame = new OsmGeoFrame
+            {
+                West = 38.27, North = 46.75,
+                Scale = Math.Cos(tLat * Math.PI / 180.0),
+            };
+            var tGrid = new TerrainData
+            {
+                W = 26, H = 26, StepX = 60f, StepZ = 60f,
+                Heights = new float[26 * 26],
+            };
+            double kM = 111320.0 * Math.Cos(tLat * Math.PI / 180.0);
+
+            OsmData PolyRoof(double[][] ring, string shapeTag, int id)
+            {
+                var d = new OsmData();
+                var geom = new double[ring.Length + 1][];
+                for (int i = 0; i < ring.Length; i++)
+                    geom[i] = new[]
+                    {
+                        tLat + ring[i][1] / 111320.0,
+                        tLon + ring[i][0] / kM,
+                    };
+                geom[ring.Length] = geom[0];
+                var tags = new Dictionary<string, string>
+                {
+                    ["building"] = "yes",
+                    // height 2: < 2.5 — у близнеца нет трубы/вентов
+                    // (area > 80), сравнение вершин чистое.
+                    ["height"] = "2",
+                };
+                if (shapeTag != null) tags["roof:shape"] = shapeTag;
+                d.Ways.Add(new OsmWay
+                {
+                    Id = id,
+                    NodeIds = Enumerable.Range(1, ring.Length + 1)
+                        .Select(v => (long)v).ToArray(),
+                    Tags = tags,
+                    Geometry = geom,
+                });
+                return d;
+            }
+
+            void CheckPoly(string name, double[][] ring, string shapeTag,
+                int id)
+            {
+                var r = OsmMeshBuilder.Build(PolyRoof(ring, shapeTag, id),
+                    tGrid, tFrame);
+                // Близнец с явным flat: height 8 попадает в эвристику
+                // «домовым типам — gabled», и без явного flat близнец
+                // строит ту же N-угольную крышу (v0.58.0).
+                var f = OsmMeshBuilder.Build(PolyRoof(ring, "flat", id),
+                    tGrid, tFrame);
+                bool ok = r.BuildingCount == 1 && f.BuildingCount == 1 &&
+                    r.Vertices > f.Vertices; // крыша добавляет геометрию
+                GD.Print($"[selftest] {(ok ? "OK  " : "FAIL")} {name}: " +
+                         $"крыша {r.Vertices} против плоской {f.Vertices}");
+                if (!ok) fails++;
+            }
+
+            // Регулярный шестиугольник r≈8 м (gable на 6 вершинах).
+            double[][] hex = Enumerable.Range(0, 6).Select(k =>
+                new double[]
+                {
+                    8 * Math.Cos(k * Math.PI / 3.0),
+                    8 * Math.Sin(k * Math.PI / 3.0),
+                }).ToArray();
+            CheckPoly("N-уг: gable на 6 вершинах строится", hex,
+                "gabled", 101);
+            // Вогнутый L-след (6 вершин, вырез) — двускатная.
+            CheckPoly("N-уг: gable на вогнутом L строится",
+                new[]
+                {
+                    new double[] { 0, 0 }, new double[] { 16, 0 },
+                    new double[] { 16, 8 }, new double[] { 8, 8 },
+                    new double[] { 8, 16 }, new double[] { 0, 16 },
+                }, "gabled", 102);
+            // Треугольник skillion (Москва way 55466936 — «меньше
+            // 4 вершин» в v0.57.5).
+            CheckPoly("N-уг: skillion на треугольнике строится",
+                new[]
+                {
+                    new double[] { 0, 0 }, new double[] { 15, 0 },
+                    new double[] { 7.5, 13 },
+                }, "skillion", 103);
+            // Пентагон hip.
+            double[][] pent = Enumerable.Range(0, 5).Select(k =>
+                new double[]
+                {
+                    8 * Math.Cos(k * 2 * Math.PI / 5.0),
+                    8 * Math.Sin(k * 2 * Math.PI / 5.0),
+                }).ToArray();
+            CheckPoly("N-уг: hip на 5 вершинах строится", pent,
+                "hipped", 104);
+            // Вогнутый контур + купол (стадион-класс, Москва 468901539).
+            CheckPoly("N-уг: dome на вогнутом контуре строится",
+                new[]
+                {
+                    new double[] { 0, 0 }, new double[] { 30, 0 },
+                    new double[] { 30, 10 }, new double[] { 20, 6 },
+                    new double[] { 10, 6 }, new double[] { 0, 10 },
+                }, "dome", 105);
         }
 
         return fails;

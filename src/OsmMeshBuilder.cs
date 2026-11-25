@@ -2507,10 +2507,12 @@ void fragment() {
         if (height > 2.4f)
             AddDoor(acc, outer, baseY + mhLocal, center, topY);
 
-        // Кровля: формы roof:shape — только для простых 4-угольников без
-        // дырок (сложные контуры → плоская крыша, ухищрения не масштабируем).
-        bool quad = (holes == null || holes.Count == 0) && outer.Count == 4 &&
-            area >= 40 && IsConvexQuad(outer);
+        // Кровля: формы roof:shape на простых кольцах без дырок.
+        // v0.58.0: требование «строго выпуклый 4-угольник, ≥ 40 м²»
+        // убрано — квады обслуживают прежние специализированные
+        // билдеры, остальные контуры (3+ вершин, вогнутые включительно)
+        // — N-угольный BuildPolygonRoof; купольные формы — как прежде
+        // на кольцах N >= 4 (веер/полусфера валидны на вогнутых).
         // Купола/пирамиды/луковицы/цилиндры ставятся и на многоугольные
         // ротонды (N >= 4): раньше требовался строго 4-угольник и купол
         // молча падал в плоскую. v0.42.1: Onion и Round тоже — апсиды и
@@ -2522,22 +2524,22 @@ void fragment() {
             or BuildingSpec.RoofShape.Round;
         bool roofable = domeLike
             ? (holes == null || holes.Count == 0) && outer.Count >= 4 &&
-              // 5 м2: порог против вырожденных щепок; купольная форма —
-              // явный roof:shape, уважаем даже на малых главках.
-              // История: порог 30 отсекал узкие башни-ротонды (v0.42.1,
-              // way 1067655673 — 10.2 м2 → 10); малые главки-луковки
-              // барабанов Лавры ниже и его: way 447441545 (8.3 м2,
-              // 9-угольник r≈1.7 м, onion, height 32/min_height 20) —
-              // получал плоский верх. Порог → 5.
-              area >= 5 &&
-              // Вогнутость исключала пирамиду на ступенчатом следе, хотя
-              // веер «ребро → вершина-центроид» валиден на любом простом
-              // кольце: Сушильная башня Лавры (way 36128102 — 8-угольник
-              // 14.5×14.3 м с вырезами 1.6-3.1 м, pyramidal, roof:height 10)
-              // получала плоский верх. Купола/луковицы/цилиндры — на
-              // выпуклых, как прежде.
-              (spec.Shape == BuildingSpec.RoofShape.Pyramid || IsConvexPoly(outer))
-            : quad;
+              // v0.58.0: порог 2 м² = мусорный порог здания. История:
+              // 30 (до v0.42.1) → 10 (v0.42.1, ротонда 1067655673) → 5
+              // (v0.57.3, главка 447441545 8.3 м²) → 2: главки 2.5–4.9 м²
+              // (Ейск ×32 в журнале [rooflog]) больше не отсекаются.
+              area >= 2
+              // v0.58.0: выпуклость больше не требуется ни для одной
+              // купольной формы — веер/полусфера на вогнутом кольце не
+              // самопересекаются (пирамида — v0.57.4; стадион
+              // way 468901539 — dome 8938 м², 55 вершин, получал плоский
+              // верх из-за IsConvexPoly).
+            : (holes == null || holes.Count == 0) && outer.Count >= 3;
+            // v0.58.0: скатные формы — любой простой контур от 3 вершин,
+            // без порога 40 м² и требования 4 вершин: N-угольники (гейты
+            // отсекали ×1099 в Ейске/Москве: 5–217 вершин) уходят в
+            // N-угольный BuildPolygonRoof, малые quads 2–39.9 м² (×834) —
+            // в прежние квад-билдеры.
         // v0.57.5: журнал решений по крышам. Счётчики/причины — всегда
         // (сводка по сцене печатается в [8]); построчные [rooflog] с id —
         // под GOR_ROOF_LOG=1 (просмотр лога пользователем для разбора).
@@ -2545,8 +2547,7 @@ void fragment() {
         string rawShapeTag = tags.GetValueOrDefault("roof:shape") ??
             tags.GetValueOrDefault("building:roof:shape");
         string flatReason = RoofFlatReason(spec.Shape, rawShapeTag,
-            holes != null && holes.Count > 0, outer.Count, area,
-            IsConvexPoly(outer), quad);
+            holes != null && holes.Count > 0, outer.Count, area);
         if (roofBuilt)
             res.RoofShapedCount++;
         else if (flatReason != null)
@@ -2586,29 +2587,60 @@ void fragment() {
                          $"roofH={(spec.RoofHeight?.ToString() ?? "авто")}");
             switch (spec.Shape)
             {
+                // v0.58.0: квады — специализированные билдеры (точная
+                // геометрия прежних версий), остальные контуры (3+ вершин,
+                // вогнутые включительно) — генерализованный
+                // BuildPolygonRoof: полосы «карниз → колено → конёк».
                 case BuildingSpec.RoofShape.Gable:
-                    BuildGableRoof(outer, topY, spec, roofCol, spec.WallColor, acc);
+                    if (outer.Count == 4)
+                        BuildGableRoof(outer, topY, spec, roofCol,
+                            spec.WallColor, acc);
+                    else
+                        BuildPolygonRoof(spec.Shape, outer, topY, spec,
+                            roofCol, spec.WallColor, acc);
                     break;
                 case BuildingSpec.RoofShape.Hip:
-                    BuildHipRoof(outer, topY, spec, roofCol, acc);
+                    if (outer.Count == 4)
+                        BuildHipRoof(outer, topY, spec, roofCol, acc);
+                    else
+                        BuildPolygonRoof(spec.Shape, outer, topY, spec,
+                            roofCol, spec.WallColor, acc);
                     break;
                 case BuildingSpec.RoofShape.Pyramid:
                     BuildPyramidRoof(outer, topY, spec, roofCol, acc);
                     break;
                 case BuildingSpec.RoofShape.Skillion:
-                    BuildSkillionRoof(outer, topY, spec, roofCol, spec.WallColor, acc);
+                    if (outer.Count == 4)
+                        BuildSkillionRoof(outer, topY, spec, roofCol,
+                            spec.WallColor, acc);
+                    else
+                        BuildPolygonRoof(spec.Shape, outer, topY, spec,
+                            roofCol, spec.WallColor, acc);
                     break;
                 case BuildingSpec.RoofShape.Dome:
                     BuildDomeRoof(outer, topY, spec, roofCol, acc);
                     break;
                 case BuildingSpec.RoofShape.HalfHipped:
-                    BuildHalfHippedRoof(outer, topY, spec, roofCol, acc);
+                    if (outer.Count == 4)
+                        BuildHalfHippedRoof(outer, topY, spec, roofCol, acc);
+                    else
+                        BuildPolygonRoof(spec.Shape, outer, topY, spec,
+                            roofCol, spec.WallColor, acc);
                     break;
                 case BuildingSpec.RoofShape.Gambrel:
-                    BuildGambrelRoof(outer, topY, spec, roofCol, spec.WallColor, acc);
+                    if (outer.Count == 4)
+                        BuildGambrelRoof(outer, topY, spec, roofCol,
+                            spec.WallColor, acc);
+                    else
+                        BuildPolygonRoof(spec.Shape, outer, topY, spec,
+                            roofCol, spec.WallColor, acc);
                     break;
                 case BuildingSpec.RoofShape.Mansard:
-                    BuildMansardRoof(outer, topY, spec, roofCol, acc);
+                    if (outer.Count == 4)
+                        BuildMansardRoof(outer, topY, spec, roofCol, acc);
+                    else
+                        BuildPolygonRoof(spec.Shape, outer, topY, spec,
+                            roofCol, spec.WallColor, acc);
                     break;
                 case BuildingSpec.RoofShape.Round:
                     // v0.42.2: контуры из 5+ вершин (барабаны-ротонды,
@@ -2624,7 +2656,12 @@ void fragment() {
                     BuildOnionRoof(outer, topY, spec, roofCol, acc);
                     break;
                 case BuildingSpec.RoofShape.Saltbox:
-                    BuildSaltboxRoof(outer, topY, spec, roofCol, spec.WallColor, acc);
+                    if (outer.Count == 4)
+                        BuildSaltboxRoof(outer, topY, spec, roofCol,
+                            spec.WallColor, acc);
+                    else
+                        BuildPolygonRoof(spec.Shape, outer, topY, spec,
+                            roofCol, spec.WallColor, acc);
                     break;
             }
         }
@@ -2673,13 +2710,13 @@ void fragment() {
     internal static readonly bool RoofLogEnabled =
         System.Environment.GetEnvironmentVariable("GOR_ROOF_LOG") == "1";
 
-    /// <summary>v0.57.5: причина, по которой крыша здания с явной формой
+    /// <summary>v0.58.0: причина, по которой крыша здания с явной формой
     /// уйдёт в плоские (null — оформится или плоская задана тегом).
-    /// Зеркалит гейт roofable: дырки → вершины → площадь → выпуклость.
+    /// Зеркалит гейт roofable: дырки → вершины → площадь. С v0.58.0
+    /// отсечения по вогнутости/4-угольности/порогу 40 м² убраны.
     /// Чистая функция — покрыта самтестами.</summary>
     internal static string RoofFlatReason(BuildingSpec.RoofShape shape,
-        string rawShape, bool hasHoles, int vertCount, double area,
-        bool convexOk, bool quadOk)
+        string rawShape, bool hasHoles, int vertCount, double area)
     {
         if (shape == BuildingSpec.RoofShape.Flat)
             return rawShape != null &&
@@ -2691,18 +2728,14 @@ void fragment() {
             or BuildingSpec.RoofShape.Onion
             or BuildingSpec.RoofShape.Round;
         if (hasHoles) return "внутренние кольца (дырки)";
-        if (vertCount < 4) return $"меньше 4 вершин ({vertCount})";
         if (domeLike)
         {
-            if (area < 5) return $"площадь {area:F1} м² < 5";
-            if (!convexOk && shape != BuildingSpec.RoofShape.Pyramid)
-                return "вогнутый контур";
+            if (vertCount < 4) return $"меньше 4 вершин ({vertCount})";
+            if (area < 2) return $"площадь {area:F1} м² < 2";
         }
         else
         {
-            if (vertCount != 4) return $"не 4-угольник ({vertCount} вершин)";
-            if (area < 40) return $"площадь {area:F1} м² < 40";
-            if (!quadOk) return "невыпуклый 4-угольник";
+            if (vertCount < 3) return $"меньше 3 вершин ({vertCount})";
         }
         return null;
     }
@@ -3951,6 +3984,243 @@ void fragment() {
             acc.TriUpN(P(1), P(2), R(0), roofCol);
             acc.TriUpN(P(3), P(0), R(1), roofCol);
         }
+    }
+
+    /// <summary>
+    /// v0.58.0: скатная крыша на произвольном простом контуре (N >= 3,
+    /// N != 4 — квады обслуживают специализированные билдеры). Конёк —
+    /// вдоль главной оси контура (PCA) либо roof:direction; поверхность —
+    /// полосы между уровнями профиля «карниз → колено → конёк»: каждое
+    /// ребро карниза проводим через цепочку образов (карниз, колени,
+    /// конёк) и зашиваем полосами между соседними уровнями. Колени — как
+    /// у квад-билдеров: gambrel 45%/50%, mansard 35%/40%; hip/half-hip/
+    /// mansard — укороченный конёк (вальмы), saltbox — смещённый конёк
+    /// (ClipRidgeEnds). План-вырожденные полосы (фронтоны, фонари) —
+    /// вертикальные стенки: у gable/skillion/gambrel(нижний пояс) —
+    /// стенка, у остальных — скатный цвет.
+    /// </summary>
+    private static void BuildPolygonRoof(BuildingSpec.RoofShape shape,
+        List<P2> pts, float topY, BuildingSpec.Spec spec,
+        Color roofCol, Color wallCol, Acc acc)
+    {
+        int n = pts.Count;
+        // --- ось конька: главная компонента контура (PCA) ---
+        double cx = 0, cz = 0;
+        foreach (var p in pts) { cx += p.X; cz += p.Z; }
+        cx /= n; cz /= n;
+        double sxx = 0, szz = 0, sxz = 0;
+        foreach (var p in pts)
+        {
+            double dx = p.X - cx, dz = p.Z - cz;
+            sxx += dx * dx; szz += dz * dz; sxz += dx * dz;
+        }
+        double th = 0.5 * Math.Atan2(2 * sxz, sxx - szz);
+        double ax = Math.Cos(th), az = Math.Sin(th); // ось конька (t)
+        if (spec.RoofDirection != null)
+        {
+            // gable/hip/... — roof:direction задаёт азимут КОНЬКА;
+            // skillion — азимут СКАТА ВНИЗ, конёк перпендикулярен.
+            double off = shape == BuildingSpec.RoofShape.Skillion
+                ? 90.0 : 0.0;
+            double rad = (spec.RoofDirection.Value + off) * Math.PI / 180.0;
+            ax = Math.Sin(rad);
+            az = -Math.Cos(rad); // 0° = север (−Z), 90° = восток (+X)
+        }
+        if (spec.RoofOrientation == 2)
+        {
+            (ax, az) = (-az, ax); // across — поперёк длинной оси
+        }
+
+        // Проекции вершин: t — вдоль конька, s — поперёк.
+        var T = new double[n]; var S = new double[n];
+        double tmin = double.MaxValue, tmax = double.MinValue,
+               smin = double.MaxValue, smax = double.MinValue;
+        for (int i = 0; i < n; i++)
+        {
+            double dx = pts[i].X - cx, dz = pts[i].Z - cz;
+            T[i] = dx * ax + dz * az;
+            S[i] = dz * ax - dx * az;
+            tmin = Math.Min(tmin, T[i]); tmax = Math.Max(tmax, T[i]);
+            smin = Math.Min(smin, S[i]); smax = Math.Max(smax, S[i]);
+        }
+        double L = tmax - tmin;
+        double Wp = smax, Wm = -smin;                  // полуширины сторон
+        if (L < 1e-6 || Math.Max(Wp, Wm) < 1e-6) return;
+
+        // План → мир: (t, s) → (x, z).
+        Vector2 W2P(double t, double s) => new(
+            (float)(cx + t * ax - s * az), (float)(cz + t * az + s * ax));
+        double P2T(Vector2 w) => (w.X - cx) * ax + (w.Y - cz) * az;
+
+        // Уровни профиля от конька (d=0, h=1) к карнизу (d=W, h=0):
+        // (доля полуширины стороны, доля высоты). Колени квад-билдеров.
+        (double sf, double hf)[] knees = shape switch
+        {
+            BuildingSpec.RoofShape.Gambrel => new[] { (0.55, 0.5) },
+            BuildingSpec.RoofShape.Mansard => new[] { (0.65, 0.4) },
+            _ => Array.Empty<(double, double)>(),
+        };
+
+        // Спайн: s-положение линии конька и t-клампы (вальмы/смещение).
+        double spineS = 0, u0 = tmin, u1 = tmax;
+        switch (shape)
+        {
+            case BuildingSpec.RoofShape.Hip:
+            case BuildingSpec.RoofShape.Mansard:
+                double u = Math.Min(Math.Min(Wp, Wm) / 2, L / 2 - 0.01);
+                u0 = tmin + u; u1 = tmax - u;
+                break;
+            case BuildingSpec.RoofShape.HalfHipped:
+                double uh = Math.Min(Math.Min(Wp, Wm) * 0.15, L / 2 - 0.01);
+                u0 = tmin + uh; u1 = tmax - uh;
+                break;
+            case BuildingSpec.RoofShape.Skillion:
+                // Высокая сторона: roof:direction — азимут низкой стороны.
+                spineS = smax;
+                if (spec.RoofDirection != null)
+                {
+                    double azP = Azimuth(-az, ax); // азимут стороны +s
+                    if (AzDiff(azP, spec.RoofDirection.Value) < 90.0)
+                        spineS = smin; // +s смотрит на низкую — высокая smin
+                }
+                break;
+            case BuildingSpec.RoofShape.Saltbox:
+                // Смещение конька поперёк на 0.25 ширины; сторона — та,
+                // где смещённые концы конька остаются в контуре.
+                foreach (double sgn in new[] { 1.0, -1.0 })
+                {
+                    double s0 = sgn * 0.25 * Math.Min(Wp, Wm);
+                    var (ca, cb) = ClipRidgeEnds(W2P(tmin, s0),
+                        W2P(tmax, s0), pts);
+                    if (PointInRing(ca, pts) && PointInRing(cb, pts))
+                    {
+                        spineS = s0;
+                        u0 = Math.Min(P2T(ca), P2T(cb));
+                        u1 = Math.Max(P2T(ca), P2T(cb));
+                        break;
+                    }
+                }
+                break;
+        }
+        if (u0 >= u1) { u0 = tmin + (tmax - tmin) / 2 - 0.01;
+            u1 = tmin + (tmax - tmin) / 2 + 0.01; } // вырожденный конёк
+
+        float roofH = BuildingSpec.ResolveRoofHeight(spec, shape,
+            spec.Height, (float)(Math.Min(Wp, Wm) / 2));
+
+        Vector3 V3(Vector2 plan, double y) =>
+            new(plan.X, (float)y, plan.Y);
+        Vector3 Spine(double t) =>
+            V3(W2P(Math.Clamp(t, u0, u1), spineS), topY + roofH);
+        // Образ точки карниза на уровне k (d = sf·полуширины стороны).
+        Vector3 Knee(Vector2 plan, double sf, double hf, int sigma)
+        {
+            double t = (plan.X - cx) * ax + (plan.Y - cz) * az;
+            double s = (plan.Y - cz) * ax - (plan.X - cx) * az;
+            double dSide = sigma > 0 ? Wp : Wm;
+            return V3(W2P(t, spineS + sigma * sf * dSide),
+                topY + hf * roofH);
+        }
+
+        bool clampSpine = u0 > tmin + 1e-9 || u1 < tmax - 1e-9;
+        for (int i = 0; i < n; i++)
+        {
+            int i1 = (i + 1) % n;
+            var pa = new Vector2((float)pts[i].X, (float)pts[i].Z);
+            var pb = new Vector2((float)pts[i1].X, (float)pts[i1].Z);
+            // Изломы поля высот на ребре: спайн, колени, t-клампы.
+            var qs = new List<double> { 0.0, 1.0 };
+            void Cross(double target)
+            {
+                double ds = S[i1] - S[i];
+                if (Math.Abs(ds) < 1e-12) return;
+                double q = (target - S[i]) / ds;
+                if (q > 1e-9 && q < 1.0 - 1e-9) qs.Add(q);
+            }
+            void CrossT(double target)
+            {
+                double dt = T[i1] - T[i];
+                if (Math.Abs(dt) < 1e-12) return;
+                double q = (target - T[i]) / dt;
+                if (q > 1e-9 && q < 1.0 - 1e-9) qs.Add(q);
+            }
+            Cross(spineS);
+            foreach (var (sf, _) in knees)
+            {
+                Cross(spineS + sf * Wp);
+                Cross(spineS - sf * Wm);
+            }
+            if (clampSpine) { CrossT(u0); CrossT(u1); }
+            qs.Sort();
+            for (int k = 1; k < qs.Count; k++)
+            {
+                double qa = qs[k - 1], qb = qs[k];
+                if (qb - qa < 1e-9) continue;
+                var A = pa + (pb - pa) * (float)qa;
+                var B = pa + (pb - pa) * (float)qb;
+                double sa = (A.Y - cz) * ax - (A.X - cx) * az;
+                double sb = (B.Y - cz) * ax - (B.X - cx) * az;
+                double smid = (sa + sb) / 2;
+                if (Math.Abs(smid - spineS) < 1e-9) continue; // на коньке
+                int sigma = smid > spineS ? 1 : -1;
+                double dSide = sigma > 0 ? Wp : Wm;
+
+                var A3 = V3(A, topY);
+                var B3 = V3(B, topY);
+                var from = (A3, B3);
+                // Цепочка уровней: колени (внешние → внутренние), конёк.
+                for (int k2 = knees.Length - 1; k2 >= -1; k2--)
+                {
+                    Vector3 Ka, Kb;
+                    if (k2 >= 0)
+                    {
+                        var (sf, hf) = knees[k2];
+                        Ka = Knee(A, sf, hf, sigma);
+                        Kb = Knee(B, sf, hf, sigma);
+                    }
+                    else
+                    {
+                        Ka = Spine((A.X - cx) * ax + (A.Y - cz) * az);
+                        Kb = Spine((B.X - cx) * ax + (B.Y - cz) * az);
+                    }
+                    EmitStrip(from.Item1, from.Item2, Kb, Ka, shape, sigma,
+                        knees.Length, k2, roofCol, wallCol, acc);
+                    from = (Ka, Kb);
+                }
+            }
+        }
+    }
+
+    /// <summary>Полоса между двумя уровнями профиля: квад (A,B,B',A')
+    /// двумя треугольниками; план-вырожденные полосы — вертикальные
+    /// стенки (фронтоны/фонари): gable/skillion — стенка, gambrel —
+    /// стенка только в нижнем поясе, остальные — скатный цвет.</summary>
+    private static void EmitStrip(Vector3 A, Vector3 B, Vector3 Ub,
+        Vector3 Ua, BuildingSpec.RoofShape shape, int sigma,
+        int kneeCount, int band, Color roofCol, Color wallCol, Acc acc)
+    {
+        // План-вырожденность: (B−A) × (Ua−A) в плане ≈ 0 → вертикаль.
+        double ex = B.X - A.X, ez = B.Z - A.Z;
+        double ux = Ua.X - A.X, uz = Ua.Z - A.Z;
+        bool vertical = Math.Abs(ex * uz - ez * ux) <
+            1e-6 * ((ex * ex + ez * ez) * (ux * ux + uz * uz) + 1e-12);
+        if (vertical)
+        {
+            Color col = shape == BuildingSpec.RoofShape.Gable ||
+                        shape == BuildingSpec.RoofShape.Skillion ||
+                        (shape == BuildingSpec.RoofShape.Gambrel &&
+                         band == kneeCount - 1) // нижний пояс (у карниза)
+                ? wallCol : roofCol;
+            if ((B - A).Cross(Ub - A).LengthSquared() > 1e-10)
+                AddWallTri(A, B, Ub, col, acc);
+            if ((Ub - Ua).Cross(A - Ua).LengthSquared() > 1e-10)
+                AddWallTri(Ua, Ub, A, col, acc);
+            return;
+        }
+        if ((Ub - A).Cross(Ub - B).LengthSquared() > 1e-10)
+            acc.TriUpN(A, B, Ub, roofCol);
+        if ((Ua - A).Cross(Ub - A).LengthSquared() > 1e-10)
+            acc.TriUpN(A, Ub, Ua, roofCol);
     }
 
     private static void AddWallTri(Vector3 a, Vector3 b, Vector3 top, Color col, Acc acc)
