@@ -436,6 +436,18 @@ public partial class Main : Node3D
             WriteNotImplementedLog();
             GD.Print($"[8] OSM-меши: {osmMeshes.Summary} " +
                      $"за {sw.ElapsedMilliseconds - t0} мс");
+            // v0.57.5: сводка по крышам — оформлено/отклонено с причинами.
+            // Детали по каждому зданию: GOR_ROOF_LOG=1 (строки [rooflog]).
+            if (osmMeshes.RoofShapedCount + osmMeshes.RoofRejectedCount > 0)
+            {
+                string rr = string.Join(", ", osmMeshes.RoofRejectReasons
+                    .OrderByDescending(x => x.Value)
+                    .Select(x => $"{x.Key} ×{x.Value}"));
+                GD.Print($"[rooflog] итог: оформлено {osmMeshes.RoofShapedCount}, " +
+                         $"плоских с формой {osmMeshes.RoofRejectedCount}" +
+                         (rr.Length > 0 ? $" — {rr}" : "") +
+                         "; детальный журнал: GOR_ROOF_LOG=1");
+            }
             if (_pick && _fly)
             {
                 // Вершинные источники — полные acc-буферы: диапазоны записей
@@ -3258,6 +3270,54 @@ public partial class Main : Node3D
                 (pyRes.BuildingCount == 1 && pfRes.BuildingCount == 1 &&
                  pyRes.Vertices > pfRes.Vertices)
                     ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
+
+        // v0.57.5: классификатор причин плоских крыш (журнал [rooflog]).
+        {
+            void CheckReason(string name, string got, string want)
+            {
+                bool ok = got == want;
+                GD.Print($"[selftest] {(ok ? "OK  " : "FAIL")} {name}: {got}");
+                if (!ok) fails++;
+            }
+            // Сливер 4.2 м² ниже порога купольных форм 5 (v0.57.3);
+            // главка 8.3 м² с v0.57.3 строится — не отклонение.
+            CheckReason("rooflog: сливер 4.2 м² → площадь",
+                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Onion,
+                    "onion", false, 9, 4.2, true, false),
+                "площадь 4.2 м² < 5");
+            CheckReason("rooflog: главка 8.3 м² → строится (null)",
+                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Onion,
+                    "onion", false, 9, 8.3, true, false),
+                null);
+            // Купол на вогнутом кольце.
+            CheckReason("rooflog: вогнутый купол → вогнутый контур",
+                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Dome,
+                    "dome", false, 8, 171.9, false, false),
+                "вогнутый контур");
+            // Пирамида на вогнутом кольце — строится (v0.57.4).
+            CheckReason("rooflog: вогнутая пирамида → строится (null)",
+                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Pyramid,
+                    "pyramidal", false, 8, 171.9, false, false),
+                null);
+            // Неизвестное значение тега — сырой тег в причине.
+            string unk = OsmMeshBuilder.RoofFlatReason(
+                BuildingSpec.RoofShape.Flat, "quadruple_saltbox_dome",
+                false, 4, 100, true, true);
+            CheckReason("rooflog: неизвестное значение → сырой тег",
+                unk.StartsWith("неизвестное roof:shape 'quadruple_saltbox_dome'")
+                    ? "неизвестное roof:shape '…'" : unk ?? "null",
+                "неизвестное roof:shape '…'");
+            // Плоская по умолчанию — не отклонение.
+            CheckReason("rooflog: без тега формы → не отклонение (null)",
+                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Flat,
+                    null, false, 4, 100, true, true),
+                null);
+            // Двускатная на 5 вершинах — не 4-угольник.
+            CheckReason("rooflog: двускатная 5 вершин → не 4-угольник",
+                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Gable,
+                    "gabled", false, 5, 100, true, false),
+                "не 4-угольник (5 вершин)");
         }
 
         return fails;

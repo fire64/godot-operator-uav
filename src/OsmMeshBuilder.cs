@@ -61,6 +61,9 @@ public static class OsmMeshBuilder
         public int InstancedPropCount, UndergroundHydrantCount, SeamarkCount, TactileCount, IslandCrossingCount;
         public int MultipolygonCount, OpenRingsSkipped, TunnelsSkipped;
         public int WaterSkipped;
+        // v0.57.5: журнал крыш — оформлено с формой / отклонено в плоские.
+        public int RoofShapedCount, RoofRejectedCount;
+        public readonly Dictionary<string, int> RoofRejectReasons = new();
         public int Bridges, BridgePiers, BridgePolygons, PartialsClipped, PartialsDropped, TriFallbacks;
         public int Vertices;
         /// <summary>Записи объектов для отладочного выделения (GOR_PICK=1).</summary>
@@ -1043,7 +1046,7 @@ void fragment() {
                     continue;
                 }
                 int s = bAcc.VertCount;
-                BuildBuilding(w.Tags, ring, null, grid, bAcc, res);
+                BuildBuilding(w.Tags, ring, null, grid, bAcc, res, w.Id);
                 Record(res, bAcc, s, 0, "way", w.Id, w.Tags, "building");
             }
             else if (w.Tags.TryGetValue("highway", out string hw))
@@ -1887,7 +1890,8 @@ void fragment() {
                 switch (kind)
                 {
                     case AreaRelKind.Building:
-                        BuildBuilding(rel.Tags, outer, holes, grid, bAcc, res);
+                        BuildBuilding(rel.Tags, outer, holes, grid, bAcc, res,
+                            rel.Id);
                         break;
                     case AreaRelKind.Bridge:
                         EmitBridgePolygon(rel.Tags, outer, holes, grid, rAcc, barAcc, res);
@@ -2260,7 +2264,7 @@ void fragment() {
                 new(x - w / 2, cz - d / 2), new(x + w / 2, cz - d / 2),
                 new(x + w / 2, cz + d / 2), new(x - w / 2, cz + d / 2),
             };
-            BuildBuilding(tags, ring, null, grid, acc, res);
+            BuildBuilding(tags, ring, null, grid, acc, res, 0);
             var chk = BuildingSpec.Parse(tags, new Color(0.8f, 0.8f, 0.8f));
             GD.Print($"[demo] shape={chk.Shape} explicit={chk.ShapeExplicit} " +
                      $"H={chk.Height:F1} roofH={chk.RoofHeight?.ToString() ?? "авто"} " +
@@ -2389,7 +2393,7 @@ void fragment() {
     }
 
     private static void BuildBuilding(Dictionary<string, string> tags, List<P2> outer,
-        List<List<P2>> holes, TerrainData grid, Acc acc, Result res)
+        List<List<P2>> holes, TerrainData grid, Acc acc, Result res, long id = 0)
     {
         if (outer.Count < 3) return;
         double area = Math.Abs(PolyMath.Shoelace(outer)) / 2.0;
@@ -2534,6 +2538,46 @@ void fragment() {
               // выпуклых, как прежде.
               (spec.Shape == BuildingSpec.RoofShape.Pyramid || IsConvexPoly(outer))
             : quad;
+        // v0.57.5: журнал решений по крышам. Счётчики/причины — всегда
+        // (сводка по сцене печатается в [8]); построчные [rooflog] с id —
+        // под GOR_ROOF_LOG=1 (просмотр лога пользователем для разбора).
+        bool roofBuilt = roofable && spec.Shape != BuildingSpec.RoofShape.Flat;
+        string rawShapeTag = tags.GetValueOrDefault("roof:shape") ??
+            tags.GetValueOrDefault("building:roof:shape");
+        string flatReason = RoofFlatReason(spec.Shape, rawShapeTag,
+            holes != null && holes.Count > 0, outer.Count, area,
+            IsConvexPoly(outer), quad);
+        if (roofBuilt)
+            res.RoofShapedCount++;
+        else if (flatReason != null)
+        {
+            res.RoofRejectedCount++;
+            // Ключ сводки: категория причины без конкретных чисел — иначе
+            // «площадь 24.8 м² < 40» даёт сотни несравнимых ключей.
+            // Неизвестные значения тега оставляем целиком: это работный
+            // список для маппинга в ShapeFromTag.
+            string key;
+            if (flatReason.StartsWith("неизвестное"))
+                key = flatReason;
+            else if (flatReason.StartsWith("площадь"))
+                key = flatReason.Contains("< 5")
+                    ? "площадь < 5 (купол. формы)"
+                    : "площадь < 40 (скатные)";
+            else
+                key = flatReason.Contains('(')
+                    ? flatReason.Substring(0, flatReason.IndexOf('(')).Trim()
+                    : flatReason;
+            res.RoofRejectReasons[key] =
+                res.RoofRejectReasons.GetValueOrDefault(key) + 1;
+        }
+        if (RoofLogEnabled && (flatReason != null ||
+            spec.Shape != BuildingSpec.RoofShape.Flat))
+            GD.Print($"[rooflog] {(roofBuilt ? "ok   " : "FLAT ")}way={id} " +
+                     $"\"{rawShapeTag ?? "-"}\"→{spec.Shape} area={area:F1} " +
+                     $"верш={outer.Count}" +
+                     (holes != null && holes.Count > 0
+                         ? $" дырок={holes.Count}" : "") +
+                     (flatReason != null ? $" причина='{flatReason}'" : ""));
         acc.SetMaterial("buildingroof/" + spec.RoofMatKey); // крыша (и плоская)
         if (roofable && spec.Shape != BuildingSpec.RoofShape.Flat)
         {
@@ -2624,6 +2668,44 @@ void fragment() {
     /// <summary>GOR_ROOFPROPS=0 — отключить трубы/вентиляцию.</summary>
     internal static readonly bool RoofPropsEnabled =
         System.Environment.GetEnvironmentVariable("GOR_ROOFPROPS") != "0";
+    /// <summary>GOR_ROOF_LOG=1 — детальный журнал решений по крышам
+    /// ([rooflog]: id, тег, тип, причина отклонения).</summary>
+    internal static readonly bool RoofLogEnabled =
+        System.Environment.GetEnvironmentVariable("GOR_ROOF_LOG") == "1";
+
+    /// <summary>v0.57.5: причина, по которой крыша здания с явной формой
+    /// уйдёт в плоские (null — оформится или плоская задана тегом).
+    /// Зеркалит гейт roofable: дырки → вершины → площадь → выпуклость.
+    /// Чистая функция — покрыта самтестами.</summary>
+    internal static string RoofFlatReason(BuildingSpec.RoofShape shape,
+        string rawShape, bool hasHoles, int vertCount, double area,
+        bool convexOk, bool quadOk)
+    {
+        if (shape == BuildingSpec.RoofShape.Flat)
+            return rawShape != null &&
+                   rawShape.Trim().ToLowerInvariant() != "flat"
+                ? $"неизвестное roof:shape '{rawShape}'"
+                : null; // плоская по умолчанию или задана тегом flat
+        bool domeLike = shape is BuildingSpec.RoofShape.Dome
+            or BuildingSpec.RoofShape.Pyramid
+            or BuildingSpec.RoofShape.Onion
+            or BuildingSpec.RoofShape.Round;
+        if (hasHoles) return "внутренние кольца (дырки)";
+        if (vertCount < 4) return $"меньше 4 вершин ({vertCount})";
+        if (domeLike)
+        {
+            if (area < 5) return $"площадь {area:F1} м² < 5";
+            if (!convexOk && shape != BuildingSpec.RoofShape.Pyramid)
+                return "вогнутый контур";
+        }
+        else
+        {
+            if (vertCount != 4) return $"не 4-угольник ({vertCount} вершин)";
+            if (area < 40) return $"площадь {area:F1} м² < 40";
+            if (!quadOk) return "невыпуклый 4-угольник";
+        }
+        return null;
+    }
 
     /// <summary>Стены кольца: низ по пер-вершинным высотам bottoms[i]
     /// (v0.42 — следование склону), верх плоский topY. Для дырок spec
