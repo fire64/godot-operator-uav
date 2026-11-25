@@ -2193,6 +2193,98 @@ public partial class Main : Node3D
         Check("nilog: скип с контекстом",
             File.ReadAllText(niTmp).Contains("way 777") ? 1 : 0, 1, 0.1);
 
+        // v0.59.0: игнорируемые значения тегов точечных объектов.
+        NotImplementedLog.Reset();
+        // fence на узле — не точечный барьер; bench — поддержан.
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["barrier"] = "fence", ["amenity"] = "bench",
+        }, 551);
+        Check("nilog: barrier=fence на узле → журнал",
+            NotImplementedLog.Has("barrier", "fence") ? 1 : 0, 1, 0.1);
+        Check("nilog: amenity=bench не в журнале",
+            !NotImplementedLog.Has("amenity", "bench") ? 1 : 0, 1, 0.1);
+        // memorial без historic-контекста → журнал; с контекстом — нет.
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["memorial"] = "plaque",
+        }, 552);
+        Check("nilog: memorial=plaque без historic → журнал",
+            NotImplementedLog.Has("memorial", "plaque") ? 1 : 0, 1, 0.1);
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["historic"] = "memorial", ["memorial"] = "bust",
+        }, 553);
+        Check("nilog: memorial=bust при historic → не журнал",
+            !NotImplementedLog.Has("memorial", "bust") ? 1 : 0, 1, 0.1);
+        // power=tower / railway=tram_stop / traffic_sign — геометрии нет.
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["power"] = "tower", ["railway"] = "tram_stop",
+            ["traffic_sign"] = "city_limit", ["xmas:feature"] = "tree",
+        }, 554);
+        Check("nilog: power=tower → журнал",
+            NotImplementedLog.Has("power", "tower") ? 1 : 0, 1, 0.1);
+        Check("nilog: railway=tram_stop → журнал",
+            NotImplementedLog.Has("railway", "tram_stop") ? 1 : 0, 1, 0.1);
+        Check("nilog: traffic_sign=city_limit → журнал",
+            NotImplementedLog.Has("traffic_sign", "city_limit") ? 1 : 0, 1, 0.1);
+        Check("nilog: xmas:feature=tree → журнал",
+            NotImplementedLog.Has("xmas:feature", "tree") ? 1 : 0, 1, 0.1);
+        // place/shop — подпись только при name и известном типе.
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["place"] = "hamlet", ["name"] = "Ивановка",
+            ["entrance"] = "main",
+        }, 555);
+        Check("nilog: place=hamlet → журнал",
+            NotImplementedLog.Has("place", "hamlet") ? 1 : 0, 1, 0.1);
+        Check("nilog: entrance=main → не журнал",
+            !NotImplementedLog.Has("entrance", "main") ? 1 : 0, 1, 0.1);
+        // shop/office без name — подписи не будет, значение игнорируется.
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["shop"] = "kiosk", ["office"] = "insurance",
+        }, 5555);
+        Check("nilog: shop=kiosk без name → журнал",
+            NotImplementedLog.Has("shop", "kiosk") ? 1 : 0, 1, 0.1);
+        Check("nilog: office=insurance без name → журнал",
+            NotImplementedLog.Has("office", "insurance") ? 1 : 0, 1, 0.1);
+        // но с name подпись рисуется — значение используется.
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["shop"] = "kiosk", ["name"] = "Ларёк",
+        }, 5556);
+        Check("nilog: shop=kiosk с name → не журнал",
+            !NotImplementedLog.Has("shop", "kiosk") ? 1 : 0, 1, 0.1);
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["place"] = "village", ["name"] = "Сосновка",
+            ["shop"] = "convenience",
+        }, 556);
+        Check("nilog: place=village с name → не журнал",
+            !NotImplementedLog.Has("place", "village") ? 1 : 0, 1, 0.1);
+        Check("nilog: shop=convenience с name → не журнал",
+            !NotImplementedLog.Has("shop", "convenience") ? 1 : 0, 1, 0.1);
+        // в файле — контекст узла в примере.
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["cemetery"] = "christian",
+        }, 557);
+        string niP = Path.Combine(Path.GetTempPath(),
+            "gor_selftest_notimplemented_points.txt");
+        NotImplementedLog.WriteTo(niP);
+        Check("nilog: точечная запись с примером node 557",
+            File.ReadAllText(niP).Contains("cemetery | christian | 1 | node 557")
+                ? 1 : 0, 1, 0.1);
+
         // --- материалы: мапы тегов на текстуры (v0.21: новые ключи) ---
         Check("wall:material stone → stone",
             BuildingSpec.WallTextureKey("stone") == "stone" ? 1 : 0, 1, 0.1);

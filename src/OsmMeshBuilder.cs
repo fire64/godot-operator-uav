@@ -1584,6 +1584,10 @@ void fragment() {
                 GD.Print($"[bld] nodes {nodeIdx}/{osm.Nodes.Count} " +
                          $"t={swBuild.ElapsedMilliseconds} мс");
             if (n.Tags == null) continue;
+            // v0.59.0: игнорируемые значения тегов точечных объектов —
+            // в notimplemented.txt (запрос пользователя: работа-список
+            // неподдерживаемых типов точечных объектов).
+            NotImplementedLog.LogIgnoredPointTags(n.Tags, n.Id);
             // v0.14 (Ф2): точечные man_made (мачты, краны, трубы, маяк)
             // и power (трансформаторные короба) рядом с барьерами.
             bool isBarrier = n.Tags.TryGetValue("barrier", out string nb) &&

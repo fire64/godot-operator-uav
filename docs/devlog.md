@@ -1792,6 +1792,20 @@ Way 36128102 «Сушильная башня» (Лавра, 56.311358/38.132131)
 ### Первичные выводы из статистики (для будущего разбора)
 Доминируют два класса: (1) скатные формы (Gable/Hip — тегом или эвристикой) на многоугольных контурах — гейт требует ровно 4 вершины; (2) мелкие контуры площади < 40. Незначительный класс — вогнутые купола (2 шт в Москве). Пока разбор не проводился — ждём логи пользователя.
 
+## 2026-11-25 — v0.59.0: notimplemented.txt — игнорируемые значения тегов точечных объектов (запрос пользователя) ✅
+
+Пользователь: «пусть в notimplemented.txt записываются неподдерживаемые типы точечных объектов — игнорируемые/неиспользуемые значения тегов» + список 27 тегов (attraction, advertising, information, playground, cemetery, natural, man_made, memorial, power, emergency, amenity, highway, traffic_calming, railway, barrier, shop, place, office, public_transport, noexit, entrance, artwork_type, historic, tourism, leisure, traffic_sign, xmas:feature).
+
+### Реализация
+- **`NotImplementedLog.PointTagList`** — список из 27 тегов; **`LogIgnoredPointTags(tags, id)`** — для каждого присутствующего тега из списка значение уходит в агрегатор (`Note(tag, value)`, контекст-пример «node N»), если рендер его на узле не использует. Семантика «используется»: (1) значение входит в набор поддерживаемой точечной геометрии (диспетчер узлов OsmMeshBuilder:1580 + BuildPoiNode + PoiPropTable — barrier 6 значений, traffic_calming 6, man_made 16, power 2, natural tree/peak(с name), highway 7, railway 4, advertising 4, attraction amusement_ride, information guidepost/map, emergency 4, amenity 24 + POI-подписи, leisure 6 + подписи, historic memorial/monument/wayside_cross + подписи, tourism 7 + подписи); (2) либо подпись названия при наличии name (shop/office — только так); (3) либо контекст: memorial — только при historic=memorial|monument, artwork_type — только при tourism=artwork, playground — только при leisure=playground. cemetery/public_transport/noexit/traffic_sign/xmas:feature на узлах геометрии не имеют вовсе — любое значение игнорируется. entrance — всегда используется (дверь/якорь адресной таблички).
+- Вызов — в начале цикла узлов OsmMeshBuilder (`if (n.Tags == null) continue;` → LogIgnoredPointTags), до гейта диспетчера: покрывает и отрендеренные узлы с «лишними» тегами, и полностью скипнутые.
+- `NotImplementedLog.Has(cat, value)` — internal-хелпер самтестов; в шапку файла добавлена строка про точечные записи.
+
+### Проверки
+- `dotnet build` 0 ошибок; selftest **258/258** (+16: barrier=fence в журнале при поддержанном bench-соседе; memorial=plaque без historic → журнал, memorial=bust при historic=memorial → нет; power=tower/railway=tram_stop/traffic_sign/xmas:feature → журнал; place=hamlet → журнал, place=village с name → нет; shop/office без name → журнал, с name → нет; entrance=main → нет; запись в файле с примером «node 557»). Ф11-тест материалов — потребовался `--headless --import` свежего клона (восстановление окружения после пересборки песочницы, см. v0.58.0).
+- Прогон Ейска (res 513, EXIT=0, RSS 1.72 ГБ): notimplemented.txt содержит **76 типов / 247 точечных объектов** по новым тегам: railway=crossing ×44 (пешеходные ж/д переезды), public_transport=platform ×28, shop=* без подписей ×70+, noexit=yes ×7, natural=shrub ×6, leisure=sauna ×7, barrier=chain ×3, amenity=fast_food без name ×5 — готовый работа-список для следующих заявок. Вершины зданий/пропов не менялись (только логирование).
+- Замечание по семантике: расчёт per-тег независимый — если узел «занят» другой POI-веткой (return раньше в BuildPoiNode), значение соседнего тега считается использованным, хотя геометрия могла не построиться; для доминирующих случаев (один тег на узле) это точно, дубли-комбо редки.
+
 ## 2026-11-25 — v0.58.0: скатные крыши без отсечений — N-угольный билдер (разбор логов [rooflog]) ✅
 
 ### Причины из логов v0.57.5 (Ейск 1632 FLAT, Москва 336 FLAT)

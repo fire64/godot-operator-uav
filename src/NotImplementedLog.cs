@@ -22,6 +22,123 @@ public static class NotImplementedLog
     private static readonly List<string> SkipLines = new();
     private static string _context = "";   // текущий объект ("way 123")
 
+    /// <summary>v0.59.0: теги точечных объектов (узлов), игнорируемые
+    /// значения которых собираются в notimplemented.txt (запрос
+    /// пользователя: работа-список неподдерживаемых типов точечных
+    /// объектов).</summary>
+    internal static readonly string[] PointTagList =
+    {
+        "attraction", "advertising", "information", "playground",
+        "cemetery", "natural", "man_made", "memorial", "power",
+        "emergency", "amenity", "highway", "traffic_calming", "railway",
+        "barrier", "shop", "place", "office", "public_transport",
+        "noexit", "entrance", "artwork_type", "historic", "tourism",
+        "leisure", "traffic_sign", "xmas:feature",
+    };
+
+    /// <summary>
+    /// v0.59.0: игнорируемые значения тегов точечного объекта (узла).
+    /// Для каждого тега из PointTagList, присутствующего на узле, значение
+    /// попадает в журнал, если рендер его не использует. «Используется» —
+    /// значение входит в набор поддерживаемых (геометрия POI/барьера или
+    /// подпись при наличии name) либо покрыт контекст: memorial — только
+    /// при historic=memorial|monument (иначе узел не рендерится),
+    /// artwork_type — только при tourism=artwork, playground — только при
+    /// leisure=playground; shop/office — только с name (иначе на узле
+    /// не рисуется ничего), place — city/town/village с name. Теги
+    /// cemetery/public_transport/noexit/traffic_sign/xmas:feature на
+    /// узлах геометрии не имеют вовсе — любое значение игнорируется.
+    /// </summary>
+    public static void LogIgnoredPointTags(
+        System.Collections.Generic.Dictionary<string, string> tags, long id)
+    {
+        Begin("node " + id);
+        bool hasName = tags.TryGetValue("name", out string nm) &&
+            !string.IsNullOrWhiteSpace(nm);
+        string hist = tags.GetValueOrDefault("historic");
+        bool memCtx = hist is "memorial" or "monument";
+        bool artCtx = tags.GetValueOrDefault("tourism") == "artwork";
+        bool playCtx = tags.GetValueOrDefault("leisure") == "playground";
+
+        foreach (string tag in PointTagList)
+        {
+            if (!tags.TryGetValue(tag, out string v) ||
+                string.IsNullOrWhiteSpace(v)) continue;
+            v = v.Trim().ToLowerInvariant();
+            bool used = tag switch
+            {
+                "barrier" => v is "gate" or "lift_gate" or "bollard"
+                    or "cycle_barrier" or "block" or "turnstile",
+                "traffic_calming" => v is "bump" or "hump" or "cushion"
+                    or "table" or "chicane" or "dip",
+                "man_made" => v is "mast" or "crane" or "column"
+                    or "flagpole" or "chimney" or "tower" or "lighthouse"
+                    or "antenna" or "beacon" or "storage_tank"
+                    or "water_tower" or "surveillance" or "street_cabinet"
+                    or "cross" or "ventilation_shaft" or "video_wall",
+                "power" => v is "transformer" or "substation",
+                // tree — дерево; peak — подпись вершины (нужно name).
+                "natural" => v == "tree" || (v == "peak" && hasName),
+                "highway" => v is "crossing" or "street_lamp" or "bus_stop"
+                    or "traffic_signals" or "give_way" or "stop"
+                    or "speed_camera",
+                "railway" => v is "level_crossing" or "buffer_stop"
+                    or "subway_entrance" or "train_station_entrance",
+                "advertising" => v is "column" or "totem" or "billboard"
+                    or "screen",
+                "attraction" => v == "amusement_ride",
+                "information" => v is "guidepost" or "map",
+                "emergency" => v is "fire_hydrant" or "water_tank"
+                    or "lifeguard" or "life_ring",
+                "amenity" => v is "bench" or "lounger" or "waste_basket"
+                    or "fountain" or "bbq" or "bicycle_parking"
+                    or "binoculars" or "chair" or "drinking_water"
+                    or "post_box" or "toilets" or "waste_disposal"
+                    or "vending_machine" or "ice_cream" or "cafe"
+                    or "shelter" or "atm" or "taxi" or "smoking_area"
+                    or "bicycle_rental" or "weighbridge" or "shower"
+                    or "parking" or "parking_entrance"
+                    // подписи названий (POI-лейблы)
+                    || hasName && v is "cafe" or "restaurant" or "fast_food"
+                    or "bar" or "pub" or "bank" or "ferry_terminal"
+                    or "bus_station" or "marketplace" or "pharmacy"
+                    or "hospital" or "clinic" or "place_of_worship"
+                    or "police" or "fire_station" or "library" or "theatre"
+                    or "cinema" or "nightclub" or "boat_rental" or "doctors",
+                "leisure" => v is "outdoor_seating" or "slipway"
+                    or "playground" or "fitness_station" or "picnic_table"
+                    or "bandstand"
+                    || hasName && v is "beach_resort" or "fitness_centre"
+                    or "sports_centre" or "water_park" or "stadium"
+                    or "marina" or "swimming_pool",
+                "historic" => v is "memorial" or "monument"
+                    or "wayside_cross" || hasName,
+                "tourism" => v is "hotel" or "guest_house" or "hostel"
+                    or "artwork" or "attraction" or "information"
+                    or "viewpoint" || hasName,
+                // shop/office — только подпись названия; place — не все типы.
+                "shop" or "office" => hasName,
+                "place" => hasName && v is "city" or "town" or "village",
+                // дверь/якорь адресной таблички — любое значение.
+                "entrance" => true,
+                // контекстные теги: используется только в паре с носителем.
+                "playground" => playCtx,
+                "memorial" => memCtx,
+                "artwork_type" => artCtx,
+                // геометрии на узлах нет вовсе.
+                "cemetery" or "public_transport" or "noexit"
+                    or "traffic_sign" or "xmas:feature" => false,
+                _ => false,
+            };
+            if (!used) Note(tag, v);
+        }
+        End();
+    }
+
+    /// <summary>Самтест: есть ли запись (категория, значение).</summary>
+    internal static bool Has(string cat, string value) =>
+        Items.ContainsKey(cat + "|" + value.Trim().ToLowerInvariant());
+
     /// <summary>Контекст (osm-объект) для последующих Note/Skip.</summary>
     public static void Begin(string context) => _context = context;
     public static void End() => _context = "";
@@ -49,6 +166,8 @@ public static class NotImplementedLog
         var sb = new StringBuilder();
         sb.AppendLine("# notimplemented.txt — что рендер ещё не поддерживает");
         sb.AppendLine("# " + DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm") + " UTC");
+        // v0.59.0: строки «тег | значение» на точечных объектах — значения
+        // тегов узлов, которые рендер игнорирует (список PointTagList).
         sb.AppendLine();
         sb.AppendLine("## Неизвестные значения: категория | значение | объектов | пример OSM");
         foreach (Item it in Items.Values.OrderByDescending(i => i.Count).ThenBy(i => i.Cat))
