@@ -3196,6 +3196,70 @@ public partial class Main : Node3D
                     ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         }
 
+        // v0.57.4: пирамида на вогнутом следе — Сушильная башня Лавры
+        // (way 36128102: 8-угольник с вырезами, pyramidal, roof:height 10)
+        // отсекалась IsConvexPoly и получала плоский верх; веер
+        // «ребро → вершина» валиден на любом простом кольце.
+        {
+            CheckTag("roof:shape=pyramidal → Pyramid",
+                BuildingSpec.ShapeFromTag("pyramidal") ==
+                    BuildingSpec.RoofShape.Pyramid
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+            double tLat = 56.311358, tLon = 38.132131;
+            var tFrame = new OsmGeoFrame
+            {
+                West = 38.12, North = 56.32,
+                Scale = Math.Cos(tLat * Math.PI / 180.0),
+            };
+            var tGrid = new TerrainData
+            {
+                W = 26, H = 26, StepX = 60f, StepZ = 60f,
+                Heights = new float[26 * 26],
+            };
+            double kM = 111320.0 * Math.Cos(tLat * Math.PI / 180.0);
+            // Ступенчатый 8-угольник с вырезом сверху (масштаб 0.5 от
+            // башни 14.5x14.3 м, area ~47 м2: < 80 — у плоского близнеца
+            // нет трубы/вентов, сравнение вершин чистое).
+            double[] lx = { 0, 7.25, 7.25, 6.25, 6.25, 1, 1, 0 };
+            double[] lz = { 0, 0, 7.15, 7.15, 6.25, 6.25, 7.15, 7.15 };
+            OsmData Tower(bool pyr)
+            {
+                var d = new OsmData();
+                var tags = new Dictionary<string, string>
+                {
+                    ["building"] = "tower",
+                    ["man_made"] = "tower",
+                    ["height"] = "25",
+                    ["roof:height"] = "10",
+                    ["roof:colour"] = "#1a5945",
+                };
+                if (pyr) tags["roof:shape"] = "pyramidal";
+                var geom = new double[9][];
+                for (int i = 0; i < 8; i++)
+                    geom[i] = new[]
+                    {
+                        tLat + lz[i] / 111320.0,
+                        tLon + lx[i] / kM,
+                    };
+                geom[8] = geom[0];
+                d.Ways.Add(new OsmWay
+                {
+                    Id = 36128102,
+                    NodeIds = new long[] { 1, 2, 3, 4, 5, 6, 7, 8, 1 },
+                    Tags = tags,
+                    Geometry = geom,
+                });
+                return d;
+            }
+            var pyRes = OsmMeshBuilder.Build(Tower(true), tGrid, tFrame);
+            var pfRes = OsmMeshBuilder.Build(Tower(false), tGrid, tFrame);
+            CheckTag("Pyramidal на вогнутом следе (way 36128102): крыша строится",
+                (pyRes.BuildingCount == 1 && pfRes.BuildingCount == 1 &&
+                 pyRes.Vertices > pfRes.Vertices)
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
+
         return fails;
     }
 

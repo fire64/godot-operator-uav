@@ -2525,7 +2525,14 @@ void fragment() {
               // барабанов Лавры ниже и его: way 447441545 (8.3 м2,
               // 9-угольник r≈1.7 м, onion, height 32/min_height 20) —
               // получал плоский верх. Порог → 5.
-              area >= 5 && IsConvexPoly(outer)
+              area >= 5 &&
+              // Вогнутость исключала пирамиду на ступенчатом следе, хотя
+              // веер «ребро → вершина-центроид» валиден на любом простом
+              // кольце: Сушильная башня Лавры (way 36128102 — 8-угольник
+              // 14.5×14.3 м с вырезами 1.6-3.1 м, pyramidal, roof:height 10)
+              // получала плоский верх. Купола/луковицы/цилиндры — на
+              // выпуклых, как прежде.
+              (spec.Shape == BuildingSpec.RoofShape.Pyramid || IsConvexPoly(outer))
             : quad;
         acc.SetMaterial("buildingroof/" + spec.RoofMatKey); // крыша (и плоская)
         if (roofable && spec.Shape != BuildingSpec.RoofShape.Flat)
