@@ -43,11 +43,16 @@ public static class NotImplementedLog
     /// значение входит в набор поддерживаемых (геометрия POI/барьера или
     /// подпись при наличии name) либо покрыт контекст: memorial — только
     /// при historic=memorial|monument (иначе узел не рендерится),
-    /// artwork_type — только при tourism=artwork, playground — только при
-    /// leisure=playground; shop/office — только с name (иначе на узле
-    /// не рисуется ничего), place — city/town/village с name. Теги
-    /// cemetery/public_transport/noexit/traffic_sign/xmas:feature на
-    /// узлах геометрии не имеют вовсе — любое значение игнорируется.
+    /// artwork_type — только при tourism=artwork. v0.60 (заявка №8,
+    /// партия city_point_props_v8 + код-маппинги): barrier
+    /// sliding_beam/wicket_gate/entrance/chain, power tower/pole,
+    /// railway switch/milestone/stop/crossing/station, public_transport
+    /// platform/stop_position/station, information board, amenity
+    /// payment_terminal/charging_station/parcel_locker, emergency
+    /// fire_hose/fire_extinguisher, natural shrub, playground standalone,
+    /// place suburb/quarter/neighbourhood (с name), traffic_sign=maxspeed,
+    /// xmas:feature=tree. shop/office — только с name; cemetery/noexit —
+    /// геометрии нет, любое значение игнорируется.
     /// </summary>
     public static void LogIgnoredPointTags(
         System.Collections.Generic.Dictionary<string, string> tags, long id)
@@ -58,7 +63,6 @@ public static class NotImplementedLog
         string hist = tags.GetValueOrDefault("historic");
         bool memCtx = hist is "memorial" or "monument";
         bool artCtx = tags.GetValueOrDefault("tourism") == "artwork";
-        bool playCtx = tags.GetValueOrDefault("leisure") == "playground";
 
         foreach (string tag in PointTagList)
         {
@@ -68,7 +72,9 @@ public static class NotImplementedLog
             bool used = tag switch
             {
                 "barrier" => v is "gate" or "lift_gate" or "bollard"
-                    or "cycle_barrier" or "block" or "turnstile",
+                    or "cycle_barrier" or "block" or "turnstile"
+                    or "sliding_beam" or "wicket_gate" or "entrance"
+                    or "chain",
                 "traffic_calming" => v is "bump" or "hump" or "cushion"
                     or "table" or "chicane" or "dip",
                 "man_made" => v is "mast" or "crane" or "column"
@@ -76,20 +82,27 @@ public static class NotImplementedLog
                     or "antenna" or "beacon" or "storage_tank"
                     or "water_tower" or "surveillance" or "street_cabinet"
                     or "cross" or "ventilation_shaft" or "video_wall",
-                "power" => v is "transformer" or "substation",
-                // tree — дерево; peak — подпись вершины (нужно name).
-                "natural" => v == "tree" || (v == "peak" && hasName),
+                // transformer/substation — короб; tower/pole — опоры ЛЭП (v0.60).
+                "power" => v is "transformer" or "substation"
+                    or "tower" or "pole",
+                // tree — дерево; shrub — куст (v0.60); peak — подпись
+                // вершины (нужно name).
+                "natural" => v is "tree" or "shrub" || (v == "peak" && hasName),
                 "highway" => v is "crossing" or "street_lamp" or "bus_stop"
                     or "traffic_signals" or "give_way" or "stop"
                     or "speed_camera",
                 "railway" => v is "level_crossing" or "buffer_stop"
-                    or "subway_entrance" or "train_station_entrance",
+                    or "subway_entrance" or "train_station_entrance"
+                    or "switch" or "milestone" or "stop" or "crossing"
+                    or "railway_crossing"
+                    || (v == "station" && hasName),
                 "advertising" => v is "column" or "totem" or "billboard"
                     or "screen",
                 "attraction" => v == "amusement_ride",
-                "information" => v is "guidepost" or "map",
+                "information" => v is "guidepost" or "map" or "board",
                 "emergency" => v is "fire_hydrant" or "water_tank"
-                    or "lifeguard" or "life_ring",
+                    or "lifeguard" or "life_ring" or "fire_hose"
+                    or "fire_extinguisher",
                 "amenity" => v is "bench" or "lounger" or "waste_basket"
                     or "fountain" or "bbq" or "bicycle_parking"
                     or "binoculars" or "chair" or "drinking_water"
@@ -98,6 +111,9 @@ public static class NotImplementedLog
                     or "shelter" or "atm" or "taxi" or "smoking_area"
                     or "bicycle_rental" or "weighbridge" or "shower"
                     or "parking" or "parking_entrance"
+                    // v0.60 (заявка №8): терминал/зарядка/постамат
+                    or "payment_terminal" or "charging_station"
+                    or "parcel_locker"
                     // подписи названий (POI-лейблы)
                     || hasName && v is "cafe" or "restaurant" or "fast_food"
                     or "bar" or "pub" or "bank" or "ferry_terminal"
@@ -118,16 +134,25 @@ public static class NotImplementedLog
                     or "viewpoint" || hasName,
                 // shop/office — только подпись названия; place — не все типы.
                 "shop" or "office" => hasName,
-                "place" => hasName && v is "city" or "town" or "village",
+                "place" => hasName && v is "city" or "town" or "village"
+                    or "suburb" or "quarter" or "neighbourhood",
                 // дверь/якорь адресной таблички — любое значение.
                 "entrance" => true,
-                // контекстные теги: используется только в паре с носителем.
-                "playground" => playCtx,
+                // v0.60: инвентарь площадок standalone (узел = предмет).
+                "playground" => true,
+                // контекстный тег: используется только с historic-носителем.
                 "memorial" => memCtx,
                 "artwork_type" => artCtx,
+                // остановки МТС: platform/stop_position — геометрия;
+                // station — подпись названия (нужно name).
+                "public_transport" => v is "platform" or "stop_position"
+                    || (v == "station" && hasName),
+                // знак ограничения скорости — модель (v0.60).
+                "traffic_sign" => v == "maxspeed",
+                // новогодняя ёлка (v0.60).
+                "xmas:feature" => v == "tree",
                 // геометрии на узлах нет вовсе.
-                "cemetery" or "public_transport" or "noexit"
-                    or "traffic_sign" or "xmas:feature" => false,
+                "cemetery" or "noexit" => false,
                 _ => false,
             };
             if (!used) Note(tag, v);

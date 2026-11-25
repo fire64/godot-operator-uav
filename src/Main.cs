@@ -1297,13 +1297,24 @@ public partial class Main : Node3D
                 if (place == "city") cands.Add((0, name, n.Lat, n.Lon, 0.70f, n.Id, name));
                 else if (place == "town") cands.Add((1, name, n.Lat, n.Lon, 0.55f, n.Id, name));
                 else if (place == "village") cands.Add((2, name, n.Lat, n.Lon, 0.42f, n.Id, name));
+                // v0.60 (заявка №8): районы/кварталы/микрорайоны — подпись
+                // мельче вершины, приоритет между деревней и пиком
+                else if (place is "suburb" or "quarter" or "neighbourhood")
+                    cands.Add((3, name, n.Lat, n.Lon, 0.30f, n.Id, name));
             }
             else if (t.TryGetValue("natural", out string nat) && nat == "peak")
             {
                 float ele = ParseEle(t.GetValueOrDefault("ele"));
                 string text = ele > 0 ? $"{name} · {ele:F0} м" : name;
-                cands.Add((3, text, n.Lat, n.Lon, 0.34f, n.Id, name));
+                cands.Add((4, text, n.Lat, n.Lon, 0.34f, n.Id, name));
             }
+            // v0.60 (заявка №8): названия ж/д станций и ТС-станций
+            else if (t.TryGetValue("railway", out string rwL) &&
+                     rwL == "station")
+                cands.Add((5, name, n.Lat, n.Lon, 0.30f, n.Id, name));
+            else if (t.TryGetValue("public_transport", out string ptL) &&
+                     ptL == "station")
+                cands.Add((6, name, n.Lat, n.Lon, 0.28f, n.Id, name));
         }
 
         cands.Sort((a, b) => a.Prio.CompareTo(b.Prio));
@@ -2218,21 +2229,82 @@ public partial class Main : Node3D
         }, 553);
         Check("nilog: memorial=bust при historic → не журнал",
             !NotImplementedLog.Has("memorial", "bust") ? 1 : 0, 1, 0.1);
-        // power=tower / railway=tram_stop / traffic_sign — геометрии нет.
+        // v0.60 (заявка №8): power=tower и xmas:feature=tree подключены —
+        // больше не в журнале; tram_stop и city_limit остались.
         NotImplementedLog.Reset();
         NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
         {
             ["power"] = "tower", ["railway"] = "tram_stop",
             ["traffic_sign"] = "city_limit", ["xmas:feature"] = "tree",
         }, 554);
-        Check("nilog: power=tower → журнал",
-            NotImplementedLog.Has("power", "tower") ? 1 : 0, 1, 0.1);
+        Check("nilog: power=tower → не журнал (v0.60)",
+            !NotImplementedLog.Has("power", "tower") ? 1 : 0, 1, 0.1);
         Check("nilog: railway=tram_stop → журнал",
             NotImplementedLog.Has("railway", "tram_stop") ? 1 : 0, 1, 0.1);
         Check("nilog: traffic_sign=city_limit → журнал",
             NotImplementedLog.Has("traffic_sign", "city_limit") ? 1 : 0, 1, 0.1);
-        Check("nilog: xmas:feature=tree → журнал",
-            NotImplementedLog.Has("xmas:feature", "tree") ? 1 : 0, 1, 0.1);
+        Check("nilog: xmas:feature=tree → не журнал (v0.60)",
+            !NotImplementedLog.Has("xmas:feature", "tree") ? 1 : 0, 1, 0.1);
+        // v0.60: новые маппинги заявки №8 — не в журнале.
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["barrier"] = "sliding_beam", ["railway"] = "switch",
+            ["information"] = "board", ["natural"] = "shrub",
+            ["public_transport"] = "platform", ["playground"] = "swing",
+        }, 5545);
+        Check("nilog: barrier=sliding_beam → не журнал (v0.60)",
+            !NotImplementedLog.Has("barrier", "sliding_beam") ? 1 : 0, 1, 0.1);
+        Check("nilog: railway=switch → не журнал (v0.60)",
+            !NotImplementedLog.Has("railway", "switch") ? 1 : 0, 1, 0.1);
+        Check("nilog: information=board → не журнал (v0.60)",
+            !NotImplementedLog.Has("information", "board") ? 1 : 0, 1, 0.1);
+        Check("nilog: natural=shrub → не журнал (v0.60)",
+            !NotImplementedLog.Has("natural", "shrub") ? 1 : 0, 1, 0.1);
+        Check("nilog: public_transport=platform → не журнал (v0.60)",
+            !NotImplementedLog.Has("public_transport", "platform") ? 1 : 0, 1, 0.1);
+        Check("nilog: playground standalone → не журнал (v0.60)",
+            !NotImplementedLog.Has("playground", "swing") ? 1 : 0, 1, 0.1);
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["railway"] = "milestone", ["railway:xx"] = "y",
+            ["traffic_sign"] = "maxspeed", ["public_transport"] = "stop_position",
+            ["power"] = "pole", ["barrier"] = "chain",
+            ["amenity"] = "payment_terminal", ["emergency"] = "fire_hose",
+        }, 5546);
+        Check("nilog: railway=milestone → не журнал (v0.60)",
+            !NotImplementedLog.Has("railway", "milestone") ? 1 : 0, 1, 0.1);
+        Check("nilog: traffic_sign=maxspeed → не журнал (v0.60)",
+            !NotImplementedLog.Has("traffic_sign", "maxspeed") ? 1 : 0, 1, 0.1);
+        Check("nilog: public_transport=stop_position → не журнал (v0.60)",
+            !NotImplementedLog.Has("public_transport", "stop_position") ? 1 : 0, 1, 0.1);
+        Check("nilog: power=pole → не журнал (v0.60)",
+            !NotImplementedLog.Has("power", "pole") ? 1 : 0, 1, 0.1);
+        Check("nilog: barrier=chain → не журнал (v0.60)",
+            !NotImplementedLog.Has("barrier", "chain") ? 1 : 0, 1, 0.1);
+        Check("nilog: amenity=payment_terminal → не журнал (v0.60)",
+            !NotImplementedLog.Has("amenity", "payment_terminal") ? 1 : 0, 1, 0.1);
+        Check("nilog: emergency=fire_hose → не журнал (v0.60)",
+            !NotImplementedLog.Has("emergency", "fire_hose") ? 1 : 0, 1, 0.1);
+        // v0.60: place=suburb с name → подпись, не журнал; station с name.
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["place"] = "suburb", ["name"] = "Центральный",
+            ["railway"] = "station",
+        }, 5547);
+        Check("nilog: place=suburb с name → не журнал (v0.60)",
+            !NotImplementedLog.Has("place", "suburb") ? 1 : 0, 1, 0.1);
+        Check("nilog: railway=station с name → не журнал (v0.60)",
+            !NotImplementedLog.Has("railway", "station") ? 1 : 0, 1, 0.1);
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["railway"] = "station",
+        }, 5548);
+        Check("nilog: railway=station без name → журнал",
+            NotImplementedLog.Has("railway", "station") ? 1 : 0, 1, 0.1);
         // place/shop — подпись только при name и известном типе.
         NotImplementedLog.Reset();
         NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
@@ -3177,6 +3249,44 @@ public partial class Main : Node3D
         CheckTag("Ф13.2: отдельно стоящие bus_stop + bench + lift_gate ориентируются и строятся",
             (propRes.PoiCount >= 2 && propRes.BarrierCount >= 1)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // v0.60 (заявка №8): точечные объекты партии city_point_props_v8
+        // и код-маппинги — все категории строятся
+        {
+            var v60 = new OsmData();
+            v60.Ways.Add(new OsmWay
+            {
+                Id = 95801,
+                Geometry = new[] { new[] { 46.7050, 38.2080 }, new[] { 46.7060, 38.2080 } },
+                Tags = new() { { "railway", "rail" } },
+            });
+            v60.Nodes.Add(new OsmNode { Id = 95802, Lat = 46.7055, Lon = 38.2081, Tags = new() { { "railway", "switch" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95803, Lat = 46.7055, Lon = 38.2079, Tags = new() { { "railway", "milestone" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95804, Lat = 46.7053, Lon = 38.20805, Tags = new() { { "railway", "stop" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95805, Lat = 46.7054, Lon = 38.2081, Tags = new() { { "public_transport", "platform" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95806, Lat = 46.7054, Lon = 38.2079, Tags = new() { { "public_transport", "stop_position" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95807, Lat = 46.7056, Lon = 38.2081, Tags = new() { { "power", "tower" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95808, Lat = 46.7056, Lon = 38.2079, Tags = new() { { "power", "pole" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95809, Lat = 46.7052, Lon = 38.2081, Tags = new() { { "barrier", "sliding_beam" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95810, Lat = 46.7052, Lon = 38.2079, Tags = new() { { "barrier", "wicket_gate" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95811, Lat = 46.7052, Lon = 38.20805, Tags = new() { { "barrier", "entrance" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95812, Lat = 46.7051, Lon = 38.2081, Tags = new() { { "barrier", "chain" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95813, Lat = 46.7051, Lon = 38.2079, Tags = new() { { "railway", "crossing" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95814, Lat = 46.7050, Lon = 38.2081, Tags = new() { { "traffic_sign", "maxspeed" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95815, Lat = 46.7050, Lon = 38.2079, Tags = new() { { "xmas:feature", "tree" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95816, Lat = 46.7049, Lon = 38.2081, Tags = new() { { "natural", "shrub" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95817, Lat = 46.7049, Lon = 38.2079, Tags = new() { { "amenity", "payment_terminal" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95818, Lat = 46.7048, Lon = 38.2081, Tags = new() { { "amenity", "charging_station" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95819, Lat = 46.7048, Lon = 38.2079, Tags = new() { { "amenity", "parcel_locker" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95820, Lat = 46.7047, Lon = 38.2081, Tags = new() { { "emergency", "fire_hose" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95821, Lat = 46.7047, Lon = 38.2079, Tags = new() { { "information", "board" } } });
+            v60.Nodes.Add(new OsmNode { Id = 95822, Lat = 46.7046, Lon = 38.2081, Tags = new() { { "playground", "swing" } } });
+            var v60Res = OsmMeshBuilder.Build(v60, awGrid, awFrame);
+            CheckTag("v0.60 (заявка №8): 21 узел новых типов — POI>=15, барьеры>=4, опоры>=2",
+                (v60Res.PoiCount >= 15 && v60Res.BarrierCount >= 4 &&
+                 v60Res.PowerCount >= 2)
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
 
         // v0.57.1: спавн по координатам — обращение Mercator в обе стороны
         {

@@ -45,6 +45,15 @@
 
 ## Журнал
 
+### 2026-11-25 — GLM-5.3-Flash (main, v0.60.0) — поставка city_point_props_v8 подключена (заявка №8)
+
+Пользователь передал `city_point_props_v8.zip` — все 10 моделей заявки №8 валидированы (пивот Y=0, tri 22–410) и подключены.
+
+- **Код**: PoiPropTable +15 записей (switch_box/stop_sign/milestone/sign_ped для crossing/speed_limit/payment_terminal/ev_charger/parcel_locker/fire_cabinet/info_board/xmas_tree/stop_position); BuildPoiNode — natural=shrub, standalone playground=*, public_transport=platform→павильон busstop; EmitPointBarrier +wicket_gate/entrance/chain (sliding_beam закрылся существующим case — долг №7); EmitPowerNode tower→pylon_35/pole→pole_power (+lineDir); лейблы place=suburb/quarter/neighbourhood и railway/public_transport=station; used-наборы nilog расширены.
+- **Проверки**: build 0 ошибок, selftest **275/275** (+17, в т.ч. сборочная сцена 21 узла новых типов: POI≥15/барьеры≥4/опоры≥2). Прогоны: Ейск EXIT=0 2.78 ГБ (журнал 59, −17), Сити EXIT=0 2.64 ГБ (144, −37; кадры — известный memory-guard EXIT=137 при 2.93 ГБ), Посад EXIT=0 2.49 ГБ (45, −17). Точечный журнал **1748 → 626 (−64%)** — как предсказано. Счётчики: Сити power:51/знаки:109/инвентарь площадок:217/инстансы 8357 (80 групп).
+- **Окружение**: песочница пересобрана — репо восстановлен из origin/main и живёт в корне `/home/z/my-project` (godot_osm_render/ — пустой хвост), run_measure.sh переправлен на новый путь; потребовался `--import` (Ф11-тест материалов).
+- Остаток журнала (626): kerb-узлы (106), анонимные услуги без name (dentist 24, shop=* ~180…), noexit (20), highway=elevator (8) — сознательный игнор, см. заявку №8.
+
 ### 2026-11-25 — GLM-5.3-Flash (main, v0.59.1) — аудит трёх полигонов по точечному журналу → заявка №8
 
 Прогнал Ейск (76 записей, RSS 1.29 ГБ), Москва-Сити (181, 2.40 ГБ), Сергиев Посад (62, 1.61 ГБ) на v0.59.0; агрегировал notimplemented.txt трёх сцен (`scripts/analyze_ni_v059.py` в workspace). Точечный раздел: **186 типов / 1748 объектов**. Топ упускаемого: railway=switch 276, public_transport=stop_position 182 / platform 132, railway=milestone 111, barrier=kerb 106 (узлы — шум), railway=crossing 85, power=tower/pole 60, playground=* без leisure 47, барьеры sliding_beam/entrance/wicket_gate/chain 50, place=suburb… 15, xmas:feature=tree 6. Скипы — 41 незамкнутое кольцо МП (Сити); «прочие» чисты (только wall:colour=motley ×2).

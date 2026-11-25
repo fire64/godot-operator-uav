@@ -1,0 +1,16 @@
+# Material library for infra/milestone
+
+newmtl body
+Ka 0.2640 0.2640 0.2580
+Kd 0.8800 0.8800 0.8600
+Ks 0.1400 0.1400 0.1400
+Ns 20.0
+d 1.0000
+
+newmtl plate
+Ka 0.2820 0.2820 0.2820
+Kd 0.9400 0.9400 0.9400
+Ks 0.2000 0.2000 0.2000
+Ns 30.0
+d 1.0000
+

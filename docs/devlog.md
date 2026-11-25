@@ -1842,3 +1842,21 @@ Way 36128102 «Сушильная башня» (Лавра, 56.311358/38.132131)
 - Агрегатор `scripts/analyze_ni_v059.py` (workspace): топ — `railway=switch` 276, `public_transport=stop_position` 182, `platform` 132, `railway=milestone` 111, `barrier=kerb` 106 (узлы — шум), `railway=crossing` 85, `railway=stop` 66, `power=tower/pole` 60, `playground=*` без leisure 47, барьеры sliding_beam/entrance/wicket_gate/chain 50, `place=suburb/…` 15, `xmas:feature=tree` 6. Скипы: 41 незамкнутое кольцо МП (Сити). «Прочие» чисты — только `wall:colour=motley` ×2 (Посад).
 - Находка: `sliding_beam → infra/lift_gate` значилась подключённой в заявке №7, но лог ×20 — маппинга в коде нет (долг). Модели `power/pylon_35`, `power/pole_power`, `infra/turnstile`, `infra/gate_swing`, `infra/chain_line`, `infra/sign_ped`, `infra/info_board` есть — ~700 объектов закрывается код-маппингами без поставки.
 - **Заявка №8** (`docs/props_request_v6.md`): P0 — `infra/switch_box` (276), `infra/stop_sign` (248 stop_position+stop), `infra/milestone` (111), `infra/payment_terminal` (14), `infra/ev_charger` (8), `infra/parcel_locker` (5); P1 — `infra/speed_limit_sign`, `play/xmas_tree`, `infra/fire_cabinet`; P2 — `park/shrub`. Текстур не требуется. Код-задачи v0.60.0 и список сознательного игнора (kerb-узлы, noexit, анонимные услуги без name 427 шт.) — внутри. Ожидаемое сокращение журнала: 1748 → ~600.
+
+## 2026-11-25 — v0.60.0: поставка city_point_props_v8 подключена — точечные объекты ЖД/транспорт/город (заявка №8) ✅
+
+Пользователь передал архив `city_point_props_v8.zip` (10 моделей заявки №8).
+
+### Поставка и код
+- **Модели**: `infra/switch_box` (36 tri), `infra/stop_sign` (31, текстура stop_plate), `infra/milestone` (22), `infra/payment_terminal` (23, terminal_ui), `infra/ev_charger` (68), `infra/parcel_locker` (87, locker_cells), `infra/speed_limit_sign` (82, speed_40), `play/xmas_tree` (410), `infra/fire_cabinet` (30), `park/shrub` (118). Валидатор `scripts/validate_props_v8.py`: пивот Y≈0 у всех, ТТХ соответствуют заявке.
+- **PoiPropTable +15 записей** (ключи + traffic_sign/public_transport/xmas:feature): switch→switch_box (вдоль линии), milestone→milestone, stop→stop_sign, crossing/railway_crossing→sign_ped, maxspeed→speed_limit_sign, stop_position→stop_sign, board→info_board, payment_terminal/charging_station/parcel_locker→модели, fire_hose/fire_extinguisher→fire_cabinet, xmas:feature=tree→xmas_tree.
+- **Ветки BuildPoiNode**: natural=shrub→park/shrub; standalone `playground=*` (без leisure) — узел сам предмет (PlaygroundModel); `public_transport=platform` → павильон bus_stop (в ветке bus_stop).
+- **EmitPointBarrier**: +wicket_gate (infra/wicket → gate_swing 0.6/0.75 → столбики), +entrance (beach/turnstile), +chain (2 столбика + провис). sliding_beam закрылся уже существующим case (долг заявки №7).
+- **EmitPowerNode**: сигнатура +lineDir; tower→EmitHVPole (pylon_35), pole→EmitPole (pole_power).
+- **Лейблы**: place=suburb/quarter/neighbourhood (prio 3, Px 0.30), railway/public_transport=station (prio 5/6, с name); peak сдвинут на prio 4.
+- **NotImplementedLog**: used-наборы расширены по всем новым маппингам (selftest-правки: power=tower и xmas:feature=tree больше не журнал).
+
+### Проверки
+- `dotnet build` 0 ошибок; selftest **275/275** (+17: nilog-наборы v0.60 + сборочная сцена из 21 узла новых типов — POI≥15, барьеры≥4, опоры≥2). После пересборки песочницы репо восстановлен из origin/main в новом корне `/home/z/my-project` (старый путь — пустой хвост; run_measure.sh переправлен).
+- Прогоны (кадры в staging/shots_v060): Ейск EXIT=0 2.78 ГБ — журнал **59** записей (−17); Сити кадры убил memory-guard (EXIT=137, 2.93 ГБ — известно с v0.58), прогон GOR_SHOTS=0 res 513 EXIT=0 2.64 ГБ — **144** (−37); Посад EXIT=0 2.49 ГБ — **45** (−17). Итого точечный журнал **1748 → 626 объектов (−64%)** — как предсказано в заявке (~600).
+- Счётчики: Сити power:51 (было 0), знаки-ограничений:109, инвентарь площадок:217, инстансы-пропов 8357 (80 групп); Посад power:43, знаки:27; Ейск power:9. Кадры: сцены живые, подписи районов/станций на месте (Ейск 505, Посад 525 подписей).

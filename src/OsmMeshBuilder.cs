@@ -1593,7 +1593,11 @@ void fragment() {
             bool isBarrier = n.Tags.TryGetValue("barrier", out string nb) &&
                 (nb == "gate" || nb == "lift_gate" || nb == "bollard" ||
                  nb == "cycle_barrier" || nb == "block" ||
-                 nb == "turnstile");
+                 nb == "turnstile" ||
+                 // v0.60 (заявка №8): раздвижной шлагбаум, калитка,
+                 // турникет входа, цепь на столбиках
+                 nb == "sliding_beam" || nb == "wicket_gate" ||
+                 nb == "entrance" || nb == "chain");
             // v0.49 (Ф10.5): лежачие полицейские — точечные узлы на дорогах
             bool isCalming = n.Tags.TryGetValue("traffic_calming", out string tcN) &&
                 (tcN == "bump" || tcN == "hump" || tcN == "cushion" ||
@@ -1606,14 +1610,23 @@ void fragment() {
                  mmN == "surveillance" || mmN == "street_cabinet" || mmN == "cross" ||
                  mmN == "ventilation_shaft" || mmN == "video_wall");
             bool isPower = n.Tags.TryGetValue("power", out string pwN) &&
-                (pwN == "transformer" || pwN == "substation");
+                (pwN == "transformer" || pwN == "substation" ||
+                 // v0.60 (заявка №8): опоры ЛЭП на узлах (pylon_35/pole_power)
+                 pwN == "tower" || pwN == "pole");
             bool isPoiTag = n.Tags.ContainsKey("amenity") ||
                 n.Tags.ContainsKey("emergency") ||
                 n.Tags.ContainsKey("historic") ||
                 n.Tags.ContainsKey("tourism") ||
                 n.Tags.ContainsKey("leisure") ||
                 n.Tags.ContainsKey("entrance") ||
-                (n.Tags.TryGetValue("natural", out string ntN) && ntN == "tree") ||
+                // v0.60 (заявка №8): кусты, инвентарь площадок без leisure,
+                // остановки МТС, ЖД-объекты узлов, стенды, знаки, ёлки
+                n.Tags.ContainsKey("playground") ||
+                n.Tags.ContainsKey("public_transport") ||
+                n.Tags.ContainsKey("xmas:feature") ||
+                n.Tags.ContainsKey("traffic_sign") ||
+                (n.Tags.TryGetValue("natural", out string ntN) &&
+                 (ntN == "tree" || ntN == "shrub")) ||
                 (n.Tags.TryGetValue("highway", out string hwN) &&
                  (hwN == "crossing" || hwN == "street_lamp" ||
                   hwN == "bus_stop" || hwN == "traffic_signals" ||
@@ -1621,14 +1634,17 @@ void fragment() {
                   hwN == "speed_camera" || hwN == "traffic_signals" || hwN == "give_way" || hwN == "stop")) ||
                 (n.Tags.TryGetValue("railway", out string rwN) &&
                  (rwN == "level_crossing" || rwN == "buffer_stop" ||
-                  rwN == "subway_entrance" || rwN == "train_station_entrance")) ||
+                  rwN == "subway_entrance" || rwN == "train_station_entrance" ||
+                  rwN == "switch" || rwN == "milestone" || rwN == "stop" ||
+                  rwN == "crossing" || rwN == "railway_crossing" ||
+                  rwN == "station")) ||
                 (n.Tags.TryGetValue("advertising", out string adN) &&
                  (adN == "column" || adN == "totem" ||
                   adN == "billboard" || adN == "screen")) ||
                 (n.Tags.TryGetValue("attraction", out string atN) &&
                  atN == "amusement_ride") ||
                 (n.Tags.TryGetValue("information", out string infN) &&
-                 (infN == "guidepost" || infN == "map")) ||
+                 (infN == "guidepost" || infN == "map" || infN == "board")) ||
                 (n.Tags.TryGetValue("sport", out string spN) &&
                  spN == "table_tennis");
             bool isAerowayNode = n.Tags.TryGetValue("aeroway", out string aeroN) &&
@@ -1721,7 +1737,8 @@ void fragment() {
                 else if (isPower)
                 {
                     barAcc.SetMaterial("barriersurface/metal");
-                    EmitPowerNode(pwN, (float)nx, (float)nz, grid, barAcc);
+                    EmitPowerNode(pwN, (float)nx, (float)nz, lineDir,
+                        grid, barAcc);
                     Record(res, barAcc, sN, 4, "node", n.Id, n.Tags, "power");
                     res.PowerCount++;
                 }
@@ -6482,6 +6499,61 @@ void fragment() {
                 EmitPost(grid, acc, cx - bar.X * 0.7f, cz - bar.Y * 0.7f,
                     1.2f, GateMetal);
                 break;
+            case "wicket_gate":
+                // v0.60 (заявка №8): калитка — модель wicket; фолбэк —
+                // ворота в масштабе калитки, затем столбики
+                if (ObjLoader.Get("infra/wicket") != null)
+                {
+                    var tw = Transform3D.Identity
+                        .Rotated(Vector3.Up, MathF.Atan2(-bar.Y, bar.X))
+                        .Translated(new Vector3(cx,
+                            grid.SampleClamped(cx, cz) - 0.02f, cz));
+                    EmitObj(acc, "infra/wicket", tw);
+                    break;
+                }
+                if (ObjLoader.Get("infra/gate_swing") != null)
+                {
+                    var tgw = Transform3D.Identity
+                        .Scaled(new Vector3(0.6f, 0.75f, 0.6f))
+                        .Rotated(Vector3.Up, MathF.Atan2(-bar.Y, bar.X))
+                        .Translated(new Vector3(cx,
+                            grid.SampleClamped(cx, cz) - 0.02f, cz));
+                    EmitObj(acc, "infra/gate_swing", tgw);
+                    break;
+                }
+                EmitPost(grid, acc, cx + bar.X * 0.55f, cz + bar.Y * 0.55f,
+                    1.0f, GateMetal);
+                EmitPost(grid, acc, cx - bar.X * 0.55f, cz - bar.Y * 0.55f,
+                    1.0f, GateMetal);
+                break;
+            case "entrance":
+                // v0.60 (заявка №8): турникет входа (ТЦ/метро) — модель
+                // пляжного турникета; фолбэк — столбики
+                if (ObjLoader.Get("beach/turnstile") != null)
+                {
+                    var te = Transform3D.Identity
+                        .Rotated(Vector3.Up, MathF.Atan2(-bar.Y, bar.X))
+                        .Translated(new Vector3(cx,
+                            grid.SampleClamped(cx, cz) - 0.02f, cz));
+                    EmitObj(acc, "beach/turnstile", te);
+                    break;
+                }
+                EmitPost(grid, acc, cx + bar.X * 0.4f, cz + bar.Y * 0.4f,
+                    1.1f, GateMetal);
+                EmitPost(grid, acc, cx - bar.X * 0.4f, cz - bar.Y * 0.4f,
+                    1.1f, GateMetal);
+                break;
+            case "chain":
+                // v0.60 (заявка №8): цепь на столбиках — пара столбиков
+                // с провисающей цепью между ними
+                EmitPost(grid, acc, cx + bar.X * 1.1f, cz + bar.Y * 1.1f,
+                    0.9f, GateMetal);
+                EmitPost(grid, acc, cx - bar.X * 1.1f, cz - bar.Y * 1.1f,
+                    0.9f, GateMetal);
+                acc.SetMaterial("barriersurface/metal");
+                EmitBar(grid, acc, cx, cz, bar, 1.1f, 0.03f,
+                    0.62f, 0.72f, GateMetal);
+                break;
             case "bollard":
                 EmitPost(grid, acc, cx, cz, 0.85f, BollardColor);
                 break;
@@ -7131,11 +7203,22 @@ void fragment() {
         }
     }
 
-    /// <summary>Трансформаторный короб (power=transformer/substation):
-    /// v0.40 (Ф8) — будка из OBJ (жалюзи, жёлтая полоса); фолбэк — бокс.</summary>
+    /// <summary>Точечные power-узлы: transformer/substation — короб (v0.40,
+    /// Ф8, будка из OBJ, фолбэк — бокс); tower/pole — опоры ЛЭП (v0.60,
+    /// заявка №8: ВЛ-опора pylon_35 / СВ-95 pole_power, ориентация по линии).</summary>
     private static void EmitPowerNode(string kind, float cx, float cz,
-        TerrainData grid, Acc acc)
+        Vector2 lineDir, TerrainData grid, Acc acc)
     {
+        if (kind == "tower" || kind == "pole")
+        {
+            float gy = grid.SampleClamped(cx, cz);
+            Vector2 dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+            if (kind == "tower")
+                EmitHVPole(acc, cx, cz, gy, dir);
+            else
+                EmitPole(acc, cx, cz, gy, 9.6f, 0.75f, dir, true);
+            return;
+        }
         if (ObjLoader.Get("infra/transformer_box") != null)
         {
             var t = Transform3D.Identity
@@ -7978,6 +8061,19 @@ void fragment() {
             res.PoiCount++;
             return;
         }
+        // v0.60 (заявка №8): куст (natural=shrub) — модель park/shrub
+        if (nat == "shrub")
+        {
+            if (ObjLoader.Get("park/shrub") != null)
+            {
+                var tS = Transform3D.Identity
+                    .Rotated(Vector3.Up, Hash01(id, 88) * MathF.Tau)
+                    .Translated(new Vector3(x, gy, z));
+                EmitObj(barAcc, "park/shrub", tS);
+                res.PoiCount++;
+            }
+            return;
+        }
         // v0.34 (Ф6): объёмные корпуса отелей/гостевых домов на узлах
         // (узловых объектов без полигона здания); building=* на узле —
         // аннотация на корпусе, дубликат не рисуем
@@ -8122,7 +8218,10 @@ void fragment() {
             res.PoiCount++;
             return;
         }
-        if (hw == "bus_stop")
+        // v0.60 (заявка №8): остановка МТС — public_transport=platform
+        // рендерится тем же павильоном, что highway=bus_stop
+        string ptT = tags.GetValueOrDefault("public_transport");
+        if (hw == "bus_stop" || ptT == "platform")
         {
             var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
             // v0.39 (Ф7.3): павильон остановки вдоль дороги (открытый бок —
@@ -8236,6 +8335,19 @@ void fragment() {
             return;
         }
         string leis = tags.GetValueOrDefault("leisure");
+        // v0.60 (заявка №8): standalone playground=swing/slide/… без
+        // leisure=playground — узел сам является предметом инвентаря
+        if (leis != "playground" &&
+            PlaygroundModel(tags.GetValueOrDefault("playground")) is string pm0 &&
+            ObjLoader.Get(pm0) != null)
+        {
+            var tPG = Transform3D.Identity
+                .Rotated(Vector3.Up, Hash01(id, 47) * MathF.Tau)
+                .Translated(new Vector3(x, gy, z));
+            EmitObj(barAcc, pm0, tPG);
+            res.PoiCount++;
+            return;
+        }
         if (leis == "playground" &&
             ObjLoader.Get("play/swing") != null)
         {
@@ -8381,12 +8493,13 @@ void fragment() {
         _ => null,
     };
 
-    // v0.40 (Ф8): ключи и таблица простых пропов (заявка №4, партия 2)
+    // v0.40 (Ф8): ключи и таблица простых пропов (заявка №4, партия 2);
+    // v0.60 (заявка №8): + traffic_sign/public_transport/xmas:feature
     private static readonly string[] PoiPropKeys =
     {
         "highway", "railway", "advertising", "amenity", "leisure",
         "sport", "information", "tourism", "emergency", "attraction",
-        "historic",
+        "historic", "traffic_sign", "public_transport", "xmas:feature",
     };
     private static readonly Dictionary<string, (string model, int mode)>
         PoiPropTable = new()
@@ -8426,6 +8539,21 @@ void fragment() {
         ["amenity\u0001parking_entrance"] = ("infra/parking_entrance", 2),
         ["information\u0001map"] = ("infra/info_map", 0),
         ["advertising\u0001screen"] = ("infra/video_wall", 2),
+        // v0.60 (заявка №8): партия city_point_props_v8 + код-маппинги
+        ["amenity\u0001payment_terminal"] = ("infra/payment_terminal", 2),
+        ["amenity\u0001charging_station"] = ("infra/ev_charger", 0),
+        ["amenity\u0001parcel_locker"] = ("infra/parcel_locker", 0),
+        ["emergency\u0001fire_hose"] = ("infra/fire_cabinet", 0),
+        ["emergency\u0001fire_extinguisher"] = ("infra/fire_cabinet", 0),
+        ["information\u0001board"] = ("infra/info_board", 2),
+        ["railway\u0001switch"] = ("infra/switch_box", 1),
+        ["railway\u0001milestone"] = ("infra/milestone", 1),
+        ["railway\u0001stop"] = ("infra/stop_sign", 2),
+        ["railway\u0001crossing"] = ("infra/sign_ped", 2),
+        ["railway\u0001railway_crossing"] = ("infra/sign_ped", 2),
+        ["traffic_sign\u0001maxspeed"] = ("infra/speed_limit_sign", 2),
+        ["public_transport\u0001stop_position"] = ("infra/stop_sign", 2),
+        ["xmas:feature\u0001tree"] = ("play/xmas_tree", 0),
     };
 
     /// <summary>«Зебра» на дороге: 6 полос поперёк пешеходного пути.</summary>

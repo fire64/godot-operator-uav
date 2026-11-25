@@ -1,0 +1,16 @@
+# Material library for infra/fire_cabinet
+
+newmtl body
+Ka 0.2400 0.0480 0.0420
+Kd 0.8000 0.1600 0.1400
+Ks 0.3500 0.2500 0.2500
+Ns 55.0
+d 1.0000
+
+newmtl door
+Ka 0.2820 0.2820 0.2850
+Kd 0.9400 0.9400 0.9500
+Ks 0.2500 0.2500 0.2500
+Ns 40.0
+d 1.0000
+
