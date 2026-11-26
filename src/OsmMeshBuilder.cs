@@ -769,6 +769,20 @@ void fragment() {
         }
 
         /// <summary>Буферы по материалам — для CommitTextured.</summary>
+        /// <summary>Ф15.1: освобождает управляемые списки вершин сразу после Commit/CommitChunked.</summary>
+        public void Release()
+        {
+            V.Clear(); V.TrimExcess();
+            N.Clear(); N.TrimExcess();
+            C.Clear(); C.TrimExcess();
+            Uv.Clear(); Uv.TrimExcess();
+            foreach (var l in _matV.Values) { l.Clear(); l.TrimExcess(); }
+            foreach (var l in _matN.Values) { l.Clear(); l.TrimExcess(); }
+            foreach (var l in _matC.Values) { l.Clear(); l.TrimExcess(); }
+            foreach (var l in _matUv.Values) { l.Clear(); l.TrimExcess(); }
+            _matV.Clear(); _matN.Clear(); _matC.Clear(); _matUv.Clear();
+        }
+
         public Dictionary<string, (List<Vector3> V, List<Vector3> N,
             List<Color> C, List<Vector2> Uv)> MatBuffers()
         {
@@ -969,6 +983,7 @@ void fragment() {
 
     private static Result BuildCore(OsmData osm, TerrainData grid, OsmGeoFrame frame, Result res)
     {
+        CurrentBudgetTier = 0;
         var bAcc = new Acc();
         var rAcc = new Acc();
         // v0.48 (Ф10.9): OBJ-пропы ушли в MultiMesh (osm_poi_obj_*), поэтому
@@ -1987,6 +2002,12 @@ void fragment() {
         res.Barriers = chunkBar ? null : (CommitTextured(barAcc) ?? res.BarriersPick);
         res.Vertices = bAcc.VertCount + rAcc.VertCount + wAcc.VertCount +
             lAcc.VertCount + barAcc.VertCount;
+        // Ф15.1: освобождаем промежуточные буферы сразу после подсчёта вершин
+        bAcc.Release();
+        rAcc.Release();
+        wAcc.Release();
+        lAcc.Release();
+        barAcc.Release();
         return res;
     }
 
@@ -2517,6 +2538,16 @@ void fragment() {
             height / Math.Max(1, (int)MathF.Round(height / 3.2f)));
         // v0.52 (Ф11.1): небоскрёбы (>=45 м) и стеклянные башни (>=18 м) —
         // единый тайловый фасад curtain_wall вместо миллионов пооконных квадов.
+        if (AutoBudgetEnabled)
+        {
+            int tier = ComputeBudgetTier(acc.VertCount, AutoBudgetSoftCap, AutoBudgetHardCap);
+            if (tier > CurrentBudgetTier)
+            {
+                CurrentBudgetTier = tier;
+                GD.Print($"[budget] авто-бюджет Tier {tier} активирован (bld={acc.VertCount})");
+            }
+        }
+        bool budgetCurtain = AutoBudgetEnabled && CurrentBudgetTier >= 2 && height >= 9f;
         bool curtainWall = !windowless &&
             (height >= 45f || (spec.WallMatKey == "glass" && height >= 18f));
         string wallMat = curtainWall
@@ -2525,7 +2556,7 @@ void fragment() {
         bool shopfront = !windowless && IsShopfrontBuilding(tags);
         AddRingWalls(outer, bottoms, topY, center, spec.WallColor, acc,
             hole: false, wallMat: wallMat,
-            spec: (windowless || curtainWall) ? null : spec, floorH: floorH,
+            spec: (windowless || curtainWall || budgetCurtain) ? null : spec, floorH: floorH,
             shopfront: shopfront);
         if (holes != null)
             foreach (var h in holes)
@@ -2715,7 +2746,8 @@ void fragment() {
             }
             // v0.22: труба + вент-блоки на плоских крышах
             if (RoofPropsEnabled && spec.Shape != BuildingSpec.RoofShape.Plants && area > 80 && height > 2.5f &&
-                (holes == null || holes.Count == 0))
+                (holes == null || holes.Count == 0) &&
+                (!AutoBudgetEnabled || CurrentBudgetTier == 0 || (CurrentBudgetTier == 1 && area > 250)))
                 AddRoofProps(acc, center, topY);
         }
 
@@ -2735,6 +2767,20 @@ void fragment() {
     /// <summary>GOR_WINDOWS=0 — отключить окна и двери.</summary>
     internal static readonly bool WindowsEnabled =
         System.Environment.GetEnvironmentVariable("GOR_WINDOWS") != "0";
+    /// <summary>Ф15.1: GOR_AUTO_BUDGET=1 (по умолчанию) — адаптивное упрощение
+    /// пооконных квадов на сверхплотных центрах (Красная пл. / Москва-Сити).</summary>
+    internal static readonly bool AutoBudgetEnabled =
+        System.Environment.GetEnvironmentVariable("GOR_AUTO_BUDGET") != "0";
+    internal static int AutoBudgetSoftCap =>
+        int.TryParse(System.Environment.GetEnvironmentVariable("GOR_AUTO_BUDGET_SOFT"), out int v) && v > 0
+            ? v : 1_800_000;
+    internal static int AutoBudgetHardCap =>
+        int.TryParse(System.Environment.GetEnvironmentVariable("GOR_AUTO_BUDGET_HARD"), out int v) && v > 0
+            ? v : 2_600_000;
+    internal static int CurrentBudgetTier;
+
+    internal static int ComputeBudgetTier(int bldVerts, int softCap, int hardCap) =>
+        bldVerts >= hardCap ? 2 : bldVerts >= softCap ? 1 : 0;
     /// <summary>GOR_ROOFPROPS=0 — отключить трубы/вентиляцию.</summary>
     internal static readonly bool RoofPropsEnabled =
         System.Environment.GetEnvironmentVariable("GOR_ROOFPROPS") != "0";
@@ -2981,11 +3027,12 @@ void fragment() {
         float wallH = topY - bottomY;
         int floors = Math.Max(1,
             (int)MathF.Round(wallH / MathF.Max(floorH, 2.4f)));
-        int maxRows = wallH > 50f ? 14 : 12;
+        bool tier1 = AutoBudgetEnabled && CurrentBudgetTier >= 1;
+        int maxRows = tier1 ? 8 : (wallH > 50f ? 14 : 12);
         int rows = Math.Clamp(floors - 1, 1, maxRows);
         // v0.51 (Ф11.1): на высотках (>45 м) укрупняем шаг окон, чтобы небоскрёбы
         // не раздували bld до 5.5M+ вершин (экономия ~2–3M вершин на 4-ГиБ стенде).
-        float step = wallH > 90f ? 6.0f : (wallH > 45f ? 4.8f : 3.4f);
+        float step = wallH > 90f ? 6.0f : (wallH > 45f ? 4.8f : (tier1 ? 5.2f : 3.4f));
         int count = Math.Max(1, (int)((L - 1.6f) / step));
         float start = (L - (count - 1) * step) / 2f;
         var dir = h / L;
@@ -3000,7 +3047,7 @@ void fragment() {
         int photoStyle = SelectWindowPhotoStyle(spec, floors,
             bseed != 0 ? bseed : wseed);
         // v0.51 (Ф11.1): на высотках > 40 м всегда 1-квадовые фото-окна (вместо 6 квадов на окно)
-        if (photoStyle == 0 && wallH > 40f)
+        if (photoStyle == 0 && (wallH > 40f || (tier1 && wallH >= 8.5f)))
             photoStyle = Hash01(bseed != 0 ? bseed : wseed, 79) < 0.5f ? 1 : 2;
         if (photoStyle > 0)
         {

@@ -3767,6 +3767,13 @@ public partial class Main : Node3D
             (f14Res.RailwayCount == 1 && f14Res.RoadCount == 1 && f14Res.PoiCount >= 1 && f14Res.BarrierCount >= 1)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф15.1 (v0.63): авто-бюджет памяти для сверхплотных центров
+        CheckTag("Ф15.1: ComputeBudgetTier (0 / 1 / 2 по порогам вершин bld)",
+            (OsmMeshBuilder.ComputeBudgetTier(1_000_000, 1_800_000, 2_600_000) == 0 &&
+             OsmMeshBuilder.ComputeBudgetTier(1_900_000, 1_800_000, 2_600_000) == 1 &&
+             OsmMeshBuilder.ComputeBudgetTier(2_700_000, 1_800_000, 2_600_000) == 2)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 
