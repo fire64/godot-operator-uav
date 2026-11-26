@@ -1,0 +1,24 @@
+# Material library for infra/traffic_mirror
+
+newmtl housing
+Ka 0.2580 0.1260 0.0420
+Kd 0.8600 0.4200 0.1400
+Ks 0.3000 0.2500 0.2000
+Ns 40.0
+d 1.0000
+
+newmtl mirror
+Ka 0.2880 0.2880 0.2880
+Kd 0.9600 0.9600 0.9600
+Ks 0.8500 0.9000 0.9500
+Ns 120.0
+d 1.0000
+map_Kd mirror.png
+
+newmtl pole
+Ka 0.1800 0.1860 0.1920
+Kd 0.6000 0.6200 0.6400
+Ks 0.4000 0.4000 0.4400
+Ns 55.0
+d 1.0000
+

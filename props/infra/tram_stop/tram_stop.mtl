@@ -1,0 +1,24 @@
+# Material library for infra/tram_stop
+
+newmtl plate
+Ka 0.2880 0.2880 0.2880
+Kd 0.9600 0.9600 0.9600
+Ks 0.2200 0.2200 0.2500
+Ns 35.0
+d 1.0000
+map_Kd tram_sign.png
+
+newmtl pole
+Ka 0.0840 0.0930 0.1050
+Kd 0.2800 0.3100 0.3500
+Ks 0.3500 0.3500 0.3800
+Ns 50.0
+d 1.0000
+
+newmtl schedule
+Ka 0.2760 0.2760 0.2700
+Kd 0.9200 0.9200 0.9000
+Ks 0.1500 0.1500 0.1500
+Ns 20.0
+d 1.0000
+

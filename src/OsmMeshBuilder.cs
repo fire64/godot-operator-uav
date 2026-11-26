@@ -1608,11 +1608,15 @@ void fragment() {
                  mmN == "lighthouse" || mmN == "antenna" || mmN == "beacon" ||
                  mmN == "storage_tank" || mmN == "water_tower" ||
                  mmN == "surveillance" || mmN == "street_cabinet" || mmN == "cross" ||
-                 mmN == "ventilation_shaft" || mmN == "video_wall");
+                 mmN == "ventilation_shaft" || mmN == "video_wall" ||
+                 // v0.61 (заявка №9): люк и сити-формат (man_made=advertising)
+                 mmN == "manhole" || mmN == "advertising");
             bool isPower = n.Tags.TryGetValue("power", out string pwN) &&
                 (pwN == "transformer" || pwN == "substation" ||
                  // v0.60 (заявка №8): опоры ЛЭП на узлах (pylon_35/pole_power)
-                 pwN == "tower" || pwN == "pole");
+                 pwN == "tower" || pwN == "pole" ||
+                 // v0.61 (заявка №9): опора контактной сети
+                 pwN == "catenary_mast");
             bool isPoiTag = n.Tags.ContainsKey("amenity") ||
                 n.Tags.ContainsKey("emergency") ||
                 n.Tags.ContainsKey("historic") ||
@@ -1631,16 +1635,19 @@ void fragment() {
                  (hwN == "crossing" || hwN == "street_lamp" ||
                   hwN == "bus_stop" || hwN == "traffic_signals" ||
                   hwN == "give_way" || hwN == "stop" ||
-                  hwN == "speed_camera" || hwN == "traffic_signals" || hwN == "give_way" || hwN == "stop")) ||
+                  hwN == "speed_camera" || hwN == "traffic_signals" || hwN == "give_way" || hwN == "stop" ||
+                  hwN == "traffic_mirror")) ||
                 (n.Tags.TryGetValue("railway", out string rwN) &&
                  (rwN == "level_crossing" || rwN == "buffer_stop" ||
                   rwN == "subway_entrance" || rwN == "train_station_entrance" ||
                   rwN == "switch" || rwN == "milestone" || rwN == "stop" ||
                   rwN == "crossing" || rwN == "railway_crossing" ||
-                  rwN == "station")) ||
+                  rwN == "station" ||
+                  rwN == "tram_stop" || rwN == "signal")) ||
                 (n.Tags.TryGetValue("advertising", out string adN) &&
                  (adN == "column" || adN == "totem" ||
-                  adN == "billboard" || adN == "screen")) ||
+                  adN == "billboard" || adN == "screen" ||
+                  adN == "poster_box" || adN == "board")) ||
                 (n.Tags.TryGetValue("attraction", out string atN) &&
                  atN == "amusement_ride") ||
                 (n.Tags.TryGetValue("information", out string infN) &&
@@ -6981,6 +6988,32 @@ void fragment() {
                     EmitObj(acc, "infra/video_wall", tVW);
                 }
                 break;
+            case "manhole":
+                // v0.61 (заявка №9): канализационный люк (Ø0.78, плоский,
+                // чуть выступает над полотном) — случайный поворот
+                if (ObjLoader.Get("infra/manhole") != null)
+                {
+                    var tMH = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 23f + cz * 29f), 94) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy + 0.01f, cz));
+                    EmitObj(acc, "infra/manhole", tMH);
+                }
+                break;
+            case "advertising":
+                // v0.61 (заявка №9): man_made=advertising — сити-формат
+                // (та же модель poster_box, лицом к дороге)
+                if (ObjLoader.Get("infra/poster_box") != null)
+                {
+                    float yawPB = lineDir.LengthSquared() > 1e-8f
+                        ? MathF.Atan2(-lineDir.X, -lineDir.Y)
+                        : Hash01((long)(cx * 31f + cz * 37f), 95) * MathF.Tau;
+                    var tPB = Transform3D.Identity
+                        .Rotated(Vector3.Up, yawPB)
+                        .Translated(new Vector3(cx, gy - 0.02f, cz));
+                    EmitObj(acc, "infra/poster_box", tPB);
+                }
+                break;
             case "mast":
                 // v0.40 (Ф8): решётчатая вышка сотовой связи из OBJ
                 // (18-24 м, антенны); фолбэк — палка с 3 оттяжками
@@ -7217,6 +7250,21 @@ void fragment() {
                 EmitHVPole(acc, cx, cz, gy, dir);
             else
                 EmitPole(acc, cx, cz, gy, 9.6f, 0.75f, dir, true);
+            return;
+        }
+        if (kind == "catenary_mast")
+        {
+            // v0.61 (заявка №9): опора контактной сети трамвая/троллейбуса
+            // (7.5 м, консоль вдоль линии)
+            if (ObjLoader.Get("infra/catenary_mast") != null)
+            {
+                Vector2 dirC = lineDir.LengthSquared() > 1e-8f
+                    ? lineDir : Vector2.Right;
+                var tC = Transform3D.Identity
+                    .Rotated(Vector3.Up, MathF.Atan2(-dirC.Y, dirC.X))
+                    .Translated(new Vector3(cx, grid.SampleClamped(cx, cz), cz));
+                EmitObj(acc, "infra/catenary_mast", tC);
+            }
             return;
         }
         if (ObjLoader.Get("infra/transformer_box") != null)
@@ -8554,6 +8602,18 @@ void fragment() {
         ["traffic_sign\u0001maxspeed"] = ("infra/speed_limit_sign", 2),
         ["public_transport\u0001stop_position"] = ("infra/stop_sign", 2),
         ["xmas:feature\u0001tree"] = ("play/xmas_tree", 0),
+        // v0.61 (заявка №9): партия city_props_v9
+        ["railway\u0001tram_stop"] = ("infra/tram_stop", 2),
+        ["railway\u0001signal"] = ("infra/railway_signal", 1),
+        ["highway\u0001traffic_mirror"] = ("infra/traffic_mirror", 2),
+        ["advertising\u0001poster_box"] = ("infra/poster_box", 2),
+        ["advertising\u0001board"] = ("infra/poster_box", 2),
+        ["emergency\u0001phone"] = ("infra/emergency_phone", 2),
+        ["amenity\u0001recycling"] = ("infra/recycling_bin", 0),
+        ["amenity\u0001ticket_validator"] = ("infra/ticket_validator", 2),
+        ["amenity\u0001clock"] = ("infra/street_clock", 0),
+        ["amenity\u0001kick-scooter_parking"] = ("infra/kick_scooter_dock", 0),
+        ["amenity\u0001fuel"] = ("infra/fuel_pump", 0),
     };
 
     /// <summary>«Зебра» на дороге: 6 полос поперёк пешеходного пути.</summary>

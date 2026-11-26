@@ -1,0 +1,23 @@
+# Material library for infra/emergency_phone
+
+newmtl beacon_blue
+Ka 0.0420 0.1440 0.2760
+Kd 0.1400 0.4800 0.9200
+Ks 0.8000 0.8500 0.9500
+Ns 110.0
+d 1.0000
+
+newmtl column_red
+Ka 0.2580 0.0660 0.0420
+Kd 0.8600 0.2200 0.1400
+Ks 0.4000 0.3000 0.2800
+Ns 55.0
+d 1.0000
+
+newmtl panel_white
+Ka 0.2820 0.2820 0.2850
+Kd 0.9400 0.9400 0.9500
+Ks 0.2000 0.2000 0.2000
+Ns 30.0
+d 1.0000
+

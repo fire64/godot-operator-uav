@@ -1,0 +1,17 @@
+# Material library for infra/street_clock
+
+newmtl cast_iron
+Ka 0.0540 0.0600 0.0660
+Kd 0.1800 0.2000 0.2200
+Ks 0.4000 0.4000 0.4400
+Ns 55.0
+d 1.0000
+
+newmtl dial
+Ka 0.2880 0.2880 0.2880
+Kd 0.9600 0.9600 0.9600
+Ks 0.2500 0.2500 0.2500
+Ns 40.0
+d 1.0000
+map_Kd clock_dial.png
+

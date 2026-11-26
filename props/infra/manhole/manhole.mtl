@@ -1,0 +1,16 @@
+# Material library for infra/manhole
+
+newmtl cast_iron
+Ka 0.0600 0.0630 0.0690
+Kd 0.2000 0.2100 0.2300
+Ks 0.3500 0.3500 0.3800
+Ns 55.0
+d 1.0000
+
+newmtl ring_concrete
+Ka 0.1680 0.1680 0.1650
+Kd 0.5600 0.5600 0.5500
+Ks 0.1000 0.1000 0.1000
+Ns 15.0
+d 1.0000
+

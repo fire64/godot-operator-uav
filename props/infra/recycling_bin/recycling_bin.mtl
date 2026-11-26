@@ -1,0 +1,31 @@
+# Material library for infra/recycling_bin
+
+newmtl body_grey
+Ka 0.1680 0.1740 0.1800
+Kd 0.5600 0.5800 0.6000
+Ks 0.2500 0.2500 0.2800
+Ns 40.0
+d 1.0000
+
+newmtl icon
+Ka 0.2850 0.2850 0.2850
+Kd 0.9500 0.9500 0.9500
+Ks 0.2000 0.2000 0.2000
+Ns 30.0
+d 1.0000
+map_Kd recycle_icon.png
+
+newmtl lid_blue
+Ka 0.0540 0.1440 0.2400
+Kd 0.1800 0.4800 0.8000
+Ks 0.3500 0.3800 0.4200
+Ns 55.0
+d 1.0000
+
+newmtl lid_yellow
+Ka 0.2700 0.2160 0.0480
+Kd 0.9000 0.7200 0.1600
+Ks 0.3500 0.3200 0.2000
+Ns 55.0
+d 1.0000
+

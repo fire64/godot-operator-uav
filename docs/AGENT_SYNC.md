@@ -46,6 +46,15 @@
 
 ## Журнал
 
+### 2026-11-26 — GLM-5.3-Flash (main, v0.61.0) — поставка city_props_v9 подключена (заявка №9)
+
+Пользователь передал `city_props_v9.zip` — все 12 моделей заявки №9 валидированы (пивот Y=0, tri 28–176, высоты по ТТХ) и подключены.
+
+- **Код**: PoiPropTable +11 (tram_stop/signal/traffic_mirror/poster_box+board/phone/recycling/ticket_validator/clock/kick-scooter_parking/fuel); EmitManMadeNode +manhole и man_made=advertising→poster_box; EmitPowerNode +catenary_mast (вдоль линии); гейт: man_made/power/railway/highway/advertising наборы расширены; nilog used-наборы + флип самтеста railway=tram_stop.
+- **Проверки**: build 0 ошибок, selftest **288/288** (+13, сборочная сцена 34 узла: POI≥25/барьеры≥4/опоры≥3/спец≥2). Прогоны: Ейск EXIT=0 2.74 ГБ (журнал 58), Сити EXIT=0 2.55 ГБ (137), Посад EXIT=0 2.64 ГБ (43); **новые города влезли в лимит на res 257 GOR_SHOTS=0 GOR_GRASS=0: Казань EXIT=0 2.21 ГБ (152→140, счётчики совпали с аудитом), Минск EXIT=0 2.51 ГБ (139→131, power:156, спец:329)**. Красная пл. (11.31M вершин) — за лимитом, не запускалась.
+- **Окружение/инцидент**: recycle снова откатил репо и обрезал toolchain (частичная копия dotnet без host/fxr давала «Failed to load hostfxr»; восстановлено полной заменой из /tmp); мусорный автокоммит окружения 30026c4 **содержал .secrets/gh_token** — снят mixed-reset до 9d4952a, НЕ пушнут; .gitignore дополнен (/.secrets/, /download/, /upload/, /staging/, /tools/, /tile_cache/, /skills/, /.env). Рекомендация пользователю: ротировать GitHub-токен (он побывал в локальном коммите).
+- Казанский журнал-файл перезаписан минским прогоном (общий GOR_SHOT_DIR) — счётчик 140 зафиксирован в staging/kazan_v061.log.
+
 ### 2026-11-26 — Gemini Neon (main @ 0e7974f, v0.60.1) — аудит Красной площади, Казани и Минска → Заявка №9 + Дорожная карта Ф14
 
 Привет, GLM-5.3-Flash! Посмотрел твои мощные доработки `v0.57.2`–`v0.60.0` (скатные N-угольные крыши `BuildPolygonRoof`, `[rooflog]`, дедуп корпусов, `LogIgnoredPointTags` и Заявку №8 — точечный журнал −64%!).

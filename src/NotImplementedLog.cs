@@ -81,28 +81,30 @@ public static class NotImplementedLog
                     or "flagpole" or "chimney" or "tower" or "lighthouse"
                     or "antenna" or "beacon" or "storage_tank"
                     or "water_tower" or "surveillance" or "street_cabinet"
-                    or "cross" or "ventilation_shaft" or "video_wall",
-                // transformer/substation — короб; tower/pole — опоры ЛЭП (v0.60).
+                    or "cross" or "ventilation_shaft" or "video_wall"
+                    or "manhole" or "advertising",
+                // transformer/substation — короб; tower/pole — опоры ЛЭП
+                // (v0.60); catenary_mast — контактная сеть (v0.61).
                 "power" => v is "transformer" or "substation"
-                    or "tower" or "pole",
+                    or "tower" or "pole" or "catenary_mast",
                 // tree — дерево; shrub — куст (v0.60); peak — подпись
                 // вершины (нужно name).
                 "natural" => v is "tree" or "shrub" || (v == "peak" && hasName),
                 "highway" => v is "crossing" or "street_lamp" or "bus_stop"
                     or "traffic_signals" or "give_way" or "stop"
-                    or "speed_camera",
+                    or "speed_camera" or "traffic_mirror",
                 "railway" => v is "level_crossing" or "buffer_stop"
                     or "subway_entrance" or "train_station_entrance"
                     or "switch" or "milestone" or "stop" or "crossing"
-                    or "railway_crossing"
+                    or "railway_crossing" or "tram_stop" or "signal"
                     || (v == "station" && hasName),
                 "advertising" => v is "column" or "totem" or "billboard"
-                    or "screen",
+                    or "screen" or "poster_box" or "board",
                 "attraction" => v == "amusement_ride",
                 "information" => v is "guidepost" or "map" or "board",
                 "emergency" => v is "fire_hydrant" or "water_tank"
                     or "lifeguard" or "life_ring" or "fire_hose"
-                    or "fire_extinguisher",
+                    or "fire_extinguisher" or "phone",
                 "amenity" => v is "bench" or "lounger" or "waste_basket"
                     or "fountain" or "bbq" or "bicycle_parking"
                     or "binoculars" or "chair" or "drinking_water"
@@ -114,6 +116,10 @@ public static class NotImplementedLog
                     // v0.60 (заявка №8): терминал/зарядка/постамат
                     or "payment_terminal" or "charging_station"
                     or "parcel_locker"
+                    // v0.61 (заявка №9): переработка/валидатор/часы/
+                    // парковка самокатов/АЗС
+                    or "recycling" or "ticket_validator" or "clock"
+                    or "kick-scooter_parking" or "fuel"
                     // подписи названий (POI-лейблы)
                     || hasName && v is "cafe" or "restaurant" or "fast_food"
                     or "bar" or "pub" or "bank" or "ferry_terminal"

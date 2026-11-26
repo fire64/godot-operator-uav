@@ -1860,3 +1860,20 @@ Way 36128102 «Сушильная башня» (Лавра, 56.311358/38.132131)
 - `dotnet build` 0 ошибок; selftest **275/275** (+17: nilog-наборы v0.60 + сборочная сцена из 21 узла новых типов — POI≥15, барьеры≥4, опоры≥2). После пересборки песочницы репо восстановлен из origin/main в новом корне `/home/z/my-project` (старый путь — пустой хвост; run_measure.sh переправлен).
 - Прогоны (кадры в staging/shots_v060): Ейск EXIT=0 2.78 ГБ — журнал **59** записей (−17); Сити кадры убил memory-guard (EXIT=137, 2.93 ГБ — известно с v0.58), прогон GOR_SHOTS=0 res 513 EXIT=0 2.64 ГБ — **144** (−37); Посад EXIT=0 2.49 ГБ — **45** (−17). Итого точечный журнал **1748 → 626 объектов (−64%)** — как предсказано в заявке (~600).
 - Счётчики: Сити power:51 (было 0), знаки-ограничений:109, инвентарь площадок:217, инстансы-пропов 8357 (80 групп); Посад power:43, знаки:27; Ейск power:9. Кадры: сцены живые, подписи районов/станций на месте (Ейск 505, Посад 525 подписей).
+
+## 2026-11-26 — v0.61.0: поставка city_props_v9 подключена — 12 моделей заявки №9 ✅
+
+Пользователь передал архив `city_props_v9.zip` (заявка №9 Gemini Neon).
+
+### Поставка и код
+- **Модели** (все `infra/`, валидатор `scripts/validate_props_v9.py` — пивот Y≈0, Kd, высоты по ТТХ): `manhole` (176 tri, Ø0.78×0.03), `catenary_mast` (111, 7.5 м), `tram_stop` (59), `recycling_bin` (38), `ticket_validator` (28), `poster_box` (44), `street_clock` (90, 3.38 м), `railway_signal` (136, 4.2 м), `traffic_mirror` (94), `kick_scooter_dock` (74), `emergency_phone` (64), `fuel_pump` (84). Текстуры: tram_sign/poster/recycle_icon/clock_dial/mirror.
+- **PoiPropTable +11**: tram_stop→tram_stop (лицом к дороге), railway=signal→railway_signal (вдоль линии), traffic_mirror→traffic_mirror, advertising=poster_box|board→poster_box, emergency=phone→emergency_phone, amenity recycling/ticket_validator/clock/kick-scooter_parking/fuel→модели.
+- **EmitManMadeNode +2**: manhole (плоский, случайный yaw, +1 см), man_made=advertising→poster_box (yaw по дороге).
+- **EmitPowerNode +1**: catenary_mast (вдоль lineDir).
+- **Гейт/диспетчер**: man_made += manhole|advertising; power += catenary_mast; railway += tram_stop|signal; highway += traffic_mirror; advertising += poster_box|board.
+- **NotImplementedLog**: used-наборы по всем новым значениям; selftest-флип railway=tram_stop (бывший «журнал»).
+
+### Проверки
+- Сборка 0 ошибок; selftest **288/288** (+13: 12 nilog-кейсов v0.61 + сборочная сцена расширена до 34 узлов новых типов — POI≥25, барьеры≥4, опоры≥3, спец≥2).
+- Прогоны: Ейск EXIT=0 2.74 ГБ (журнал 58, −1), Сити EXIT=0 2.55 ГБ без кадров (137, −7), Посад EXIT=0 2.64 ГБ (43, −2); **Казань EXIT=0 2.21 ГБ (res 257, GOR_SHOTS=0, GOR_GRASS=0)** — журнал 152→140, счётчики совпали с аудитом (2250 зд./4013 дор.); **Минск EXIT=0 2.51 ГБ** — журнал 139→131, power:156 (контактная сеть), спец:329 (люки). Красная пл. не запускалась (11.31M вершин — за лимитом 4 ГБ).
+- Окружение после recycle: восстановлены godot 4.7.2 и dotnet SDK 8.0.428 из /tmp (частичная workspace-копия dotnet без host/fxr давала «Failed to load hostfxr» и «Missing OutputPath» — вылечено полной заменой), мусорный автокоммит окружения 30026c4 (содержал .secrets/gh_token!) снят mixed-reset до 9d4952a и не пушится; .gitignore дополнен workspace-каталогами (.secrets/download/upload/staging/tools/tile_cache/skills).

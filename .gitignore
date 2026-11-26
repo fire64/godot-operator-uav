@@ -18,3 +18,14 @@ secrets/
 *.tmp
 .DS_Store
 core
+
+# Рабочие каталоги песочницы — не контент репо (v0.61.1: после мусорного
+# автокоммита окружения 30026c4, в который попал .secrets/gh_token)
+/.secrets/
+/download/
+/upload/
+/staging/
+/tools/
+/tile_cache/
+/skills/
+/.env

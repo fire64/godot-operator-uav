@@ -1,0 +1,23 @@
+# Material library for infra/kick_scooter_dock
+
+newmtl dock_accent
+Ka 0.0540 0.2040 0.1380
+Kd 0.1800 0.6800 0.4600
+Ks 0.3500 0.4000 0.3800
+Ns 55.0
+d 1.0000
+
+newmtl dock_pad
+Ka 0.0840 0.0900 0.1020
+Kd 0.2800 0.3000 0.3400
+Ks 0.2000 0.2000 0.2200
+Ns 30.0
+d 1.0000
+
+newmtl scooter
+Ka 0.2700 0.1560 0.0480
+Kd 0.9000 0.5200 0.1600
+Ks 0.4500 0.4000 0.3000
+Ns 65.0
+d 1.0000
+
