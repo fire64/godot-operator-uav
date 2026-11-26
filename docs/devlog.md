@@ -1,5 +1,16 @@
 # Журнал разработки
 
+## 2026-11-26 — v0.65.0 (Ф15.3): водный шейдер и пресеты погоды (`GOR_WEATHER=clear|overcast|rain|fog`)
+
+- **Пресеты погоды (`src/GfxEnvironment.cs`)**:
+  - `WeatherPreset` (`Clear`, `Overcast`, `Rain`, `Fog`) и `ParseWeatherPreset(GOR_WEATHER)`.
+  - Настройка тумана (`FogDensity`, `FogSkyAffect`, `FogHeightDensity`), ослабление и охлаждение солнца, пасмурное небо и пониженная насыщенность (`AdjustmentSaturation`).
+  - `CreateRainEmitter()` — `CpuParticles3D` (320 капель, совместимо с `gl_compatibility` и `llvmpipe`), следует за камерой в `_Process` и перед `CaptureTo`.
+- **Водный шейдер и мокрый асфальт (`src/OsmMeshBuilder.cs`)**:
+  - Обновлён `WaterShader` (3-октавная рябь нормалей, `ROUGHNESS = 0.14`, `SPECULAR = 0.72`, френель-отражение `0.56`) с параметрами `deep_col`, `sky_col` и `ripple_scale` (`1.65×` в дождь), адаптированными под время суток и погоду.
+  - При `GOR_WEATHER=rain` материалы `roadsurface/*` получают эффект мокрого асфальта (снижение `Roughness` до `0.22` и повышение `Metallic`).
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **301/301 OK** (+2 теста Ф15.3, без утечек ObjectDB). Живой прогон Ейска с `GOR_WEATHER=rain`: `EXIT=0`, `4 790 мс`, дождь, туман и рябь на море видны в кадре.
+
 ## 2026-11-26 — v0.64.1 (fix): подземные водоёмы (way 488115624) и все объекты с layer < 0 ниже уровня земли
 
 - **Причина бага (`way 488115624`, р. Чурилиха)**: `waterway=river` с `tunnel=culvert` и `layer=-1` не учитывал `layer < 0` / `tunnel` / `location=underground`, из-за чего река рисовалась поверх дорог (`+0.20 м`) и получала речной трафик.

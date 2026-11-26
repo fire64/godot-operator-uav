@@ -157,6 +157,19 @@ public static class OsmMeshBuilder
         if (ResourceLoader.Exists(path))
             m = GD.Load<Material>(path);
         if (m == null) m = FallbackMat();   // headless/без импорта текстур
+        // Ф15.3: мокрый асфальт и брусчатка в дождь (GOR_WEATHER=rain)
+        if (GfxEnvironment.ActiveWeather == GfxEnvironment.WeatherPreset.Rain &&
+            matPath.StartsWith("roadsurface/") &&
+            m is StandardMaterial3D rsm)
+        {
+            var wet = (StandardMaterial3D)rsm.Duplicate();
+            bool unpaved = matPath.EndsWith("dirt") || matPath.EndsWith("gravel") ||
+                           matPath.EndsWith("sand");
+            wet.Roughness = unpaved ? Math.Min(wet.Roughness, 0.42f) : Math.Min(wet.Roughness, 0.22f);
+            wet.Metallic = unpaved ? Math.Max(wet.Metallic, 0.05f) : Math.Max(wet.Metallic, 0.14f);
+            wet.AlbedoColor = wet.AlbedoColor.Darkened(0.14f);
+            m = wet;
+        }
         MatCache[matPath] = m;
         return m;
     }
@@ -165,8 +178,9 @@ public static class OsmMeshBuilder
 shader_type spatial;
 render_mode cull_disabled;
 
-uniform vec3 deep_col : source_color = vec3(0.14, 0.21, 0.24);
-uniform vec3 sky_col : source_color = vec3(0.40, 0.52, 0.66);
+uniform vec3 deep_col : source_color = vec3(0.10, 0.20, 0.26);
+uniform vec3 sky_col : source_color = vec3(0.46, 0.62, 0.78);
+uniform float ripple_scale : hint_range(0.5, 2.5) = 1.0;
 
 varying vec3 v_wpos;
 varying vec3 v_col;
@@ -174,25 +188,29 @@ varying vec3 v_col;
 void vertex() {
     v_col = COLOR.rgb;
     vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-    wpos.y += sin(wpos.x * 0.9 + TIME * 1.6) * 0.03
-            + sin(wpos.z * 1.3 + TIME * 2.1) * 0.025;
-    VERTEX.y += sin(wpos.x * 0.9 + TIME * 1.6) * 0.03
-              + sin(wpos.z * 1.3 + TIME * 2.1) * 0.025;
+    float wave = sin(wpos.x * 0.85 + TIME * 1.55) * 0.03
+               + sin(wpos.z * 1.25 + TIME * 2.05) * 0.025
+               + cos((wpos.x + wpos.z) * 0.45 - TIME * 1.1) * 0.02;
+    wpos.y += wave;
+    VERTEX.y += wave;
     v_wpos = wpos;
 }
 
 void fragment() {
     float t = TIME;
-    float dx = 0.05 * cos(v_wpos.x * 1.1 + t * 1.7)
-             + 0.03 * cos((v_wpos.x + v_wpos.z) * 2.3 - t * 2.4);
-    float dz = 0.05 * cos(v_wpos.z * 1.4 + t * 1.3)
-             + 0.03 * cos((v_wpos.x - v_wpos.z) * 2.7 + t * 2.0);
+    float dx = (0.065 * cos(v_wpos.x * 1.1 + t * 1.7)
+              + 0.040 * cos((v_wpos.x + v_wpos.z) * 2.3 - t * 2.4)
+              + 0.022 * sin(v_wpos.x * 4.7 - v_wpos.z * 3.1 + t * 3.3)) * ripple_scale;
+    float dz = (0.065 * cos(v_wpos.z * 1.4 + t * 1.3)
+              + 0.040 * cos((v_wpos.x - v_wpos.z) * 2.7 + t * 2.0)
+              + 0.022 * cos(v_wpos.z * 5.1 + v_wpos.x * 2.9 - t * 3.1)) * ripple_scale;
     vec3 N = normalize(vec3(dx, 1.0, dz));
-    float fres = pow(1.0 - clamp(dot(normalize(N), VIEW), 0.0, 1.0), 3.0);
-    vec3 base = deep_col * (0.85 + 0.3 * v_col.r);
-    ALBEDO = mix(base, sky_col, fres * 0.32);
-    ROUGHNESS = 0.32;
-    METALLIC = 0.02;
+    float fres = pow(1.0 - clamp(dot(normalize(N), VIEW), 0.0, 1.0), 3.2);
+    vec3 base = deep_col * (0.82 + 0.36 * v_col.r);
+    ALBEDO = mix(base, sky_col, fres * 0.56);
+    ROUGHNESS = 0.14;
+    METALLIC = 0.08;
+    SPECULAR = 0.72;
     NORMAL = normalize((VIEW_MATRIX * vec4(N, 0.0)).xyz);
 }
 ";
@@ -223,12 +241,36 @@ void fragment() {
 
     private static readonly Dictionary<string, Material> _waterMats = new();
 
-    private static Material WaterMat()
+    internal static Material WaterMat()
     {
         if (_waterMats.TryGetValue("sea", out Material m)) return m;
-        m = new ShaderMaterial { Shader = new Shader { Code = WaterShader } };
-        _waterMats["sea"] = m;
-        return m;
+        var sm = new ShaderMaterial { Shader = new Shader { Code = WaterShader } };
+        var tp = GfxEnvironment.ActivePreset;
+        var wp = GfxEnvironment.ActiveWeather;
+        Color deep = tp == GfxEnvironment.TimePreset.Night
+            ? new Color(0.03f, 0.06f, 0.12f)
+            : tp == GfxEnvironment.TimePreset.Dusk
+                ? new Color(0.08f, 0.13f, 0.20f)
+                : new Color(0.10f, 0.20f, 0.26f);
+        Color sky = tp == GfxEnvironment.TimePreset.Night
+            ? new Color(0.08f, 0.12f, 0.22f)
+            : tp == GfxEnvironment.TimePreset.Dusk
+                ? new Color(0.74f, 0.42f, 0.34f)
+                : new Color(0.46f, 0.62f, 0.78f);
+        if (wp != GfxEnvironment.WeatherPreset.Clear)
+        {
+            Color slate = tp == GfxEnvironment.TimePreset.Night
+                ? new Color(0.07f, 0.09f, 0.13f)
+                : new Color(0.48f, 0.53f, 0.58f);
+            sky = sky.Lerp(slate, 0.72f);
+            deep = deep.Lerp(new Color(0.10f, 0.14f, 0.18f), 0.55f);
+        }
+        sm.SetShaderParameter("deep_col", new Vector3(deep.R, deep.G, deep.B));
+        sm.SetShaderParameter("sky_col", new Vector3(sky.R, sky.G, sky.B));
+        sm.SetShaderParameter("ripple_scale",
+            wp == GfxEnvironment.WeatherPreset.Rain ? 1.65f : 1.0f);
+        _waterMats["sea"] = sm;
+        return sm;
     }
 
     internal static Material FoamMat()

@@ -34,6 +34,24 @@ public static class GfxEnvironment
     /// <summary>v0.46 (Ф10.8): пресеты времени суток (GOR_TIME=dusk|night|час).</summary>
     public enum TimePreset { Day, Dusk, Night }
 
+    /// <summary>v0.65 (Ф15.3): пресеты погоды (GOR_WEATHER=clear|overcast|rain|fog).</summary>
+    public enum WeatherPreset { Clear, Overcast, Rain, Fog }
+
+    public static WeatherPreset ParseWeatherPreset(string gorWeather)
+    {
+        string s = (gorWeather ?? "").Trim().ToLowerInvariant();
+        return s switch
+        {
+            "overcast" or "cloudy" or "clouds" => WeatherPreset.Overcast,
+            "rain" or "rainy" or "storm" => WeatherPreset.Rain,
+            "fog" or "foggy" or "mist" => WeatherPreset.Fog,
+            _ => WeatherPreset.Clear,
+        };
+    }
+
+    public static WeatherPreset ActiveWeather =>
+        ParseWeatherPreset(Env("GOR_WEATHER", ""));
+
     public static TimePreset ParseTimePreset(string gorTime, bool gorNight)
     {
         if (gorNight) return TimePreset.Night;
@@ -63,7 +81,11 @@ public static class GfxEnvironment
         BuildPreset(ParseTimePreset(Env("GOR_TIME", ""), night), tonemap, shadows);
 
     public static (Godot.Environment Env, DirectionalLight3D Sun) BuildPreset(
-        TimePreset preset, string tonemap, bool shadows)
+        TimePreset preset, string tonemap, bool shadows) =>
+        BuildPreset(preset, ActiveWeather, tonemap, shadows);
+
+    public static (Godot.Environment Env, DirectionalLight3D Sun) BuildPreset(
+        TimePreset preset, WeatherPreset weather, string tonemap, bool shadows)
     {
         bool quality = Env("GOR_GFX", "quality") != "fast";
         bool night = preset == TimePreset.Night;
@@ -111,12 +133,23 @@ public static class GfxEnvironment
                     Mathf.Lerp(0.97f, 0.72f, warm),
                     Mathf.Lerp(0.92f, 0.47f, warm));
 
+        float weatherSunScale = weather switch
+        {
+            WeatherPreset.Overcast => 0.48f,
+            WeatherPreset.Rain => 0.34f,
+            WeatherPreset.Fog => 0.42f,
+            _ => 1.0f,
+        };
+        if (weather != WeatherPreset.Clear && !night)
+            sunCol = sunCol.Lerp(new Color(0.76f, 0.80f, 0.86f),
+                weather == WeatherPreset.Rain ? 0.65f : 0.45f);
+
         var sun = new DirectionalLight3D
         {
-            LightEnergy = night ? 0.28f
+            LightEnergy = (night ? 0.28f
                 : dusk ? 0.68f
                 : quality ? Mathf.Lerp(1.25f, 0.9f, warm)
-                : 1.1f,
+                : 1.1f) * weatherSunScale,
             LightColor = sunCol,
             ShadowEnabled = shadows,
             DirectionalShadowMaxDistance = 8000,
@@ -171,8 +204,25 @@ public static class GfxEnvironment
                     : dusk
                         ? new Color(0.42f, 0.25f, 0.22f)
                         : new Color(0.68f, 0.74f, 0.80f),
-                SkyEnergyMultiplier = 1.0f,
+                SkyEnergyMultiplier = weather == WeatherPreset.Clear ? 1.0f
+                    : weather == WeatherPreset.Rain ? 0.55f : 0.72f,
             };
+            if (weather != WeatherPreset.Clear && skyMat is ProceduralSkyMaterial psm)
+            {
+                Color overcastSky = night
+                    ? new Color(0.04f, 0.05f, 0.08f)
+                    : dusk ? new Color(0.32f, 0.28f, 0.34f)
+                    : new Color(0.46f, 0.50f, 0.56f);
+                Color overcastHor = night
+                    ? new Color(0.07f, 0.08f, 0.11f)
+                    : dusk ? new Color(0.45f, 0.38f, 0.40f)
+                    : new Color(0.62f, 0.66f, 0.71f);
+                float blend = weather == WeatherPreset.Rain ? 0.85f
+                    : weather == WeatherPreset.Fog ? 0.90f : 0.65f;
+                psm.SkyTopColor = psm.SkyTopColor.Lerp(overcastSky, blend);
+                psm.SkyHorizonColor = psm.SkyHorizonColor.Lerp(overcastHor, blend);
+                psm.GroundHorizonColor = psm.GroundHorizonColor.Lerp(overcastHor, blend);
+            }
         }
 
         var env = new Godot.Environment
@@ -198,25 +248,48 @@ public static class GfxEnvironment
         if (quality)
         {
             // --- Туман (работает и в compatibility): воздушная перспектива.
-            if (Flag("GOR_FOG", "1"))
+            if (Flag("GOR_FOG", "1") || weather != WeatherPreset.Clear)
             {
-                float dens = 0.00012f;
+                float dens = weather switch
+                {
+                    WeatherPreset.Overcast => 0.00042f,
+                    WeatherPreset.Rain => 0.00078f,
+                    WeatherPreset.Fog => 0.00185f,
+                    _ => 0.00012f,
+                };
                 if (float.TryParse(Env("GOR_FOG_DENSITY", ""),
                     System.Globalization.CultureInfo.InvariantCulture,
                     out float d))
-                    dens = d;
+                    dens = Math.Max(dens, d);
                 env.FogEnabled = true;
                 env.FogMode = Godot.Environment.FogModeEnum.Exponential;
                 env.FogDensity = dens;
-                env.FogSkyAffect = 0.1f;
-                env.FogAerialPerspective = 0.1f;
-                env.FogLightColor = night
+                env.FogSkyAffect = weather switch
+                {
+                    WeatherPreset.Overcast => 0.45f,
+                    WeatherPreset.Rain => 0.65f,
+                    WeatherPreset.Fog => 0.88f,
+                    _ => 0.1f,
+                };
+                env.FogAerialPerspective = weather == WeatherPreset.Clear ? 0.1f : 0.4f;
+                Color baseFog = night
                     ? new Color(0.07f, 0.09f, 0.14f)
                     : dusk
                         ? new Color(0.45f, 0.30f, 0.32f)
                         : new Color(0.70f, 0.78f, 0.86f);
-                env.FogHeight = 30f;
-                env.FogHeightDensity = night ? 0f : dusk ? 0.002f : 0.004f;
+                if (weather != WeatherPreset.Clear)
+                    baseFog = baseFog.Lerp(night
+                        ? new Color(0.10f, 0.12f, 0.16f)
+                        : new Color(0.68f, 0.72f, 0.76f), 0.7f);
+                env.FogLightColor = baseFog;
+                env.FogHeight = weather == WeatherPreset.Fog ? 65f : 30f;
+                env.FogHeightDensity = weather switch
+                {
+                    WeatherPreset.Fog => 0.018f,
+                    WeatherPreset.Rain => 0.008f,
+                    WeatherPreset.Overcast => 0.005f,
+                    _ => night ? 0f : dusk ? 0.002f : 0.004f,
+                };
             }
 
             // --- Glow/блум: вечером и ночью чуть сильнее для окон/фонарей/витрин
@@ -234,7 +307,13 @@ public static class GfxEnvironment
             env.AdjustmentEnabled = true;
             env.AdjustmentBrightness = 1.0f;
             env.AdjustmentContrast = 1.05f;
-            env.AdjustmentSaturation = dusk ? 1.15f : 1.1f;
+            env.AdjustmentSaturation = weather switch
+            {
+                WeatherPreset.Rain => 0.82f,
+                WeatherPreset.Overcast => 0.88f,
+                WeatherPreset.Fog => 0.85f,
+                _ => dusk ? 1.15f : 1.1f,
+            };
 
             // --- SSAO + SSR: только при Forward+ (GOR_GFX=vulkan), чтобы не
             // спамить предупреждением Environment.SetSsrEnabled в compatibility.
@@ -412,5 +491,34 @@ void fragment() {
             }
         }
         GD.Print($"[clouds] {made} кучевых облаков");
+    }
+
+    /// <summary>v0.65 (Ф15.3): частицы дождя (CpuParticles3D, совместимо с gl_compatibility и llvmpipe).</summary>
+    public static CpuParticles3D CreateRainEmitter()
+    {
+        var mat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.76f, 0.84f, 0.94f, 0.48f),
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            BillboardMode = BaseMaterial3D.BillboardModeEnum.Particles,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+        };
+        return new CpuParticles3D
+        {
+            Name = "weather_rain",
+            Amount = 320,
+            Lifetime = 0.85f,
+            Preprocess = 0.5f,
+            Mesh = new QuadMesh { Size = new Vector2(0.04f, 1.05f) },
+            EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+            EmissionBoxExtents = new Vector3(22f, 2.5f, 22f),
+            Direction = new Vector3(0.08f, -1f, 0.04f),
+            Spread = 3f,
+            Gravity = new Vector3(0f, -14f, 0f),
+            InitialVelocityMin = 18f,
+            InitialVelocityMax = 24f,
+            MaterialOverride = mat,
+        };
     }
 }

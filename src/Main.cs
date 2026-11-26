@@ -79,7 +79,8 @@ public partial class Main : Node3D
     // Живой HUD в режиме полёта: ссылка на данные, заполненные пайплайном.
     private TerrainData _gridRef;
     private float _extentRef;
-    private DirectionalLight3D _sunRef;   // для адаптивной дистанции теней
+    private DirectionalLight3D _sunRef;
+    private CpuParticles3D _rainNode;   // для адаптивной дистанции теней
     private static readonly bool Night =
         GfxEnvironment.IsLitMode(GfxEnvironment.ActivePreset);   // Ф5.3 + Ф10.8 (dusk|night)
     private static readonly string SceneSaveDir =
@@ -1035,6 +1036,11 @@ public partial class Main : Node3D
         // приподнятая на 0.12 м, больше не проваливается под полотно.
         _camera = new FreeFlyCamera { FlyEnabled = _fly, Fov = 70f, Near = 0.5f, Far = 30000f, Current = true };
         AddChild(_camera);
+        if (GfxEnvironment.ActiveWeather == GfxEnvironment.WeatherPreset.Rain)
+        {
+            _rainNode = GfxEnvironment.CreateRainEmitter();
+            AddChild(_rainNode);
+        }
 
         var hud = _hud = new CanvasLayer();
         _status = MakeLabel(24, new Vector2(16, 12));
@@ -1076,6 +1082,12 @@ public partial class Main : Node3D
 
     private async Task CaptureTo(string path)
     {
+        if (_rainNode != null && _camera != null)
+        {
+            Vector3 fwd = -_camera.GlobalTransform.Basis.Z;
+            _rainNode.GlobalPosition = _camera.GlobalPosition + fwd * 12f + new Vector3(0f, 10f, 0f);
+            await WaitFrames(6);
+        }
         await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         Image img = GetViewport().GetTexture().GetImage();
         img.SavePng(path);
@@ -1239,6 +1251,8 @@ public partial class Main : Node3D
         _prevCaptured = captured;
 
         Vector3 p = _camera.GlobalPosition;
+        if (_rainNode != null)
+            _rainNode.GlobalPosition = p + new Vector3(0f, 12f, 0f);
         _streamer?.UpdateCamera(p);
         double lat, lon;
         if (_streamer != null)
@@ -3863,6 +3877,29 @@ public partial class Main : Node3D
         CheckTag("Underground: way 488115624 (culvert/layer=-1) и building layer=-1 строго ниже рельефа, без судов",
             (maxWaterY < -0.5f && maxBldY < -0.2f && ugRes.TrafficPaths.Count == 0)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // Ф15.3 (v0.65): водный шейдер и пресеты погоды (clear|overcast|rain|fog)
+        CheckTag("Ф15.3: ParseWeatherPreset распознаёт clear/overcast/rain/fog",
+            (GfxEnvironment.ParseWeatherPreset("") == GfxEnvironment.WeatherPreset.Clear &&
+             GfxEnvironment.ParseWeatherPreset("overcast") == GfxEnvironment.WeatherPreset.Overcast &&
+             GfxEnvironment.ParseWeatherPreset("rain") == GfxEnvironment.WeatherPreset.Rain &&
+             GfxEnvironment.ParseWeatherPreset("fog") == GfxEnvironment.WeatherPreset.Fog)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var (rainEnv, rainSun) = GfxEnvironment.BuildPreset(
+            GfxEnvironment.TimePreset.Day, GfxEnvironment.WeatherPreset.Rain, "aces", true);
+        var (fogEnv, fogSun) = GfxEnvironment.BuildPreset(
+            GfxEnvironment.TimePreset.Day, GfxEnvironment.WeatherPreset.Fog, "aces", true);
+        var rainEmitter = GfxEnvironment.CreateRainEmitter();
+        var seaMat = OsmMeshBuilder.WaterMat() as ShaderMaterial;
+        CheckTag("Ф15.3: BuildPreset(Rain/Fog), CreateRainEmitter и ShaderMaterial(sea)",
+            (rainEnv.FogEnabled && fogEnv.FogDensity > rainEnv.FogDensity &&
+             rainSun.LightEnergy < 0.6f && rainEmitter != null && rainEmitter.Amount >= 200 &&
+             seaMat != null && seaMat.Shader != null)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        rainEmitter?.Free();
+        rainSun?.Free();
+        fogSun?.Free();
 
         return fails;
     }
