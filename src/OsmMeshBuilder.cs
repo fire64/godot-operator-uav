@@ -1083,9 +1083,11 @@ void fragment() {
                     continue;
                 }
                 var rspec = RoadSpec.Parse(w.Tags, hw);
+                float roadLift = rspec.Layer < 0
+                    ? UndergroundDepth(rspec.Layer) : rspec.Lift;
                 var st = new RibbonStyle(rspec.FullWidth / 2f,
                     rspec.SurfaceColor,
-                    rspec.Layer <= -1 ? -0.4f : rspec.Lift,  // layer=-1 (Ф4.2)
+                    roadLift,
                     rspec.InclineSm,
                     rspec.Layer);
                 int s = rAcc.VertCount;
@@ -1102,18 +1104,16 @@ void fragment() {
                         ? TessellateRoadRun(rawRun, grid) : rawRun;
                     BuildRibbonRun(run, st, grid, rAcc, res, true, bridge, barAcc);
                     // v0.36: lit=yes — процедурные фонари вдоль дороги
-                    if (!bridge &&
+                    if (!bridge && rspec.Layer >= 0 &&
                         w.Tags.GetValueOrDefault("lit") is "yes" or "true" or "1")
                         EmitRoadLamps(run, rspec.FullWidth / 2f, grid,
                             barAcc, res);
                     // Ф14.3: контактная сеть троллейбуса (trolley_wire=yes) на высоте 5.6 м
-                    if (!bridge &&
+                    if (!bridge && rspec.Layer >= 0 &&
                         w.Tags.GetValueOrDefault("trolley_wire") is "yes" or "true" or "1")
                         EmitTrolleyWire(run, grid, barAcc);
                     if (!bridge)
                     {
-                        // v0.29: гравийная обочина по краям улиц жилой
-                        // зоны без тротуара (пыльные края как в эталоне)
                         float half = rspec.FullWidth / 2f;
                         bool urban = hw is "residential" or "unclassified"
                             or "living_street" or "service" or "tertiary"
@@ -1124,21 +1124,21 @@ void fragment() {
                                 ? "roadsurface/gravel" : "roadsurface/dirt");
                             if (!rspec.SidewalkLeft)
                                 BuildShoulderRun(run, 1, half, 0.45f,
-                                    rspec.Lift, grid, rAcc);
+                                    roadLift, grid, rAcc);
                             if (!rspec.SidewalkRight)
                                 BuildShoulderRun(run, -1, half, 0.45f,
-                                    rspec.Lift, grid, rAcc);
+                                    roadLift, grid, rAcc);
                         }
                         rAcc.SetMaterial("roadsurface/prom_slabs");
                         if (rspec.SidewalkLeft)
                             BuildSidewalkRun(run, 1, half, rspec.SwLeftWidth,
-                                rspec.Lift, grid, rAcc);
+                                roadLift, grid, rAcc);
                         if (rspec.SidewalkRight)
                             BuildSidewalkRun(run, -1, half, rspec.SwRightWidth,
-                                rspec.Lift, grid, rAcc);
+                                roadLift, grid, rAcc);
                         // Разметка по lane_markings / lanes (v0.8).
                         rAcc.SetMaterial(null);   // разметка — чистый цвет
-                        if (rspec.Markings)
+                        if (rspec.Markings && rspec.Layer >= 0)
                             BuildRoadMarkings(run, rspec, grid, rAcc);
                     }
                     if (LivingCity.Enabled && rspec.Layer >= 0 && run.Count >= 2 &&
@@ -1164,22 +1164,29 @@ void fragment() {
             }
             else if (w.Tags.TryGetValue("waterway", out string ww))
             {
+                int wLay = ParseLayer(w.Tags);
+                bool wUnder = wLay < 0 || IsTunnel(w.Tags) ||
+                    w.Tags.GetValueOrDefault("location", "") == "underground";
+                float wLift = wUnder ? UndergroundDepth(wLay < 0 ? wLay : -1) : WaterLiftLevel;
                 if (ww == "riverbank")
                 {
                     var ring = PolygonToWorld(w.Geometry, frame, extent, res, out _);
                     if (ring == null) continue;
                     int s = wAcc.VertCount;
-                    BuildWaterArea(ring, null, grid, wAcc, res);
+                    BuildWaterArea(ring, null, grid, wAcc, res, wLift);
                     Record(res, wAcc, s, 2, "way", w.Id, w.Tags, "water");
                 }
                 else
                 {
                     var runs = ClipToWorldRuns(w.Geometry, frame, extent);
                     int s = wAcc.VertCount;
+                    var wst = WaterStyle(ww);
+                    if (wUnder) wst = wst with { Lift = wLift };
                     foreach (var run in runs)
                     {
-                        BuildRibbonRun(run, WaterStyle(ww), grid, wAcc, res, false, false);
-                        if (LivingCity.Enabled && run.Count >= 2 && (ww == "river" || ww == "canal"))
+                        BuildRibbonRun(run, wst, grid, wAcc, res, false, false);
+                        if (!wUnder && LivingCity.Enabled && run.Count >= 2 &&
+                            (ww == "river" || ww == "canal"))
                         {
                             var pts = new Vector3[run.Count];
                             for (int k = 0; k < run.Count; k++)
@@ -1223,10 +1230,12 @@ void fragment() {
                     {
                         int s = rAcc.VertCount;
                         rAcc.SetMaterial("roadsurface/concrete");
+                        int rLayP = ParseLayer(w.Tags);
+                        float platOff = rLayP < 0 ? UndergroundDepth(rLayP) : 0.60f;
                         BuildFlatArea(ring, grid, rAcc,
                             rsp.Kind == RailwaySpec.Kind.Platform
                                 ? PlatformColor : TurntableColor,
-                            MinTerrainY(ring, grid) + 0.60f, res, false);
+                            MinTerrainY(ring, grid) + platOff, res, false);
                         rAcc.SetMaterial(null);
                         Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "railway");
                         res.RailwayCount++;
@@ -1239,9 +1248,10 @@ void fragment() {
                     // v0.41 (заявка №5): фото-балласт; заброшка — земля.
                     rAcc.SetMaterial(rsp.Kind == RailwaySpec.Kind.Disused
                         ? "roadsurface/dirt" : "rail/ballast");
+                    int rLay = ParseLayer(w.Tags);
                     foreach (var run in runs)
                     {
-                        BuildRailwayRun(run, rsp, grid, rAcc);
+                        BuildRailwayRun(run, rsp, grid, rAcc, rLay);
                         if (LivingCity.Enabled && rsp.Kind == RailwaySpec.Kind.Tram && run.Count >= 2 &&
                             (!int.TryParse(w.Tags.GetValueOrDefault("layer"), out int tLay) || tLay >= 0))
                         {
@@ -1561,8 +1571,12 @@ void fragment() {
                         $"вода: кольцо не построено ({geo.Length} точек)");
                     continue;
                 }
+                int wLay = ParseLayer(w.Tags);
+                bool wUnder = wLay < 0 || IsTunnel(w.Tags) ||
+                    w.Tags.GetValueOrDefault("location", "") == "underground";
+                float wLift = wUnder ? UndergroundDepth(wLay < 0 ? wLay : -1) : WaterLiftLevel;
                 int s = wAcc.VertCount;
-                BuildWaterArea(ring, null, grid, wAcc, res);
+                BuildWaterArea(ring, null, grid, wAcc, res, wLift);
                 Record(res, wAcc, s, 2, "way", w.Id, w.Tags, "water");
             }
             else if (w.Tags.TryGetValue("barrier", out string bar))
@@ -1617,7 +1631,9 @@ void fragment() {
                     lAcc.SetMaterial("terrain/sand");
                     col = new Color(1f, 1f, 1f);
                 }
-                BuildAreaPolygon(ring, null, grid, col, lAcc, res);
+                int lLay = ParseLayer(w.Tags);
+                BuildAreaPolygon(ring, null, grid, col, lAcc, res,
+                    lLay < 0 ? UndergroundDepth(lLay) : LanduseLiftLevel);
                 if (sandy) lAcc.SetMaterial(null);
                 // v0.39 (Ф7.3): лодки на пляже / инвентарь на детских
                 // площадках — по хешу полигона
@@ -2000,7 +2016,11 @@ void fragment() {
                         EmitBridgePolygon(rel.Tags, outer, holes, grid, rAcc, barAcc, res);
                         break;
                     case AreaRelKind.Water:
-                        BuildWaterArea(outer, holes, grid, wAcc, res);
+                        int rwLay = ParseLayer(rel.Tags);
+                        bool rwUnder = rwLay < 0 || IsTunnel(rel.Tags) ||
+                            rel.Tags.GetValueOrDefault("location", "") == "underground";
+                        float rwLift = rwUnder ? UndergroundDepth(rwLay < 0 ? rwLay : -1) : WaterLiftLevel;
+                        BuildWaterArea(outer, holes, grid, wAcc, res, rwLift);
                         break;
                     case AreaRelKind.Parking:
                         EmitAreaParking(outer, holes, grid, rAcc, res);
@@ -2547,6 +2567,14 @@ void fragment() {
 
         // Полная спецификация здания по тегам OSM (v0.7).
         var spec = BuildingSpec.Parse(tags, BuildingColor(tags));
+        int bLay = ParseLayer(tags);
+        if (bLay < 0 && spec.MinHeight <= 0f)
+        {
+            float shift = spec.Height + (spec.RoofHeight ?? 0f) + Math.Abs(UndergroundDepth(bLay));
+            baseY -= shift;
+            maxG -= shift;
+            for (int i = 0; i < vn; i++) grounds[i] -= shift;
+        }
         // Культовое здание без height/levels: стены собора много выше
         // бытового дефолта 5 м — иначе барабаны с min_height «висят».
         bool worship =
@@ -2803,7 +2831,7 @@ void fragment() {
             if (RoofPropsEnabled && spec.Shape != BuildingSpec.RoofShape.Plants && area > 80 && height > 2.5f &&
                 (holes == null || holes.Count == 0) &&
                 (!AutoBudgetEnabled || CurrentBudgetTier == 0 || (CurrentBudgetTier == 1 && area > 250)))
-                AddRoofProps(acc, center, topY);
+                if (bLay >= 0) AddRoofProps(acc, center, topY);
         }
 
         res.BuildingCount++;
@@ -4708,6 +4736,19 @@ void fragment() {
     internal static float BridgeClearance(int layer) =>
         layer <= 0 ? 1.8f : 5.5f * Math.Clamp(layer, 1, 4);
 
+    internal static int ParseLayer(Dictionary<string, string> tags)
+    {
+        if (tags == null || !tags.TryGetValue("layer", out string raw) ||
+            string.IsNullOrWhiteSpace(raw))
+            return 0;
+        string first = raw.Split(';')[0].Trim();
+        return int.TryParse(first, NumberStyles.Integer,
+            CultureInfo.InvariantCulture, out int v) ? v : 0;
+    }
+
+    internal static float UndergroundDepth(int layer) =>
+        layer < 0 ? Math.Clamp(layer, -5, -1) * 1.5f : 0f;
+
     private static bool IsTunnel(Dictionary<string, string> tags) =>
         tags.TryGetValue("tunnel", out string t) &&
         (t == "yes" || t == "true" || t == "1" || t == "culvert" || t == "building_passage");
@@ -5188,7 +5229,7 @@ void fragment() {
     private static readonly Color WaterAreaColor = new(0.22f, 0.40f, 0.60f);
 
     private static void BuildWaterArea(List<P2> outer, List<List<P2>> holes,
-        TerrainData grid, Acc acc, Result res)
+        TerrainData grid, Acc acc, Result res, float liftOffset = WaterLiftLevel)
     {
         if (outer.Count < 3) return;
 
@@ -5202,9 +5243,9 @@ void fragment() {
         for (int i = 0; i < n; i++)
         {
             float gy = grid.SampleClamped((float)verts[i].X, (float)verts[i].Z)
-                + WaterLiftLevel;
-            // выше уровня моря не опускаемся (дыры в морской глади)
-            ys[i] = Math.Max(gy, SeaLevelY);
+                + liftOffset;
+            // Подземные водоёмы (layer < 0 / culvert / underground) не задираем до SeaLevelY.
+            ys[i] = liftOffset < 0f ? gy : Math.Max(gy, SeaLevelY);
         }
         if (tris.Count == 0 || TriangulationIsBad(outer, holes, tris, verts, "wat"))
         {
@@ -5316,13 +5357,11 @@ void fragment() {
     /// линии (точки уплотнения лежат на ребре), поверхность следует рельефу.
     /// </summary>
     private static void BuildAreaPolygon(List<P2> outer, List<List<P2>> holes,
-        TerrainData grid, Color col, Acc acc, Result res)
+        TerrainData grid, Color col, Acc acc, Result res, float lift = LanduseLiftLevel)
     {
         if (outer.Count < 3) return;
         double area = Math.Abs(PolyMath.Shoelace(outer)) / 2.0;
         if (area < 50.0) return;
-
-        const float lift = LanduseLiftLevel;   // ниже воды: иначе закрывала пруды
 
         List<P2> Dense(List<P2> ring)
         {
@@ -5578,7 +5617,9 @@ void fragment() {
             }
             : "roadsurface/paving";
         acc.SetMaterial(mat);
-        BuildAreaPolygon(outer, holes, grid, new Color(1f, 1f, 1f), acc, res);
+        int rlLay1 = ParseLayer(tags);
+        BuildAreaPolygon(outer, holes, grid, new Color(1f, 1f, 1f), acc, res,
+            rlLay1 < 0 ? UndergroundDepth(rlLay1) : LanduseLiftLevel);
         acc.SetMaterial(null);
     }
 
@@ -5599,7 +5640,9 @@ void fragment() {
             acc.SetMaterial("terrain/sand");
             col = new Color(1f, 1f, 1f);
         }
-        BuildAreaPolygon(outer, holes, grid, col, acc, res);
+        int rlLay2 = ParseLayer(tags);
+        BuildAreaPolygon(outer, holes, grid, col, acc, res,
+            rlLay2 < 0 ? UndergroundDepth(rlLay2) : LanduseLiftLevel);
         if (sandy)
         {
             acc.SetMaterial(null);
@@ -5664,13 +5707,14 @@ void fragment() {
     }
 
     private static void BuildRailwayRun(List<Vector3> pts, RailwaySpec.Spec sp,
-        TerrainData grid, Acc acc)
+        TerrainData grid, Acc acc, int layer = 0)
     {
         int m = pts.Count;
         if (m < 2) return;
         bool tram = sp.Kind == RailwaySpec.Kind.Tram;
-        float ballastLift = sp.Kind == RailwaySpec.Kind.Disused
-            ? 0.40f : sp.Lift;
+        float ballastLift = layer < 0
+            ? UndergroundDepth(layer)
+            : (sp.Kind == RailwaySpec.Kind.Disused ? 0.40f : sp.Lift);
         if (tram) acc.SetMaterial("roadsurface/sett");
         // v0.41 (заявка №5): активный балласт — фото-текстура без затемнения;
         // заброшка — прежний зелёно-бурый тон поверх dirt.
@@ -5741,7 +5785,7 @@ void fragment() {
         // --- электрификация: опоры + кронштейны + контактный провод ---
         // Рисуем только при railway:electrified=contact_line/… (по тегам;
         // у Ейска ветка в OSM не помечена — опор не будет, это данные).
-        if (!sp.ContactLine || mini) return;
+        if (!sp.ContactLine || mini || layer < 0) return;
         EmitExtrudedStrip(new List<Vector3>(pts), 0.06f,
             ballastLift + 5.6f, 0.06f, grid, wireCol, acc);
         const float PoleStep = 45f;

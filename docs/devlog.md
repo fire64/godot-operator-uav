@@ -1,5 +1,14 @@
 # Журнал разработки
 
+## 2026-11-26 — v0.64.1 (fix): подземные водоёмы (way 488115624) и все объекты с layer < 0 ниже уровня земли
+
+- **Причина бага (`way 488115624`, р. Чурилиха)**: `waterway=river` с `tunnel=culvert` и `layer=-1` не учитывал `layer < 0` / `tunnel` / `location=underground`, из-за чего река рисовалась поверх дорог (`+0.20 м`) и получала речной трафик.
+- **Правки (`src/OsmMeshBuilder.cs`)**:
+  - Введены `ParseLayer` и `UndergroundDepth(layer)` (`layer < 0 → -1.5 м * |layer|`).
+  - **Водоёмы и водотоки** (`waterway=*`, `natural=water`, `waterway=riverbank`, МП `Water`): при `layer < 0`, `IsTunnel` или `location=underground` рисуются ниже земли (`UndergroundDepth`), не поднимаются до `SeaLevelY` и не получают речные суда.
+  - **Дороги, ЖД, здания, landuse**: единое опускание ниже земли для `layer < 0` (включая обочины/тротуары дорог без наземной разметки и фонарей, рельсы/платформы, здания со сдвигом крыши и `AddRoofProps` только при `bLay >= 0`, полигоны `BuildAreaPolygon`).
+- **Проверка**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **299/299 OK** (+тест `Underground: way 488115624`).
+
 ## 2026-11-26 — v0.64.0 (Ф15.2): «Живой город» — MultiMesh-трафик, речные суда и динамика ориентиров
 
 - **Модуль `src/LivingCity.cs`**:

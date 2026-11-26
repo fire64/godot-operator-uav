@@ -3822,6 +3822,48 @@ public partial class Main : Node3D
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         lcHost.Free();
 
+        // Багфикс: подземные водоёмы (way 488115624: waterway=river + tunnel=culvert + layer=-1)
+        // и все объекты с layer < 0 должны строиться строго ниже уровня земли, без речных судов.
+        var ugOsm = new OsmData();
+        ugOsm.Ways.Add(new OsmWay
+        {
+            Id = 488115624,
+            Geometry = new[] { new[] { 46.7050, 38.2080 }, new[] { 46.7060, 38.2080 } },
+            Tags = new() { { "waterway", "river" }, { "tunnel", "culvert" }, { "layer", "-1" } },
+        });
+        ugOsm.Ways.Add(new OsmWay
+        {
+            Id = 488115625,
+            Geometry = new[]
+            {
+                new[] { 46.7050, 38.2085 }, new[] { 46.7054, 38.2085 },
+                new[] { 46.7054, 38.2089 }, new[] { 46.7050, 38.2089 },
+                new[] { 46.7050, 38.2085 },
+            },
+            Tags = new() { { "natural", "water" }, { "layer", "-1" } },
+        });
+        ugOsm.Ways.Add(new OsmWay
+        {
+            Id = 488115626,
+            Geometry = new[]
+            {
+                new[] { 46.7055, 38.2085 }, new[] { 46.7058, 38.2085 },
+                new[] { 46.7058, 38.2088 }, new[] { 46.7055, 38.2088 },
+                new[] { 46.7055, 38.2085 },
+            },
+            Tags = new() { { "building", "yes" }, { "height", "4" }, { "layer", "-1" } },
+        });
+        var ugRes = OsmMeshBuilder.Build(ugOsm, awGrid, awFrame);
+        float maxWaterY = float.MinValue;
+        foreach (var v in VertArray(ugRes.Water))
+            if (v.Y > maxWaterY) maxWaterY = v.Y;
+        float maxBldY = float.MinValue;
+        foreach (var v in VertArray(ugRes.BuildingsPick ?? ugRes.Buildings))
+            if (v.Y > maxBldY) maxBldY = v.Y;
+        CheckTag("Underground: way 488115624 (culvert/layer=-1) и building layer=-1 строго ниже рельефа, без судов",
+            (maxWaterY < -0.5f && maxBldY < -0.2f && ugRes.TrafficPaths.Count == 0)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 
