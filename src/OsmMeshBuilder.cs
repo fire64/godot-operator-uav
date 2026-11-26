@@ -55,6 +55,11 @@ public static class OsmMeshBuilder
         public int PowerPoleCount, PowerSpanCount;
         public List<Vector3> LampHeads = new();   // головки фонарей (Ф5.3)
         public List<Vector3> ChimneyTops = new(); // верха труб (v0.36: дым)
+        // Ф15.2: маршруты трафика и динамические ориентиры
+        public List<LivingCity.TrafficPath> TrafficPaths = new();
+        public List<Transform3D> AnimatedWheels = new();
+        public List<Transform3D> AnimatedCranes = new();
+        public List<Vector3> BeaconTops = new();
         public int RoadLampCount;                 // фонари lit=yes (v0.36)
         public List<PoiGroup> Poi = new();
         internal readonly Dictionary<string, PoiGroup> PoiMap = new();
@@ -1020,6 +1025,7 @@ void fragment() {
         var swBuild = System.Diagnostics.Stopwatch.StartNew();
         int wayIdx = 0;
         var coastWays = new List<OsmWay>();   // море строим после цикла (Ф1.2)
+        var trafficSegs = new List<LivingCity.TrafficSegment>();
         // v0.20: вся вода — материал sea.tres (roughness 0.12, метал. 0.05):
         // отражение неба/солнца вместо матовой краски. Цвет остаётся
         // vertex-color (albedo).
@@ -1135,6 +1141,24 @@ void fragment() {
                         if (rspec.Markings)
                             BuildRoadMarkings(run, rspec, grid, rAcc);
                     }
+                    if (LivingCity.Enabled && rspec.Layer >= 0 && run.Count >= 2 &&
+                        hw is "motorway" or "motorway_link" or "trunk" or "trunk_link"
+                            or "primary" or "primary_link" or "secondary" or "secondary_link"
+                            or "tertiary" or "tertiary_link")
+                    {
+                        float speedMps = hw.StartsWith("motorway") || hw.StartsWith("trunk") ? 21f
+                            : hw.StartsWith("primary") ? 15f : 11.5f;
+                        float laneOff = Math.Clamp(rspec.FullWidth * 0.23f, 1.25f, 2.3f);
+                        float bridgeY = bridge ? BridgeClearance(rspec.Layer) : 0f;
+                        var pts = new Vector3[run.Count];
+                        for (int k = 0; k < run.Count; k++)
+                        {
+                            float px = (float)run[k].X, pz = (float)run[k].Z;
+                            pts[k] = new Vector3(px, grid.SampleClamped(px, pz) + rspec.Lift + bridgeY + 0.04f, pz);
+                        }
+                        trafficSegs.Add(new LivingCity.TrafficSegment(
+                            LivingCity.TrafficKind.Car, pts, speedMps, laneOff, rspec.OneWay));
+                    }
                 }
                 Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "road");
             }
@@ -1153,7 +1177,21 @@ void fragment() {
                     var runs = ClipToWorldRuns(w.Geometry, frame, extent);
                     int s = wAcc.VertCount;
                     foreach (var run in runs)
+                    {
                         BuildRibbonRun(run, WaterStyle(ww), grid, wAcc, res, false, false);
+                        if (LivingCity.Enabled && run.Count >= 2 && (ww == "river" || ww == "canal"))
+                        {
+                            var pts = new Vector3[run.Count];
+                            for (int k = 0; k < run.Count; k++)
+                            {
+                                float px = (float)run[k].X, pz = (float)run[k].Z;
+                                float wy = MathF.Max(grid.SampleClamped(px, pz) + WaterLiftLevel, SeaLevelY) + 0.05f;
+                                pts[k] = new Vector3(px, wy, pz);
+                            }
+                            trafficSegs.Add(new LivingCity.TrafficSegment(
+                                LivingCity.TrafficKind.RiverBoat, pts, 5.2f, 0f, false));
+                        }
+                    }
                     Record(res, wAcc, s, 2, "way", w.Id, w.Tags, "water");
                 }
             }
@@ -1202,7 +1240,22 @@ void fragment() {
                     rAcc.SetMaterial(rsp.Kind == RailwaySpec.Kind.Disused
                         ? "roadsurface/dirt" : "rail/ballast");
                     foreach (var run in runs)
+                    {
                         BuildRailwayRun(run, rsp, grid, rAcc);
+                        if (LivingCity.Enabled && rsp.Kind == RailwaySpec.Kind.Tram && run.Count >= 2 &&
+                            (!int.TryParse(w.Tags.GetValueOrDefault("layer"), out int tLay) || tLay >= 0))
+                        {
+                            bool oneWayTram = w.Tags.GetValueOrDefault("oneway") is "yes" or "true" or "1";
+                            var pts = new Vector3[run.Count];
+                            for (int k = 0; k < run.Count; k++)
+                            {
+                                float px = (float)run[k].X, pz = (float)run[k].Z;
+                                pts[k] = new Vector3(px, grid.SampleClamped(px, pz) + 0.34f, pz);
+                            }
+                            trafficSegs.Add(new LivingCity.TrafficSegment(
+                                LivingCity.TrafficKind.Tram, pts, 9.5f, 0f, oneWayTram));
+                        }
+                    }
                     Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "railway");
                     res.RailwayCount++;
                 }
@@ -2002,6 +2055,8 @@ void fragment() {
         res.Barriers = chunkBar ? null : (CommitTextured(barAcc) ?? res.BarriersPick);
         res.Vertices = bAcc.VertCount + rAcc.VertCount + wAcc.VertCount +
             lAcc.VertCount + barAcc.VertCount;
+        if (LivingCity.Enabled && trafficSegs.Count > 0)
+            res.TrafficPaths = LivingCity.BuildTrafficPaths(trafficSegs);
         // Ф15.1: освобождаем промежуточные буферы сразу после подсчёта вершин
         bAcc.Release();
         rAcc.Release();
@@ -7167,14 +7222,22 @@ void fragment() {
                 break;
             case "crane":
                 // v0.39 (Ф7.3): портальный кран из OBJ (стрела вдоль −Z);
-                // фолбэк — процедурные ноги со стрелой
+                // Ф15.2: разделяем статичный портал и поворотную стрелу
                 if (ObjLoader.Get("port/crane") != null)
                 {
                     var tCR = Transform3D.Identity
                         .Rotated(Vector3.Up,
                             Hash01((long)(cx * 7f + cz * 13f), 63) * MathF.Tau)
                         .Translated(new Vector3(cx, gy, cz));
-                    EmitObj(acc, "port/crane", tCR);
+                    if (LivingCity.Enabled &&
+                        ObjLoader.Get("port/crane#static") != null &&
+                        ObjLoader.Get("port/crane#rot") != null)
+                    {
+                        EmitObj(acc, "port/crane#static", tCR);
+                        res?.AnimatedCranes.Add(tCR);
+                    }
+                    else
+                        EmitObj(acc, "port/crane", tCR);
                     break;
                 }
                 EmitRod(acc,
@@ -7273,7 +7336,7 @@ void fragment() {
                     0f, h, GateMetal);
                 break;
             case "lighthouse":
-                // v0.40 (Ф8): маяк из OBJ; фолбэк — цилиндры
+                // v0.40 (Ф8): маяк из OBJ; Ф15.2 — маячный огонёк на вершине
                 if (ObjLoader.Get("landmark/lighthouse") != null)
                 {
                     var tLH = Transform3D.Identity
@@ -7281,12 +7344,14 @@ void fragment() {
                             Hash01((long)(cx * 5f + cz * 19f), 70) * MathF.Tau)
                         .Translated(new Vector3(cx, gy, cz));
                     EmitObj(acc, "landmark/lighthouse", tLH);
+                    res?.BeaconTops.Add(new Vector3(cx, gy + 13.45f, cz));
                     break;
                 }
                 EmitCylinder(acc, cx, cz, 2.2f, 1.4f, gy - 0.3f, gy + h,
                     LighthouseColor, 12, 0f);
                 EmitCylinder(acc, cx, cz, 1.1f, 1.1f, gy + h, gy + h + 1.6f,
                     BeaconColor, 10, 0.4f);
+                res?.BeaconTops.Add(new Vector3(cx, gy + h + 1.1f, cz));
                 break;
             case "antenna":
                 EmitRod(acc, new Vector3(cx, gy - 0.2f, cz),
@@ -9066,7 +9131,15 @@ void fragment() {
             .Rotated(Vector3.Up, Hash01(w.Id, 81) * MathF.Tau)
             .Translated(new Vector3(cx,
                 grid.SampleClamped(cx, cz) + 0.02f, cz));
-        EmitObj(acc, m1, t);
+        if (at == "big_wheel" && LivingCity.Enabled &&
+            ObjLoader.Get("park/big_wheel#static") != null &&
+            ObjLoader.Get("park/big_wheel#rot") != null)
+        {
+            EmitObj(acc, "park/big_wheel#static", t);
+            res.AnimatedWheels.Add(t);
+        }
+        else
+            EmitObj(acc, m1, t);
         res.PoiCount++;
         if (at == "animal")
         {

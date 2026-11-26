@@ -431,6 +431,7 @@ public partial class Main : Node3D
             AddOsmNode(osmMeshes.Water, "osm_water", true, initParent);
             AddOsmNode(osmMeshes.Landuse, "osm_landuse", false, initParent);
             AddPoiLayers(osmMeshes.Poi, initParent);
+            LivingCity.Mount(osmMeshes, initParent, Night);
             // notimplemented.txt пишем сразу после билда: свободный полёт
             // (GOR_FLY=1) завершается раньше «хвоста» RunAsync.
             WriteNotImplementedLog();
@@ -3774,6 +3775,53 @@ public partial class Main : Node3D
              OsmMeshBuilder.ComputeBudgetTier(2_700_000, 1_800_000, 2_600_000) == 2)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф15.2 (v0.64): «Живой город» — склейка маршрутов, сэмплирование, разделение OBJ и живой узел
+        var tSegs = new List<LivingCity.TrafficSegment>
+        {
+            new(LivingCity.TrafficKind.Car, new[] { new Vector3(0, 0, 0), new Vector3(30, 0, 0) }, 14f, 1.5f, false),
+            new(LivingCity.TrafficKind.Car, new[] { new Vector3(30.2f, 0, 0.1f), new Vector3(70, 0, 0) }, 14f, 1.5f, false),
+            new(LivingCity.TrafficKind.Tram, new[] { new Vector3(0, 0, 10), new Vector3(45, 0, 10) }, 9.5f, 0f, false),
+            new(LivingCity.TrafficKind.RiverBoat, new[] { new Vector3(0, 0, -30), new Vector3(90, 0, -30) }, 5f, 0f, false),
+        };
+        var tPaths = LivingCity.BuildTrafficPaths(tSegs);
+        bool pathsOk = tPaths.Count == 3 && tPaths.Exists(p => p.Kind == LivingCity.TrafficKind.Car && p.TotalLen > 65f);
+        Vector3 sfwd = Vector3.Zero;
+        Vector3 sp = tPaths.Count > 0 ? LivingCity.SamplePath(tPaths[0], 15f, false, out sfwd) : Vector3.Zero;
+        Basis sb = LivingCity.BuildVehicleBasis(sfwd);
+        CheckTag("Ф15.2: BuildTrafficPaths склейка сегментов и SamplePath",
+            (pathsOk && sfwd.Length() > 0.99f && (-sb.Z).Dot(sfwd) > 0.99f)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var wheelSt = ObjLoader.Get("park/big_wheel#static");
+        var wheelRot = ObjLoader.Get("park/big_wheel#rot");
+        var craneSt = ObjLoader.Get("port/crane#static");
+        var craneRot = ObjLoader.Get("port/crane#rot");
+        CheckTag("Ф15.2: разделение big_wheel и crane на #static и #rot",
+            (wheelSt != null && wheelRot != null && craneSt != null && craneRot != null &&
+             wheelSt.TriCount > 0 && wheelRot.TriCount > 0 && craneSt.TriCount > 0 && craneRot.TriCount > 0)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var carM = LivingCity.GetVehicleMesh(LivingCity.TrafficKind.Car, false);
+        var tramM = LivingCity.GetVehicleMesh(LivingCity.TrafficKind.Tram, true);
+        var boatM = LivingCity.GetVehicleMesh(LivingCity.TrafficKind.RiverBoat, false);
+        CheckTag("Ф15.2: меши транспорта GetVehicleMesh (Car/Tram/RiverBoat)",
+            (carM != null && tramM != null && boatM != null &&
+             carM.GetSurfaceCount() >= 1 && tramM.GetSurfaceCount() >= 1 && boatM.GetSurfaceCount() >= 1)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var lcRes = new OsmMeshBuilder.Result { TrafficPaths = tPaths };
+        lcRes.AnimatedWheels.Add(Transform3D.Identity);
+        lcRes.AnimatedCranes.Add(Transform3D.Identity);
+        lcRes.BeaconTops.Add(new Vector3(5, 14, 5));
+        var lcHost = new Node3D();
+        var lcNode = LivingCity.Mount(lcRes, lcHost, true);
+        lcNode?.Step(1.0f);
+        CheckTag("Ф15.2: LivingCity.Mount + Step (трафик/колесо/кран/маяк)",
+            (lcNode != null && lcNode.CarCount >= 1 && lcNode.TramCount >= 1 && lcNode.BoatCount >= 1 &&
+             lcNode.WheelCount == 1 && lcNode.CraneCount == 1 && lcNode.BeaconCount == 1)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        lcHost.Free();
+
         return fails;
     }
 
@@ -3954,6 +4002,7 @@ public partial class Main : Node3D
                     AddOsmNode(tileMeshes.Water, "osm_water", true, root);
                     AddOsmNode(tileMeshes.Landuse, "osm_landuse", false, root);
                     AddPoiLayers(tileMeshes.Poi, root);
+                    LivingCity.Mount(tileMeshes, root, Night);
 
                     // Ф12.3: подписи Label3D и ночной свет внутри ноды тайла (автовыгрузка вместе с root).
                     var tilePicks = buildPick ? new List<OsmPickInfo>(tileMeshes.Pickables) : null;

@@ -35,19 +35,41 @@ public static class ObjLoader
 
     private static readonly Dictionary<string, ObjMesh> Cache = new();
 
+    public static bool Exists(string name)
+    {
+        int hash = name.IndexOf('#');
+        string baseName = hash >= 0 ? name[..hash] : name;
+        string leaf = baseName.Substring(baseName.LastIndexOf('/') + 1);
+        string path = baseName.Contains('/')
+            ? $"res://props/{baseName}/{leaf}.obj"
+            : $"res://props/amenity/{baseName}/{baseName}.obj";
+        return FileAccess.FileExists(path);
+    }
+
     public static ObjMesh Get(string name)
     {
         if (Cache.TryGetValue(name, out ObjMesh m)) return m;
         // v0.39 (Ф7.3): группы категорий — "trees/deciduous" →
         // res://props/trees/deciduous/deciduous.obj; без слэша — старый
         // amenity-путь.
-        string leaf = name.Substring(name.LastIndexOf('/') + 1);
-        string path = name.Contains('/')
-            ? $"res://props/{name}/{leaf}.obj"
-            : $"res://props/amenity/{name}/{name}.obj";
+        int hash = name.IndexOf('#');
+        string baseName = hash >= 0 ? name[..hash] : name;
+        string mode = hash >= 0 ? name[(hash + 1)..] : null;
+        Func<string, bool> filter = (baseName, mode) switch
+        {
+            ("park/big_wheel", "static") => o => !LivingCity.IsWheelRotatingPart(o),
+            ("park/big_wheel", "rot") => LivingCity.IsWheelRotatingPart,
+            ("port/crane", "static") => o => !LivingCity.IsCraneRotatingPart(o),
+            ("port/crane", "rot") => LivingCity.IsCraneRotatingPart,
+            _ => null,
+        };
+        string leaf = baseName.Substring(baseName.LastIndexOf('/') + 1);
+        string path = baseName.Contains('/')
+            ? $"res://props/{baseName}/{leaf}.obj"
+            : $"res://props/amenity/{baseName}/{baseName}.obj";
         try
         {
-            m = Load(path);
+            m = Load(path, filter);
         }
         catch (Exception e)
         {
@@ -58,7 +80,7 @@ public static class ObjLoader
         return m;
     }
 
-    private static ObjMesh Load(string path)
+    private static ObjMesh Load(string path, Func<string, bool> includeObject = null)
     {
         using var f = FileAccess.Open(path, FileAccess.ModeFlags.Read);
         if (f == null)
@@ -69,6 +91,7 @@ public static class ObjLoader
         var verts = new List<Vector3>();
         var uvs = new List<Vector2>();
         string curMat = null;
+        string curObj = "_default";
         Group Cur() => curMat != null
             ? groups.TryGetValue(curMat, out Group g) ? g : null
             : null;
@@ -104,9 +127,17 @@ public static class ObjLoader
                 uvs.Add(new Vector2(p[0], p[1]));
                 continue;
             }
+            if (line.StartsWith("o ") || line.StartsWith("g "))
+            {
+                curObj = line.Substring(2).Trim();
+                continue;
+            }
             if (line.StartsWith("f "))
-                ParseFace(line.Substring(2), verts, uvs, groups, curMat,
-                    mesh, dir);
+            {
+                if (includeObject == null || includeObject(curObj))
+                    ParseFace(line.Substring(2), verts, uvs, groups, curMat,
+                        mesh, dir);
+            }
         }
 
         // mtl: цвета/текстуры групп (после разбора obj — все usemtl известны).
@@ -120,7 +151,10 @@ public static class ObjLoader
             mesh.TriCount += g.V.Count / 3;
         }
         if (mesh.Groups.Count == 0)
+        {
+            if (includeObject != null) return null;
             throw new System.IO.IOException("нет граней: " + path);
+        }
         return mesh;
     }
 
