@@ -1877,3 +1877,21 @@ Way 36128102 «Сушильная башня» (Лавра, 56.311358/38.132131)
 - Сборка 0 ошибок; selftest **288/288** (+13: 12 nilog-кейсов v0.61 + сборочная сцена расширена до 34 узлов новых типов — POI≥25, барьеры≥4, опоры≥3, спец≥2).
 - Прогоны: Ейск EXIT=0 2.74 ГБ (журнал 58, −1), Сити EXIT=0 2.55 ГБ без кадров (137, −7), Посад EXIT=0 2.64 ГБ (43, −2); **Казань EXIT=0 2.21 ГБ (res 257, GOR_SHOTS=0, GOR_GRASS=0)** — журнал 152→140, счётчики совпали с аудитом (2250 зд./4013 дор.); **Минск EXIT=0 2.51 ГБ** — журнал 139→131, power:156 (контактная сеть), спец:329 (люки). Красная пл. не запускалась (11.31M вершин — за лимитом 4 ГБ).
 - Окружение после recycle: восстановлены godot 4.7.2 и dotnet SDK 8.0.428 из /tmp (частичная workspace-копия dotnet без host/fxr давала «Failed to load hostfxr» и «Missing OutputPath» — вылечено полной заменой), мусорный автокоммит окружения 30026c4 (содержал .secrets/gh_token!) снят mixed-reset до 9d4952a и не пушится; .gitignore дополнен workspace-каталогами (.secrets/download/upload/staging/tools/tile_cache/skills).
+
+## 2026-11-26 — v0.62.0 (Ф14.1 + Ф14.2 + Ф14.3 + Ф14.4): закрытие кодовой дорожной карты Фазы 14 ✅
+
+### Что сделано
+- **Ф14.1 (цвета и маппинги `notimplemented.txt`)**:
+  - `BuildingSpec.Named`: добавлено ~60 недостающих CSS/X11-цветов (`firebrick`, `darksalmon`, `floralwhite`, `palegoldenrod`, `burlywood`, `palegreen`, `lemonchiffon`, `darkseagreen`, `lightcyan`, `cornsilk`, `dimgray`, `darkslategrey`, `seagreen`, `aquamarine` и др.).
+  - `OsmMeshBuilder`: `railway=tram_crossing` → `infra/sign_ped`, `railway=tram_level_crossing` → `infra/traffic_light`, `barrier=swing_gate` → `infra/gate_swing`, `barrier=sliding_gate` → `infra/lift_gate`, `traffic_calming=rumble_strip` → `EmitSpeedHump`.
+  - `BarrierSpec` / `RoadSpec`: `marble`→`granite`, `plaster`→`concrete`, `fence_type` `mb`/`metal_bars`/`wire_mesh`/`fence`, `road:surface` `rubber`→`tartan`, `metal_grid`→`metal`.
+- **Ф14.2 (крыши башен и дворов-колодцев)**:
+  - Добавлены `RoofShape.Cone` (`BuildConeRoof` для `cone`/`conical`, башни Кремля) и `RoofShape.Plants` (`grass` материал + зелёный тон), `one_side_hipped` → `Saltbox`.
+  - В `BuildBuilding` и `RoofFlatReason` снят запрет на скатные крыши для зданий с внутренними дворами (`holes`) — теперь они строятся через `BuildPolygonRoof` (в Казани и Минске `[rooflog]` плоских с формой снижен до **0**: 10→0 и 4→0).
+- **Ф14.3 (трамвай и троллейбус)**:
+  - `RailwaySpec.Kind.Tram`: трамвайные пути `railway=tram` строятся в уровне мостовой (`roadsurface/sett`, `Lift=0.28 м`, без щебня и шпал) с контактным проводом на 5.6 м.
+  - `EmitTrolleyWire`: контактная сеть троллейбуса (`trolley_wire=yes`) на дорогах на высоте 5.6 м.
+- **Ф14.4 (тексты и подписи)**:
+  - `BuildOsmLabels`: добавлены `place=square` (`prio=2`, `px=0.48`), лимиты вынесены в `GOR_MAX_POI_LABELS` (300), `GOR_MAX_STREET_LABELS` (80), `GOR_MAX_ADDR_LABELS` (500).
+- **Проверки**: `dotnet build` (0 ошибок), `GOR_SELFTEST=1` — **293/293 OK** (+5 тестов). Прогоны: Казань (`notimplemented` 152→**108**, `[rooflog]` плоских 10→**0**, жд 99→123, лежачие 26→38), Минск (`notimplemented` 139→**112**, `[rooflog]` плоских 4→**0**, жд 153→166).
+

@@ -74,9 +74,9 @@ public static class NotImplementedLog
                 "barrier" => v is "gate" or "lift_gate" or "bollard"
                     or "cycle_barrier" or "block" or "turnstile"
                     or "sliding_beam" or "wicket_gate" or "entrance"
-                    or "chain",
+                    or "chain" or "swing_gate" or "sliding_gate",
                 "traffic_calming" => v is "bump" or "hump" or "cushion"
-                    or "table" or "chicane" or "dip",
+                    or "table" or "chicane" or "dip" or "rumble_strip",
                 "man_made" => v is "mast" or "crane" or "column"
                     or "flagpole" or "chimney" or "tower" or "lighthouse"
                     or "antenna" or "beacon" or "storage_tank"
@@ -97,6 +97,7 @@ public static class NotImplementedLog
                     or "subway_entrance" or "train_station_entrance"
                     or "switch" or "milestone" or "stop" or "crossing"
                     or "railway_crossing" or "tram_stop" or "signal"
+                    or "tram_crossing" or "tram_level_crossing"
                     || (v == "station" && hasName),
                 "advertising" => v is "column" or "totem" or "billboard"
                     or "screen" or "poster_box" or "board",
@@ -141,7 +142,7 @@ public static class NotImplementedLog
                 // shop/office — только подпись названия; place — не все типы.
                 "shop" or "office" => hasName,
                 "place" => hasName && v is "city" or "town" or "village"
-                    or "suburb" or "quarter" or "neighbourhood",
+                    or "square" or "suburb" or "quarter" or "neighbourhood",
                 // дверь/якорь адресной таблички — любое значение.
                 "entrance" => true,
                 // v0.60: инвентарь площадок standalone (узел = предмет).

@@ -73,7 +73,8 @@ internal static class BarrierSpec
     {
         "chain_link" or "wire" or "net" or "welded_diamond_mesh" or
         "barbed_wire" or "electric" or "temporary" or "krest" or
-        "bars" or "railing" or "railings" => Steel,
+        "bars" or "railing" or "railings" or "mb" or "metal_bars" or "wire_mesh" => Steel,
+        "fence" => Wood,
         "concrete" or "panel" => Concrete,
         "corrugated_metal" => new(0.44f, 0.46f, 0.50f),
         "stone" => Stone,
@@ -94,8 +95,8 @@ internal static class BarrierSpec
         "wood" or "timber" => "wood",
         "brick" or "bricks" => "brick",
         "stone" => "stone",
-        "granite" => "granite",
-        "concrete" or "cement_block" => "concrete",
+        "granite" or "marble" => "granite",
+        "concrete" or "cement_block" or "plaster" => "concrete",
         _ => null,
     };
 
@@ -120,7 +121,7 @@ internal static class BarrierSpec
                     else NotImplementedLog.Note("fence_type", ft);
                     // Сеточные заборы — материал сетки-рабицы (Ф4.4).
                     if (ft is "chain_link" or "wire" or "net" or "chain" or
-                        "welded_diamond_mesh" or "barbed_wire")
+                        "welded_diamond_mesh" or "barbed_wire" or "wire_mesh")
                         sp.MatKey = "chainlink";
                 }
                 break;

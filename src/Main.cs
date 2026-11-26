@@ -1297,6 +1297,8 @@ public partial class Main : Node3D
                 if (place == "city") cands.Add((0, name, n.Lat, n.Lon, 0.70f, n.Id, name));
                 else if (place == "town") cands.Add((1, name, n.Lat, n.Lon, 0.55f, n.Id, name));
                 else if (place == "village") cands.Add((2, name, n.Lat, n.Lon, 0.42f, n.Id, name));
+                // Ф14.4: знаковые площади (Красная пл., Манежная, пл. Тукая, Октябрьская)
+                else if (place == "square") cands.Add((2, name, n.Lat, n.Lon, 0.48f, n.Id, name));
                 // v0.60 (заявка №8): районы/кварталы/микрорайоны — подпись
                 // мельче вершины, приоритет между деревней и пиком
                 else if (place is "suburb" or "quarter" or "neighbourhood")
@@ -1359,8 +1361,9 @@ public partial class Main : Node3D
             var mid = g[g.Length / 2];
             poi.Add((prio, name, mid[0], mid[1]));
         }
+        int maxPoiLabels = EnvI("GOR_MAX_POI_LABELS", 300);
         poi.Sort((a, b) => a.Prio.CompareTo(b.Prio));
-        if (poi.Count > 150) poi.RemoveRange(150, poi.Count - 150);
+        if (poi.Count > maxPoiLabels) poi.RemoveRange(maxPoiLabels, poi.Count - maxPoiLabels);
 
         // --- 5.5: названия улиц (по классам, дедуп по имени) ---
         var street = new List<(int Prio, string Text, double Lat, double Lon)>();
@@ -1383,8 +1386,9 @@ public partial class Main : Node3D
             var mid = g[g.Length / 2];
             street.Add((prio, name, mid[0], mid[1]));
         }
+        int maxStreetLabels = EnvI("GOR_MAX_STREET_LABELS", 80);
         street.Sort((a, b) => a.Prio.CompareTo(b.Prio));
-        if (street.Count > 48) street.RemoveRange(48, street.Count - 48);
+        if (street.Count > maxStreetLabels) street.RemoveRange(maxStreetLabels, street.Count - maxStreetLabels);
 
         // --- Ф10.6 (v0.50): inscription Label3D на мемориалах и стелах ---
         var insc = new List<(string Text, double Lat, double Lon)>();
@@ -1533,9 +1537,10 @@ public partial class Main : Node3D
             parent = new Node3D { Name = "osm_labels" };
             owner.AddChild(parent);
         }
+        int maxAddrLabels = EnvI("GOR_MAX_ADDR_LABELS", 500);
         foreach (OsmWay w in addrWays)
         {
-            if (placed >= 320) break;
+            if (placed >= maxAddrLabels) break;
             var g = w.Geometry;
             w.Tags.TryGetValue("addr:housenumber", out string hn);
             double[] pos;
@@ -3596,9 +3601,9 @@ public partial class Main : Node3D
                 OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Gable,
                     "gabled", false, 4, 20),
                 null);
-            CheckReason("rooflog: дырки → отклонение",
-                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Gable,
-                    "gabled", true, 4, 100),
+            CheckReason("rooflog: дырки (купол) → отклонение",
+                OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Dome,
+                    "dome", true, 8, 100),
                 "внутренние кольца (дырки)");
             CheckReason("rooflog: купол на треугольнике → меньше 4 вершин",
                 OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Dome,
@@ -3713,6 +3718,54 @@ public partial class Main : Node3D
                     new double[] { 10, 6 }, new double[] { 0, 10 },
                 }, "dome", 105);
         }
+
+        // Ф14.1–Ф14.4 (v0.62): CSS-цвета, крыши cone/plants/holes, tram+trolley_wire, маппинги
+        bool cssOk = BuildingSpec.TryParseColor("firebrick", out var cFb) && cFb.R > 0.65f &&
+                     BuildingSpec.TryParseColor("darksalmon", out _) &&
+                     BuildingSpec.TryParseColor("floralwhite", out _) &&
+                     BuildingSpec.TryParseColor("dimgray", out _);
+        CheckTag("Ф14.1: CSS/X11-цвета firebrick/darksalmon/floralwhite/dimgray распознаются",
+            cssOk ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var bCone = BuildingSpec.Parse(new Dictionary<string, string> { { "building", "tower" }, { "roof:shape", "cone" } }, Colors.White);
+        var bPlants = BuildingSpec.Parse(new Dictionary<string, string> { { "building", "yes" }, { "roof:shape", "plants" } }, Colors.White);
+        var bOneSide = BuildingSpec.Parse(new Dictionary<string, string> { { "building", "yes" }, { "roof:shape", "one_side_hipped" } }, Colors.White);
+        CheckTag("Ф14.2: roof:shape cone/plants/one_side_hipped распознаются, plants→grass",
+            (bCone.Shape == BuildingSpec.RoofShape.Cone &&
+             bPlants.Shape == BuildingSpec.RoofShape.Plants && bPlants.RoofMatKey == "grass" &&
+             bOneSide.Shape == BuildingSpec.RoofShape.Saltbox)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        CheckTag("Ф14.2: RoofFlatReason допускает скатные крыши на зданиях с внутренними дворами (holes)",
+            OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Hip, "hipped", true, 4, 200.0) == null &&
+            OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Dome, "dome", true, 8, 200.0) != null
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var rwTram = RailwaySpec.Parse(new Dictionary<string, string> { { "railway", "tram" } });
+        var rdRubber = RoadSpec.Parse(new Dictionary<string, string> { { "highway", "footway" }, { "surface", "rubber" } }, "footway");
+        CheckTag("Ф14.3/14.1: railway=tram → Kind.Tram (Lift 0.28 м), surface=rubber → tartan",
+            (rwTram.Kind == RailwaySpec.Kind.Tram && rwTram.ContactLine && rdRubber.SurfaceKey == "tartan")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var f14Osm = new OsmData();
+        f14Osm.Ways.Add(new OsmWay
+        {
+            Id = 96201,
+            Geometry = new[] { new[] { 46.7050, 38.2080 }, new[] { 46.7060, 38.2080 } },
+            Tags = new() { { "railway", "tram" } },
+        });
+        f14Osm.Ways.Add(new OsmWay
+        {
+            Id = 96202,
+            Geometry = new[] { new[] { 46.7050, 38.2085 }, new[] { 46.7060, 38.2085 } },
+            Tags = new() { { "highway", "secondary" }, { "trolley_wire", "yes" } },
+        });
+        f14Osm.Nodes.Add(new OsmNode { Id = 96203, Lat = 46.7052, Lon = 38.2080, Tags = new() { { "railway", "tram_crossing" } } });
+        f14Osm.Nodes.Add(new OsmNode { Id = 96204, Lat = 46.7054, Lon = 38.2085, Tags = new() { { "barrier", "swing_gate" } } });
+        var f14Res = OsmMeshBuilder.Build(f14Osm, awGrid, awFrame);
+        CheckTag("Ф14.1/14.3: Build строит tram + trolley_wire + tram_crossing + swing_gate",
+            (f14Res.RailwayCount == 1 && f14Res.RoadCount == 1 && f14Res.PoiCount >= 1 && f14Res.BarrierCount >= 1)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         return fails;
     }

@@ -1085,6 +1085,10 @@ void fragment() {
                         w.Tags.GetValueOrDefault("lit") is "yes" or "true" or "1")
                         EmitRoadLamps(run, rspec.FullWidth / 2f, grid,
                             barAcc, res);
+                    // Ф14.3: контактная сеть троллейбуса (trolley_wire=yes) на высоте 5.6 м
+                    if (!bridge &&
+                        w.Tags.GetValueOrDefault("trolley_wire") is "yes" or "true" or "1")
+                        EmitTrolleyWire(run, grid, barAcc);
                     if (!bridge)
                     {
                         // v0.29: гравийная обочина по краям улиц жилой
@@ -1597,11 +1601,13 @@ void fragment() {
                  // v0.60 (заявка №8): раздвижной шлагбаум, калитка,
                  // турникет входа, цепь на столбиках
                  nb == "sliding_beam" || nb == "wicket_gate" ||
-                 nb == "entrance" || nb == "chain");
+                 nb == "entrance" || nb == "chain" ||
+                 nb == "swing_gate" || nb == "sliding_gate");
             // v0.49 (Ф10.5): лежачие полицейские — точечные узлы на дорогах
             bool isCalming = n.Tags.TryGetValue("traffic_calming", out string tcN) &&
                 (tcN == "bump" || tcN == "hump" || tcN == "cushion" ||
-                 tcN == "table" || tcN == "chicane" || tcN == "dip");
+                 tcN == "table" || tcN == "chicane" || tcN == "dip" ||
+                 tcN == "rumble_strip");
             bool isManMade = n.Tags.TryGetValue("man_made", out string mmN) &&
                 (mmN == "mast" || mmN == "crane" || mmN == "column" ||
                  mmN == "flagpole" || mmN == "chimney" || mmN == "tower" ||
@@ -1643,7 +1649,8 @@ void fragment() {
                   rwN == "switch" || rwN == "milestone" || rwN == "stop" ||
                   rwN == "crossing" || rwN == "railway_crossing" ||
                   rwN == "station" ||
-                  rwN == "tram_stop" || rwN == "signal")) ||
+                  rwN == "tram_stop" || rwN == "signal" ||
+                  rwN == "tram_crossing" || rwN == "tram_level_crossing")) ||
                 (n.Tags.TryGetValue("advertising", out string adN) &&
                  (adN == "column" || adN == "totem" ||
                   adN == "billboard" || adN == "screen" ||
@@ -2548,21 +2555,16 @@ void fragment() {
         // way 447825212) прежде получали плоскую крышу.
         bool domeLike = spec.Shape is BuildingSpec.RoofShape.Dome
             or BuildingSpec.RoofShape.Pyramid
+            or BuildingSpec.RoofShape.Cone
             or BuildingSpec.RoofShape.Onion
             or BuildingSpec.RoofShape.Round;
-        bool roofable = domeLike
-            ? (holes == null || holes.Count == 0) && outer.Count >= 4 &&
-              // v0.58.0: порог 2 м² = мусорный порог здания. История:
-              // 30 (до v0.42.1) → 10 (v0.42.1, ротонда 1067655673) → 5
-              // (v0.57.3, главка 447441545 8.3 м²) → 2: главки 2.5–4.9 м²
-              // (Ейск ×32 в журнале [rooflog]) больше не отсекаются.
-              area >= 2
-              // v0.58.0: выпуклость больше не требуется ни для одной
-              // купольной формы — веер/полусфера на вогнутом кольце не
-              // самопересекаются (пирамида — v0.57.4; стадион
-              // way 468901539 — dome 8938 м², 55 вершин, получал плоский
-              // верх из-за IsConvexPoly).
-            : (holes == null || holes.Count == 0) && outer.Count >= 3;
+        bool hasHoles = holes != null && holes.Count > 0;
+        bool roofable = spec.Shape == BuildingSpec.RoofShape.Plants
+            ? outer.Count >= 3
+            : domeLike
+                ? !hasHoles && outer.Count >= 4 && area >= 2
+                // Ф14.2: скатные крыши строятся и на зданиях с внутренними дворами-колодцами
+                : outer.Count >= 3;
             // v0.58.0: скатные формы — любой простой контур от 3 вершин,
             // без порога 40 м² и требования 4 вершин: N-угольники (гейты
             // отсекали ×1099 в Ейске/Москве: 5–217 вершин) уходят в
@@ -2608,7 +2610,7 @@ void fragment() {
                          ? $" дырок={holes.Count}" : "") +
                      (flatReason != null ? $" причина='{flatReason}'" : ""));
         acc.SetMaterial("buildingroof/" + spec.RoofMatKey); // крыша (и плоская)
-        if (roofable && spec.Shape != BuildingSpec.RoofShape.Flat)
+        if (roofable && spec.Shape != BuildingSpec.RoofShape.Flat && spec.Shape != BuildingSpec.RoofShape.Plants)
         {
             if (System.Environment.GetEnvironmentVariable("GOR_TEST_ROOFS") == "1")
                 GD.Print($"[bld] shape={spec.Shape} topY={topY:F1} " +
@@ -2620,7 +2622,7 @@ void fragment() {
                 // вогнутые включительно) — генерализованный
                 // BuildPolygonRoof: полосы «карниз → колено → конёк».
                 case BuildingSpec.RoofShape.Gable:
-                    if (outer.Count == 4)
+                    if (!hasHoles && outer.Count == 4)
                         BuildGableRoof(outer, topY, spec, roofCol,
                             spec.WallColor, acc);
                     else
@@ -2628,7 +2630,7 @@ void fragment() {
                             roofCol, spec.WallColor, acc);
                     break;
                 case BuildingSpec.RoofShape.Hip:
-                    if (outer.Count == 4)
+                    if (!hasHoles && outer.Count == 4)
                         BuildHipRoof(outer, topY, spec, roofCol, acc);
                     else
                         BuildPolygonRoof(spec.Shape, outer, topY, spec,
@@ -2637,8 +2639,11 @@ void fragment() {
                 case BuildingSpec.RoofShape.Pyramid:
                     BuildPyramidRoof(outer, topY, spec, roofCol, acc);
                     break;
+                case BuildingSpec.RoofShape.Cone:
+                    BuildConeRoof(outer, topY, spec, roofCol, acc);
+                    break;
                 case BuildingSpec.RoofShape.Skillion:
-                    if (outer.Count == 4)
+                    if (!hasHoles && outer.Count == 4)
                         BuildSkillionRoof(outer, topY, spec, roofCol,
                             spec.WallColor, acc);
                     else
@@ -2649,14 +2654,14 @@ void fragment() {
                     BuildDomeRoof(outer, topY, spec, roofCol, acc);
                     break;
                 case BuildingSpec.RoofShape.HalfHipped:
-                    if (outer.Count == 4)
+                    if (!hasHoles && outer.Count == 4)
                         BuildHalfHippedRoof(outer, topY, spec, roofCol, acc);
                     else
                         BuildPolygonRoof(spec.Shape, outer, topY, spec,
                             roofCol, spec.WallColor, acc);
                     break;
                 case BuildingSpec.RoofShape.Gambrel:
-                    if (outer.Count == 4)
+                    if (!hasHoles && outer.Count == 4)
                         BuildGambrelRoof(outer, topY, spec, roofCol,
                             spec.WallColor, acc);
                     else
@@ -2664,7 +2669,7 @@ void fragment() {
                             roofCol, spec.WallColor, acc);
                     break;
                 case BuildingSpec.RoofShape.Mansard:
-                    if (outer.Count == 4)
+                    if (!hasHoles && outer.Count == 4)
                         BuildMansardRoof(outer, topY, spec, roofCol, acc);
                     else
                         BuildPolygonRoof(spec.Shape, outer, topY, spec,
@@ -2684,7 +2689,7 @@ void fragment() {
                     BuildOnionRoof(outer, topY, spec, roofCol, acc);
                     break;
                 case BuildingSpec.RoofShape.Saltbox:
-                    if (outer.Count == 4)
+                    if (!hasHoles && outer.Count == 4)
                         BuildSaltboxRoof(outer, topY, spec, roofCol,
                             spec.WallColor, acc);
                     else
@@ -2709,7 +2714,7 @@ void fragment() {
                 EmitFlatTris(tris, verts, topY, roofCol, acc);
             }
             // v0.22: труба + вент-блоки на плоских крышах
-            if (RoofPropsEnabled && area > 80 && height > 2.5f &&
+            if (RoofPropsEnabled && spec.Shape != BuildingSpec.RoofShape.Plants && area > 80 && height > 2.5f &&
                 (holes == null || holes.Count == 0))
                 AddRoofProps(acc, center, topY);
         }
@@ -2751,11 +2756,14 @@ void fragment() {
                    rawShape.Trim().ToLowerInvariant() != "flat"
                 ? $"неизвестное roof:shape '{rawShape}'"
                 : null; // плоская по умолчанию или задана тегом flat
+        if (shape == BuildingSpec.RoofShape.Plants)
+            return vertCount < 3 ? $"меньше 3 вершин ({vertCount})" : null;
         bool domeLike = shape is BuildingSpec.RoofShape.Dome
             or BuildingSpec.RoofShape.Pyramid
+            or BuildingSpec.RoofShape.Cone
             or BuildingSpec.RoofShape.Onion
             or BuildingSpec.RoofShape.Round;
-        if (hasHoles) return "внутренние кольца (дырки)";
+        if (domeLike && hasHoles) return "внутренние кольца (дырки)";
         if (domeLike)
         {
             if (vertCount < 4) return $"меньше 4 вершин ({vertCount})";
@@ -3438,6 +3446,51 @@ void fragment() {
             var b = new Vector3((float)pts[(i + 1) % pts.Count].X, topY,
                 (float)pts[(i + 1) % pts.Count].Z);
             acc.TriUpN(a, b, apex, roofCol);
+        }
+    }
+
+    /// <summary>Ф14.2: конусная крыша (roof:shape=cone — башни Кремля).</summary>
+    private static void BuildConeRoof(List<P2> pts, float topY,
+        BuildingSpec.Spec spec, Color roofCol, Acc acc)
+    {
+        double cx = 0, cz = 0;
+        foreach (var p in pts) { cx += p.X; cz += p.Z; }
+        cx /= pts.Count; cz /= pts.Count;
+
+        double span = 0;
+        for (int i = 0; i < pts.Count; i++)
+        {
+            double dx = pts[i].X - cx, dz = pts[i].Z - cz;
+            span += Math.Sqrt(dx * dx + dz * dz);
+        }
+        span /= pts.Count;
+
+        float coneH = BuildingSpec.ResolveRoofHeight(spec,
+            BuildingSpec.RoofShape.Pyramid, spec.Height, (float)span);
+        var apex = new Vector3((float)cx, topY + coneH, (float)cz);
+
+        int n = pts.Count;
+        if (n < 12)
+        {
+            const int segs = 16;
+            float r = (float)span;
+            for (int i = 0; i < segs; i++)
+            {
+                float a0 = MathF.Tau * i / segs;
+                float a1 = MathF.Tau * (i + 1) / segs;
+                var p0 = new Vector3((float)cx + MathF.Cos(a0) * r, topY, (float)cz + MathF.Sin(a0) * r);
+                var p1 = new Vector3((float)cx + MathF.Cos(a1) * r, topY, (float)cz + MathF.Sin(a1) * r);
+                acc.TriUpN(p0, p1, apex, roofCol);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
+            {
+                var a = new Vector3((float)pts[i].X, topY, (float)pts[i].Z);
+                var b = new Vector3((float)pts[(i + 1) % n].X, topY, (float)pts[(i + 1) % n].Z);
+                acc.TriUpN(a, b, apex, roofCol);
+            }
         }
     }
 
@@ -5491,31 +5544,54 @@ void fragment() {
         System.Environment.GetEnvironmentVariable("GOR_SLEEPER_BUDGET") is string sb
             && int.TryParse(sb, out int sbv) ? sbv : 17000;
 
+    /// <summary>Ф14.3: контактный провод трамвая/троллейбуса на высоте 5.6 м.</summary>
+    private static void EmitTrolleyWire(List<Vector3> pts, TerrainData grid, Acc acc)
+    {
+        if (pts == null || pts.Count < 2) return;
+        acc.SetMaterial(null);
+        var wireCol = new Color(0.18f, 0.19f, 0.22f);
+        const float wireH = 5.6f;
+        for (int i = 0; i < pts.Count - 1; i++)
+        {
+            var p0 = pts[i];
+            var p1 = pts[i + 1];
+            var a = new Vector3(p0.X, grid.SampleClamped(p0.X, p0.Z) + wireH, p0.Z);
+            var b = new Vector3(p1.X, grid.SampleClamped(p1.X, p1.Z) + wireH, p1.Z);
+            EmitBar(acc, a, b, 0.025f, wireCol);
+        }
+    }
+
     private static void BuildRailwayRun(List<Vector3> pts, RailwaySpec.Spec sp,
         TerrainData grid, Acc acc)
     {
         int m = pts.Count;
         if (m < 2) return;
+        bool tram = sp.Kind == RailwaySpec.Kind.Tram;
         float ballastLift = sp.Kind == RailwaySpec.Kind.Disused
             ? 0.40f : sp.Lift;
+        if (tram) acc.SetMaterial("roadsurface/sett");
         // v0.41 (заявка №5): активный балласт — фото-текстура без затемнения;
         // заброшка — прежний зелёно-бурый тон поверх dirt.
-        var ballastCol = sp.Kind == RailwaySpec.Kind.Disused
-            ? DisusedBallastColor : new Color(1f, 1f, 1f);
+        var ballastCol = tram
+            ? new Color(0.85f, 0.85f, 0.84f)
+            : sp.Kind == RailwaySpec.Kind.Disused
+                ? DisusedBallastColor : new Color(1f, 1f, 1f);
         BuildRailBand(pts, sp.BallastHalf, ballastCol, ballastLift, grid, acc);
+        if (tram) acc.SetMaterial(null);
         if (sp.Kind == RailwaySpec.Kind.Disused) return;   // рельсы сняты
 
         bool mini = sp.Kind == RailwaySpec.Kind.Miniature;
         float sleeperLen = mini ? 1.1f : 2.7f;     // длина шпалы поперёк пути
         float sleeperAlong = mini ? 0.14f : 0.26f; // толщина вдоль пути
-        float sleeperH = mini ? 0.05f : 0.12f;
-        float railH = mini ? 0.05f : 0.15f;
+        float sleeperH = tram ? 0f : (mini ? 0.05f : 0.12f);
+        float railH = tram ? 0.04f : (mini ? 0.05f : 0.15f);
         float step = mini ? 1.2f : 4.0f;           // шаг шпал (память сцены)
         float half = sp.Gauge / 2f;
         var sleeperCol = new Color(1f, 1f, 1f); // фото-шпалы, тон в текстуре
         var wireCol = new Color(0.20f, 0.21f, 0.23f);
 
-        // --- шпалы: коробки по накопленной длине пути ---
+        // --- шпалы: коробки по накопленной длине пути (у трамвая в мостовой шпал нет) ---
+        if (!tram) {
         acc.SetMaterial("rail/sleeper"); // v0.41: фото-шпалы
         float carry = step * 0.5f;   // первая шпала не на самом краю
         for (int i = 1; i < m; i++)
@@ -5537,6 +5613,7 @@ void fragment() {
             }
             carry = s - segLen;
             if (_sleeperBudget <= 0) break;
+        }
         }
         acc.SetMaterial(null);   // рельсы/опоры — чистый vertex color
 
@@ -6442,6 +6519,7 @@ void fragment() {
         var bar = acrossWay ? across : lineDir;
         switch (kind)
         {
+            case "swing_gate":
             case "gate":
                 // v0.39 (Ф7.3): ворота частного сектора из OBJ (створки
                 // профлист приоткрыты); калитка рядом у трети ворот
@@ -6472,6 +6550,7 @@ void fragment() {
                 break;
             case "lift_gate":
             case "sliding_beam":
+            case "sliding_gate":
                 // v0.40 (Ф8): шлагбаум из OBJ (стрела поднята 30°);
                 // фолбэк — столбы со стрелой
                 if (ObjLoader.Get("infra/lift_gate") != null)
@@ -8604,6 +8683,9 @@ void fragment() {
         ["xmas:feature\u0001tree"] = ("play/xmas_tree", 0),
         // v0.61 (заявка №9): партия city_props_v9
         ["railway\u0001tram_stop"] = ("infra/tram_stop", 2),
+        // Ф14.1: трамвайные переезды на существующих знаках
+        ["railway\u0001tram_crossing"] = ("infra/sign_ped", 2),
+        ["railway\u0001tram_level_crossing"] = ("infra/traffic_light", 2),
         ["railway\u0001signal"] = ("infra/railway_signal", 1),
         ["highway\u0001traffic_mirror"] = ("infra/traffic_mirror", 2),
         ["advertising\u0001poster_box"] = ("infra/poster_box", 2),

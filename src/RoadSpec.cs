@@ -77,7 +77,7 @@ internal static class RoadSpec
     {
         "asphalt" or "chipseal" => "asphalt",
         "paved" => "paved",                  // v0.21: своя текстура
-        "tartan" => "tartan",                // v0.52 (Заявка №7): тартан
+        "tartan" or "rubber" => "tartan",      // v0.52/v0.62: тартан и резиновое покрытие
         "concrete" => "concrete",
         "concrete:plates" or "concrete:lanes" => "concrete_plates",
         "paving_stones" or "bricks" or "brick" or "tiles" => "paving",
@@ -86,7 +86,7 @@ internal static class RoadSpec
         "cobblestone" or "unhewn_cobblestone" => "cobblestone",
         "sett" => "sett",                    // v0.21: отдельный сетт
         "wood" or "timber" or "woodchips" => "wood",       // настилы (Ф4.3)
-        "metal" or "metal_grating" => "metal",             // плиты (Ф4.3)
+        "metal" or "metal_grating" or "metal_grid" => "metal", // плиты (Ф4.3/Ф14.1)
         "gravel" => "gravel",
         // v0.21: дробление обобщённых ведёр на свои текстуры (ASSETS.md)
         "fine_gravel" => "fine_gravel",
@@ -130,6 +130,8 @@ internal static class RoadSpec
         ["bricks"] = new(0.56f, 0.38f, 0.32f),
         ["brick"] = new(0.56f, 0.38f, 0.32f),
         ["tartan"] = new(0.68f, 0.28f, 0.22f),
+        ["rubber"] = new(0.62f, 0.30f, 0.26f),
+        ["metal_grid"] = new(0.55f, 0.58f, 0.62f),
     };
 
     private static readonly HashSet<string> Vehicular = new()

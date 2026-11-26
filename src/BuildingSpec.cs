@@ -23,7 +23,7 @@ internal static class BuildingSpec
 {
     public enum RoofShape
     {
-        Flat, Gable, Hip, Pyramid, Skillion, Dome,
+        Flat, Gable, Hip, Pyramid, Cone, Skillion, Dome, Plants,
         HalfHipped, Gambrel, Mansard, Round, Onion, Saltbox,
     }
 
@@ -88,6 +88,43 @@ internal static class BuildingSpec
             ["white"] = (245, 245, 245), ["ivory"] = (255, 255, 240),
             ["silver"] = (192, 192, 192), ["grey"] = (128, 128, 128),
             ["gray"] = (128, 128, 128), ["lightgrey"] = (211, 211, 211),
+            // Ф14.1: расширенная палитра CSS/X11 из Красной площади, Казани и Минска
+            ["firebrick"] = (178, 34, 34), ["darksalmon"] = (233, 150, 122),
+            ["floralwhite"] = (255, 250, 240), ["palegoldenrod"] = (238, 232, 170),
+            ["burlywood"] = (222, 184, 135), ["palegreen"] = (152, 251, 152),
+            ["lemonchiffon"] = (255, 250, 205), ["darkseagreen"] = (143, 188, 143),
+            ["lightcyan"] = (224, 255, 255), ["cornsilk"] = (255, 248, 220),
+            ["lightcoral"] = (240, 128, 128), ["linen"] = (250, 240, 230),
+            ["dimgray"] = (105, 105, 105), ["dimgrey"] = (105, 105, 105),
+            ["darkslategrey"] = (47, 79, 79), ["darkslategray"] = (47, 79, 79),
+            ["seagreen"] = (46, 139, 87), ["aquamarine"] = (127, 255, 212),
+            ["slategray"] = (112, 128, 144), ["slategrey"] = (112, 128, 144),
+            ["lightslategray"] = (119, 136, 153), ["lightslategrey"] = (119, 136, 153),
+            ["darkgray"] = (169, 169, 169), ["darkgrey"] = (169, 169, 169),
+            ["gainsboro"] = (220, 220, 220), ["whitesmoke"] = (245, 245, 245),
+            ["snow"] = (255, 250, 250), ["honeydew"] = (240, 255, 240),
+            ["mintcream"] = (245, 255, 250), ["azure"] = (240, 255, 255),
+            ["aliceblue"] = (240, 248, 255), ["ghostwhite"] = (248, 248, 255),
+            ["seashell"] = (255, 245, 238), ["oldlace"] = (253, 245, 230),
+            ["antiquewhite"] = (250, 235, 215), ["bisque"] = (255, 228, 196),
+            ["blanchedalmond"] = (255, 235, 205), ["navajowhite"] = (255, 222, 173),
+            ["moccasin"] = (255, 228, 181), ["papayawhip"] = (255, 239, 213),
+            ["mistyrose"] = (255, 228, 225), ["lavender"] = (230, 230, 250),
+            ["lavenderblush"] = (255, 240, 245), ["thistle"] = (216, 191, 216),
+            ["darkkhaki"] = (189, 183, 107), ["yellowgreen"] = (154, 205, 50),
+            ["darkolivegreen"] = (85, 107, 47), ["forestgreen"] = (34, 139, 34),
+            ["limegreen"] = (50, 205, 50), ["springgreen"] = (0, 255, 127),
+            ["mediumaquamarine"] = (102, 205, 170), ["lightseagreen"] = (32, 178, 170),
+            ["darkturquoise"] = (0, 206, 209), ["deepskyblue"] = (0, 191, 255),
+            ["dodgerblue"] = (30, 144, 255), ["cornflowerblue"] = (100, 149, 237),
+            ["royalblue"] = (65, 105, 225), ["mediumblue"] = (0, 0, 205),
+            ["slateblue"] = (106, 90, 205), ["darkslateblue"] = (72, 61, 139),
+            ["midnightblue"] = (25, 25, 112), ["peru"] = (205, 133, 63),
+            ["sandybrown"] = (244, 164, 96), ["rosybrown"] = (188, 143, 143),
+            ["indianred"] = (205, 92, 92), ["crimson"] = (220, 20, 60),
+            ["tomato"] = (255, 99, 71), ["darkorange"] = (255, 140, 0),
+            ["goldenrod"] = (218, 165, 32), ["darkgoldenrod"] = (184, 134, 11),
+            ["olivedrab"] = (107, 142, 35), ["saddlebrown"] = (139, 69, 19),
             ["lightgray"] = (211, 211, 211), ["darkgrey"] = (105, 105, 105),
             ["darkgray"] = (105, 105, 105), ["black"] = (30, 30, 30),
             ["sand"] = (219, 205, 160), ["lavender"] = (200, 190, 230),
@@ -379,7 +416,12 @@ internal static class BuildingSpec
 
         // Дефолт текстуры крыши — по итоговой форме (flat → рубероид,
         // купола → фальц); roof:material, если задан, уже применился выше.
-        if (!roofMatExplicit)
+        if (sp.Shape == RoofShape.Plants)
+        {
+            if (!roofMatExplicit) sp.RoofMatKey = "grass";
+            sp.RoofColor ??= new Color(0.32f, 0.50f, 0.24f);
+        }
+        else if (!roofMatExplicit)
             sp.RoofMatKey = RoofDefaultTexKey(sp.Shape);
 
         return sp;
@@ -438,7 +480,8 @@ internal static class BuildingSpec
     public static string RoofDefaultTexKey(RoofShape s) => s switch
     {
         RoofShape.Flat => "tar_paper",       // v0.21: фактура вместо цвета
-        RoofShape.Dome or RoofShape.Onion or RoofShape.Round => "metal_seam",
+        RoofShape.Dome or RoofShape.Onion or RoofShape.Round or RoofShape.Cone => "metal_seam",
+        RoofShape.Plants => "grass",
         _ => "tile",
     };
 
@@ -457,13 +500,16 @@ internal static class BuildingSpec
             // Сергиева Посада, 4 шт) — по силуэту ближе всего полуцилиндр.
             "round_skillion" or "zakomar" or "zacomara" => RoofShape.Round,
             "onion" => RoofShape.Onion,
-            "saltbox" or "catslide" or "crosspitched" => RoofShape.Saltbox,
+            "saltbox" or "catslide" or "crosspitched" or "one_side_hipped"
+                or "one_sided_hipped" => RoofShape.Saltbox,
             "hipped" or "hipped2" or "side_hipped" => RoofShape.Hip,
             "gabled" or "cross_gabled" => RoofShape.Gable,
             // v0.58.0: apse_gabled — апсида с двускатной крышей (Москва,
             // 6 шт в журнале [rooflog]) — по силуэту двускатная.
             "apse_gabled" => RoofShape.Gable,
             "pyramidal" or "pyramid" => RoofShape.Pyramid,
+            "cone" or "conical" => RoofShape.Cone,
+            "plants" or "green" => RoofShape.Plants,
             "skillion" or "flat_slope" or "shed" => RoofShape.Skillion,
             "dome" or "round" or "onion" or "halfonion" or "salient"
                 or "quatrefoil" or "funnel" => RoofShape.Dome,

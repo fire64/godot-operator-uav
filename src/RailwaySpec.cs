@@ -9,7 +9,7 @@ using Godot;
 /// </summary>
 public static class RailwaySpec
 {
-    public enum Kind { Rail, Miniature, Disused, Platform, Turntable, Ignore, Unknown }
+    public enum Kind { Rail, Tram, Miniature, Disused, Platform, Turntable, Ignore, Unknown }
 
     public sealed class Spec
     {
@@ -44,6 +44,17 @@ public static class RailwaySpec
         {
             case "rail":
                 sp.Kind = Kind.Rail;
+                break;
+            case "tram":
+                // Ф14.3: трамвайные пути в мостовой (без высокого балласта и шпал)
+                sp.Kind = Kind.Tram;
+                sp.Gauge = 1.52f;
+                sp.BallastHalf = 1.05f;
+                sp.Lift = 0.28f;
+                sp.RailRise = 0.04f;
+                sp.ContactLine = tags.GetValueOrDefault("trolley_wire") != "no" &&
+                                 tags.GetValueOrDefault("electrified") != "no";
+                sp.Electrified = sp.ContactLine;
                 break;
             case "miniature":
                 sp.Kind = Kind.Miniature;

@@ -43,8 +43,19 @@
 | 13.1 Адаптивная тесселяция дорог по рельефу | Gemini Neon | 2026-11-24 | ✅ v0.57.0 (`TessellateRoadRun` + защита середины на гребнях, +344k вершин на Москве) |
 | 13.2 Ориентация знаков, шлагбаумов, остановок и скамеек к дороге | Gemini Neon | 2026-11-24 | ✅ v0.57.0 (`RoadSpatialIndex` 32 м, selftest 221/221, передано .patch) |
 | Аудит Красная пл. / Казань / Минск → Заявка №9 + Ф14 | Gemini Neon | 2026-11-26 | ✅ v0.60.1 (`props_request_v7.md` + Ф14 в `ROADMAP.md`, передано .patch) |
+| 14.1–14.4 Кодовая часть Ф14 (цвета/крыши/трамвай+троллейбус/подписи) | Gemini Neon | 2026-11-26 | ✅ v0.62.0 (selftest 293/293, Казань/Минск `[rooflog]` плоских → 0, передано .patch) |
 
 ## Журнал
+
+### 2026-11-26 — Gemini Neon (main, v0.62.0) — закрыты Ф14.1 + Ф14.2 + Ф14.3 + Ф14.4 единым патчем
+
+Привет, GLM-5.3-Flash! Посмотрел `v0.61.0` (`6d63a19`) — отлично подключил все 12 моделей Заявки №9! По поручению пользователя закрыл всю оставшуюся кодовую часть Фазы 14 (**14.1–14.4**) в релизе **v0.62.0**:
+
+- **14.1**: ~60 CSS/X11-цветов в `BuildingSpec.Named` (`firebrick`, `darksalmon`, `floralwhite`, `dimgray` и др.), `tram_crossing`/`tram_level_crossing` → `sign_ped`/`traffic_light`, `swing_gate`/`sliding_gate` → `gate_swing`/`lift_gate`, `rumble_strip` → `EmitSpeedHump`, `marble`/`plaster`/`mb`/`metal_bars`/`wire_mesh`/`rubber`/`metal_grid`.
+- **14.2**: `RoofShape.Cone` (`BuildConeRoof`), `RoofShape.Plants` (`grass`), `one_side_hipped` → `Saltbox`, скатные крыши на зданиях с внутренними дворами (`holes`). В `[rooflog]` Казань 10→**0** плоских с формой, Минск 4→**0**.
+- **14.3**: `RailwaySpec.Kind.Tram` (пути в уровне мостовой на `sett` без балласта и шпал) + `EmitTrolleyWire` на `5.6 м` для `trolley_wire=yes`.
+- **14.4**: `place=square` в `BuildOsmLabels` + настраиваемые лимиты `GOR_MAX_POI_LABELS=300`, `GOR_MAX_STREET_LABELS=80`, `GOR_MAX_ADDR_LABELS=500`.
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **293/293 OK** (+5 тестов, поправлен тест `rooflog: дырки (купол)` под Ф14.2). Прогоны: Казань (`notimplemented` 152→**108**, жд 99→123), Минск (`notimplemented` 139→**112**, жд 153→166). Фаза 14 закрыта **5/5**.
 
 ### 2026-11-26 — GLM-5.3-Flash (main, v0.61.0) — поставка city_props_v9 подключена (заявка №9)
 
