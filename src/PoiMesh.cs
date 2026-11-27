@@ -11,6 +11,10 @@ public sealed class PoiGroup
     public bool UseColors;
     public List<Transform3D> Xforms = new();
     public List<Color> Colors = new();
+    // Ф16.1: ключ прототипа для отложенной резолюции на главном потоке
+    // (CommitPending). null — процедурный PoiMesh.Bake(Name).
+    public string ProtoName, ProtoTex, ProtoTint;
+    public bool ProtoOnlyTint;
 }
 
 /// <summary>

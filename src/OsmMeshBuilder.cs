@@ -52,6 +52,21 @@ public static class OsmMeshBuilder
         public int HumpSkipped;                  // v0.49 (Ф10.5): скипнуто (узел не на дороге)
         public int CanopyCount, PedAreaCount;
         public List<ChunkOut> BuildingChunks, RoadChunks, BarrierChunks;
+        // Ф16.1: отложенные буферы (GOR_ASYNC_TILE=1) — геометрия собирается
+        // в фоновом потоке как чистый C#; ArrayMesh/материалы/POI-прототипы
+        // создаёт CommitPending на главном потоке (Godot-объекты из фона
+        // создавать нельзя).
+        public List<SurfBuf> DefBuildings, DefRoads, DefWater, DefWaterPlain,
+            DefLanduse, DefBarriers;
+        public List<SurfBuf> DefBuildingsPick, DefRoadsPick, DefBarriersPick;
+        public List<ChunkBufOut> DefBuildingChunks, DefRoadChunks, DefBarrierChunks;
+        /// <summary>Есть незакоммиченные отложенные буферы (до CommitPending).</summary>
+        public bool HasDeferredBufs =>
+            DefBuildings != null || DefRoads != null || DefWater != null ||
+            DefWaterPlain != null || DefLanduse != null || DefBarriers != null ||
+            DefBuildingsPick != null || DefRoadsPick != null ||
+            DefBarriersPick != null || DefBuildingChunks != null ||
+            DefRoadChunks != null || DefBarrierChunks != null;
         public int PowerPoleCount, PowerSpanCount;
         public List<Vector3> LampHeads = new();   // головки фонарей (Ф5.3)
         public List<Vector3> ChimneyTops = new(); // верха труб (v0.36: дым)
@@ -645,6 +660,282 @@ void fragment() {
         public ArrayMesh Mesh;
         public Vector3 Center;
         public float RangeEnd;
+        // Ф16.1: исходные буферы (deferred-коммит) — для кеша v3
+        public List<SurfBuf> Bufs;
+    }
+
+    // ------------------------------------------------------------------
+    // Ф16.1: отложенный билд (GOR_ASYNC_TILE) — фон без Godot-объектов
+    // ------------------------------------------------------------------
+
+    /// <summary>Данные одной поверхности: чистый C# (массивы), безопасно
+    /// создаётся в фоновом потоке. Mat=null — без материала (vertex-color,
+    /// пикерные меши); "_plain" — PlainMat(); иначе LoadSurfaceMat(mat).</summary>
+    public sealed class SurfBuf
+    {
+        public string Mat;
+        public Vector3[] V, N;
+        public Color[] C;
+        public Vector2[] Uv;
+    }
+
+    /// <summary>Чанк (Ф5.1) в отложенном виде: поверхности + центр/радиус.</summary>
+    public sealed class ChunkBufOut
+    {
+        public List<SurfBuf> Surfs = new();
+        public Vector3 Center;
+        public float RangeEnd;
+    }
+
+    private static bool _deferred;
+
+    /// <summary>Единый буфер без per-material сплита — пикерные меши и
+    /// landuse (аналог Acc.Commit).</summary>
+    private static List<SurfBuf> CommitPlainBufs(Acc acc)
+    {
+        if (acc.V.Count == 0) return null;
+        var buf = new SurfBuf
+        {
+            Mat = null,
+            V = acc.V.ToArray(),
+            N = acc.N.ToArray(),
+            C = acc.C.Count == acc.V.Count ? acc.C.ToArray() : null,
+        };
+        return new List<SurfBuf> { buf };
+    }
+
+    /// <summary>Per-material буферы (аналог CommitTextured без ArrayMesh).</summary>
+    private static List<SurfBuf> CommitTexturedBufs(Acc acc)
+    {
+        var bufs = acc.MatBuffers();
+        var list = new List<SurfBuf>(bufs.Count);
+        foreach (var kv in bufs)
+        {
+            if (kv.Value.V.Count == 0) continue;
+            list.Add(new SurfBuf
+            {
+                Mat = kv.Key,
+                V = kv.Value.V.ToArray(),
+                N = kv.Value.N.ToArray(),
+                C = kv.Value.C.ToArray(),
+                Uv = kv.Value.Uv.Count == kv.Value.V.Count
+                    ? kv.Value.Uv.ToArray() : null,
+            });
+        }
+        return list;
+    }
+
+    /// <summary>Чанковый коммит в отложенном виде (аналог CommitChunked):
+    /// та же сетка 8×8 и формула RangeEnd, но без создания ArrayMesh.</summary>
+    private static List<ChunkBufOut> CommitChunkedBufs(Acc acc, float extent)
+    {
+        var bufs = acc.MatBuffers();
+        if (bufs.Count == 0) return null;
+        int grid = 8;
+        float cell = extent / grid;
+        var cells = new Dictionary<(int, int, bool), List<ChunkBuf>>();
+        foreach (var kv in bufs)
+        {
+            if (kv.Value.V.Count == 0) continue;
+            var V = kv.Value.V;
+            var N = kv.Value.N;
+            var C = kv.Value.C;
+            var UV = kv.Value.Uv;
+            bool win = kv.Key.StartsWith("buildingwindow");
+            for (int t = 0; t + 2 < V.Count; t += 3)
+            {
+                var cen = (V[t] + V[t + 1] + V[t + 2]) / 3f;
+                int cx = Math.Clamp((int)(cen.X / cell), 0, grid - 1);
+                int cz = Math.Clamp((int)(cen.Z / cell), 0, grid - 1);
+                if (!cells.TryGetValue((cx, cz, win), out var mats))
+                    cells[(cx, cz, win)] = mats = new List<ChunkBuf>();
+                var buf = mats.Find(m => m.Mat == kv.Key);
+                if (buf == null)
+                {
+                    buf = new ChunkBuf { Mat = kv.Key };
+                    mats.Add(buf);
+                }
+                for (int k = 0; k < 3; k++)
+                {
+                    buf.V.Add(V[t + k]);
+                    buf.N.Add(N[t + k]);
+                    buf.C.Add(C[t + k]);
+                    if (UV.Count == V.Count) buf.Uv.Add(UV[t + k]);
+                }
+            }
+        }
+        var sceneCen = new Vector3(extent / 2f, 0, extent / 2f);
+        float diag = cell * 1.4142f;
+        var list = new List<ChunkBufOut>();
+        foreach (var kv in cells)
+        {
+            var outBuf = new ChunkBufOut
+            {
+                Center = new Vector3((kv.Key.Item1 + 0.5f) * cell, 0,
+                    (kv.Key.Item2 + 0.5f) * cell),
+            };
+            // v0.35 (Ф7.6): оконные чанки скрываются дальше 800 м
+            float range = outBuf.Center.DistanceTo(sceneCen) + diag + 250f;
+            if (kv.Key.Item3) range = MathF.Min(range, 800f);
+            outBuf.RangeEnd = range;
+            foreach (var buf in kv.Value)
+            {
+                if (buf.V.Count == 0) continue;
+                outBuf.Surfs.Add(new SurfBuf
+                {
+                    Mat = buf.Mat,
+                    V = buf.V.ToArray(),
+                    N = buf.N.ToArray(),
+                    C = buf.C.ToArray(),
+                    Uv = buf.Uv.Count == buf.V.Count ? buf.Uv.ToArray() : null,
+                });
+            }
+            if (outBuf.Surfs.Count > 0) list.Add(outBuf);
+        }
+        return list.Count > 0 ? list : null;
+    }
+
+    /// <summary>ArrayMesh из буферов поверхностей — ТОЛЬКО главный поток
+    /// (материалы: null → без материала, "_plain" → PlainMat(), иначе
+    /// LoadSurfaceMat). Используется CommitPending и загрузкой кеша v3.</summary>
+    internal static ArrayMesh MeshFromSurfs(List<SurfBuf> bufs)
+    {
+        if (bufs == null || bufs.Count == 0) return null;
+        var mesh = new ArrayMesh();
+        foreach (var b in bufs)
+        {
+            var arrays = new Godot.Collections.Array();
+            arrays.Resize((int)Mesh.ArrayType.Max);
+            arrays[(int)Mesh.ArrayType.Vertex] = b.V;
+            arrays[(int)Mesh.ArrayType.Normal] = b.N;
+            if (b.C != null && b.C.Length == b.V.Length)
+                arrays[(int)Mesh.ArrayType.Color] = b.C;
+            if (b.Uv != null && b.Uv.Length == b.V.Length)
+                arrays[(int)Mesh.ArrayType.TexUV] = b.Uv;
+            int idx = mesh.GetSurfaceCount();
+            mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+            if (b.Mat != null)
+                mesh.SurfaceSetMaterial(idx, b.Mat == "_plain"
+                    ? PlainMat() : LoadSurfaceMat(b.Mat));
+        }
+        return mesh.GetSurfaceCount() > 0 ? mesh : null;
+    }
+
+    private static List<ChunkOut> ChunksFromBufs(List<ChunkBufOut> bufChunks)
+    {
+        if (bufChunks == null) return null;
+        var list = new List<ChunkOut>(bufChunks.Count);
+        foreach (var cb in bufChunks)
+        {
+            var mesh = MeshFromSurfs(cb.Surfs);
+            if (mesh == null) continue;
+            list.Add(new ChunkOut
+            {
+                Mesh = mesh,
+                Center = cb.Center,
+                RangeEnd = cb.RangeEnd,
+                Bufs = cb.Surfs,
+            });
+        }
+        return list.Count > 0 ? list : null;
+    }
+
+    /// <summary>
+    /// Ф16.1: коммит отложенных буферов на главном потоке — ArrayMesh,
+    /// материалы и POI-прототипы (Godot-объекты нельзя создавать из
+    /// фонового потока). Вызывается до первого потребления Result
+    /// (узлы/пикер/сохранение кеша). После коммита буферы остаются в res
+    /// для сохранения кеша v3 — освобождает DropDeferredBufs.
+    /// </summary>
+    internal static void CommitPending(Result res)
+    {
+        if (res == null || !res.HasDeferredBufs) return;
+        res.BuildingsPick = MeshFromSurfs(res.DefBuildingsPick);
+        res.RoadsPick = MeshFromSurfs(res.DefRoadsPick);
+        res.BarriersPick = MeshFromSurfs(res.DefBarriersPick);
+        if (res.DefBuildingChunks != null)
+            res.BuildingChunks = ChunksFromBufs(res.DefBuildingChunks);
+        if (res.DefRoadChunks != null)
+            res.RoadChunks = ChunksFromBufs(res.DefRoadChunks);
+        if (res.DefBarrierChunks != null)
+            res.BarrierChunks = ChunksFromBufs(res.DefBarrierChunks);
+        res.Buildings = res.DefBuildings != null
+            ? (MeshFromSurfs(res.DefBuildings) ?? res.BuildingsPick) : null;
+        res.Roads = res.DefRoads != null
+            ? (MeshFromSurfs(res.DefRoads) ?? res.RoadsPick) : null;
+        res.Water = MeshFromSurfs(res.DefWater) ??
+            MeshFromSurfs(res.DefWaterPlain);
+        res.Landuse = MeshFromSurfs(res.DefLanduse);
+        res.Barriers = res.DefBarriers != null
+            ? (MeshFromSurfs(res.DefBarriers) ?? res.BarriersPick) : null;
+        // POI-прототипы: процедурные (PoiMesh.Bake) и OBJ (кеш ArrayMesh).
+        foreach (var g in res.Poi)
+            if (g.Mesh == null)
+                g.Mesh = g.ProtoName == null
+                    ? PoiMesh.Bake(g.Name)
+                    : GetOrBuildObjArrayMesh(g.ProtoName, g.ProtoTex,
+                        g.ProtoTint, g.ProtoOnlyTint);
+    }
+
+    /// <summary>Освободить отложенные буферы (после монтирования нод и
+    /// сохранения кеша) — экономия ~двойного объёма массивов тайла.</summary>
+    public static void DropDeferredBufs(Result res)
+    {
+        if (res == null) return;
+        res.DefBuildings = res.DefRoads = res.DefWater = null;
+        res.DefWaterPlain = res.DefLanduse = res.DefBarriers = null;
+        res.DefBuildingsPick = res.DefRoadsPick = res.DefBarriersPick = null;
+        res.DefBuildingChunks = res.DefRoadChunks = res.DefBarrierChunks = null;
+    }
+
+    /// <summary>Дескриптор прототипа OBJ-пропа. В отложенном билде ArrayMesh
+    /// не создаётся (нельзя из фона) — хранится ключ для CommitPending и
+    /// AABB из сырых вершин ObjLoader (равен ArrayMesh.GetAabb).</summary>
+    internal sealed class PoiProto
+    {
+        public ArrayMesh Mesh;   // null в отложенном билде
+        public Aabb Box;
+        public string Name, Tex, Tint;
+        public bool OnlyTint;
+        public bool Empty => Mesh == null && Box.Size.LengthSquared() <= 0f;
+    }
+
+    internal static PoiProto GetOrBuildObjProto(string name,
+        string texOverride = null, string tintMat = null, bool onlyTint = false)
+    {
+        var proto = new PoiProto
+        {
+            Name = name, Tex = texOverride, Tint = tintMat, OnlyTint = onlyTint,
+        };
+        if (!_deferred)
+        {
+            proto.Mesh = GetOrBuildObjArrayMesh(name, texOverride, tintMat, onlyTint);
+            if (proto.Mesh != null) proto.Box = proto.Mesh.GetAabb();
+            return proto;
+        }
+        var obj = ObjLoader.Get(name);
+        if (obj == null) return proto;
+        // Фильтр групп — как в GetOrBuildObjArrayMesh (tint-логика).
+        var mn = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+        var mx = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+        bool have = false;
+        foreach (var g in obj.Groups)
+        {
+            if (tintMat != null && onlyTint != (g.Mat == tintMat)) continue;
+            if (g.V.Count == 0) continue;
+            have = true;
+            foreach (var v in g.V)
+            {
+                if (v.X < mn.X) mn.X = v.X;
+                if (v.Y < mn.Y) mn.Y = v.Y;
+                if (v.Z < mn.Z) mn.Z = v.Z;
+                if (v.X > mx.X) mx.X = v.X;
+                if (v.Y > mx.Y) mx.Y = v.Y;
+                if (v.Z > mx.Z) mx.Z = v.Z;
+            }
+        }
+        if (have) proto.Box = new Aabb(mn, mx - mn);
+        return proto;
     }
 
     /// <summary>Чанковый коммит (Ф5.1): разбивает текстурированный Acc на
@@ -1085,11 +1376,13 @@ void fragment() {
         return (dropWays.Count, dropRels.Count);
     }
 
-    public static Result Build(OsmData osm, TerrainData grid, OsmGeoFrame frame)
+    public static Result Build(OsmData osm, TerrainData grid, OsmGeoFrame frame,
+        bool defer = false)
     {
         PlinthSegs = 0; LitWins = 0; PhotoWins = 0; FoamSegs = 0; ShopfrontWins = 0;
         var res = new Result();
         _activeRes = res;
+        _deferred = defer;
         try
         {
             return BuildCore(osm, grid, frame, res);
@@ -1097,6 +1390,7 @@ void fragment() {
         finally
         {
             _activeRes = null;
+            _deferred = false;
         }
     }
 
@@ -2176,33 +2470,63 @@ void fragment() {
             if (anyBuilt) res.MultipolygonCount++;
         }
 
-        // v0.40: пикерные меши — только при включённом пикере
-        // (GOR_PICK=0 экономит ~0.13 ГБ копий позиций/нормалей)
-        res.BuildingsPick = CollectPicks
-            ? bAcc.Commit() : null;   // единый буфер для пикера
-        res.RoadsPick = CollectPicks ? rAcc.Commit() : null;
-        // v0.27 (Ф9.3): провода — OSM power=line + процедурные уличные
-        // линии вдоль дорог жилой зоны (в OSM Ейска низковольтных нет)
-        BuildPowerLines(osm, frame, extent, grid, barAcc, res);
-        res.BarriersPick = CollectPicks ? barAcc.Commit() : null;
-        // Ф5.1: крупные категории — чанковый коммит (отсечение чанков);
-        // Ф5.4: чанковая категория НЕ дублирует единый меш (пик памяти).
-        bool chunkB = bAcc.VertCount > 150000;
-        bool chunkR = rAcc.VertCount > 150000;
-        bool chunkBar = barAcc.VertCount > 150000;
+        if (_deferred)
+        {
+            // Ф16.1: фоновый билд — только чистые C#-буферы (без Godot-объектов);
+            // ArrayMesh/материалы/прототипы POI собирает CommitPending на главном.
+            res.DefBuildingsPick = CollectPicks ? CommitPlainBufs(bAcc) : null;
+            res.DefRoadsPick = CollectPicks ? CommitPlainBufs(rAcc) : null;
+            // v0.27 (Ф9.3): провода — до коммита barAcc (как в sync-пути)
+            BuildPowerLines(osm, frame, extent, grid, barAcc, res);
+            res.DefBarriersPick = CollectPicks ? CommitPlainBufs(barAcc) : null;
+            bool chunkB = bAcc.VertCount > 150000;
+            bool chunkR = rAcc.VertCount > 150000;
+            bool chunkBar = barAcc.VertCount > 150000;
+            if (chunkB) res.DefBuildingChunks = CommitChunkedBufs(bAcc, extent);
+            if (chunkR) res.DefRoadChunks = CommitChunkedBufs(rAcc, extent);
+            if (chunkBar) res.DefBarrierChunks = CommitChunkedBufs(barAcc, extent);
+            res.DefBuildings = chunkB ? null : CommitTexturedBufs(bAcc);
+            res.DefRoads = chunkR ? null : CommitTexturedBufs(rAcc);
+            res.DefWater = CommitTexturedBufs(wAcc);
+            if (res.DefWater is { Count: 0 })
+            {
+                // фолбэк как в sync-пути: CommitTextured(wAcc) ?? wAcc.Commit()
+                res.DefWater = null;
+                res.DefWaterPlain = CommitPlainBufs(wAcc);
+            }
+            res.DefLanduse = CommitPlainBufs(lAcc);
+            res.DefBarriers = chunkBar ? null : CommitTexturedBufs(barAcc);
+        }
+        else
+        {
+            // v0.40: пикерные меши — только при включённом пикере
+            // (GOR_PICK=0 экономит ~0.13 ГБ копий позиций/нормалей)
+            res.BuildingsPick = CollectPicks
+                ? bAcc.Commit() : null;   // единый буфер для пикера
+            res.RoadsPick = CollectPicks ? rAcc.Commit() : null;
+            // v0.27 (Ф9.3): провода — OSM power=line + процедурные уличные
+            // линии вдоль дорог жилой зоны (в OSM Ейска низковольтных нет)
+            BuildPowerLines(osm, frame, extent, grid, barAcc, res);
+            res.BarriersPick = CollectPicks ? barAcc.Commit() : null;
+            // Ф5.1: крупные категории — чанковый коммит (отсечение чанков);
+            // Ф5.4: чанковая категория НЕ дублирует единый меш (пик памяти).
+            bool chunkB = bAcc.VertCount > 150000;
+            bool chunkR = rAcc.VertCount > 150000;
+            bool chunkBar = barAcc.VertCount > 150000;
+            if (chunkB) res.BuildingChunks = CommitChunked(bAcc, extent);
+            if (chunkR) res.RoadChunks = CommitChunked(rAcc, extent);
+            if (chunkBar) res.BarrierChunks = CommitChunked(barAcc, extent);
+            res.Buildings = chunkB ? null : (CommitTextured(bAcc) ?? res.BuildingsPick);
+            res.Roads = chunkR ? null : (CommitTextured(rAcc) ?? res.RoadsPick);
+            res.Water = CommitTextured(wAcc) ?? wAcc.Commit();
+            res.Landuse = lAcc.Commit();
+            res.Barriers = chunkBar ? null : (CommitTextured(barAcc) ?? res.BarriersPick);
+        }
         // v0.40: диагностика памяти acc (пресайз vs удвоения)
         System.Console.WriteLine(
             $"[dbg] accs: bld={bAcc.VertCount} roads={rAcc.VertCount} " +
             $"bar={barAcc.VertCount} water={wAcc.VertCount} " +
             $"land={lAcc.VertCount}");
-        if (chunkB) res.BuildingChunks = CommitChunked(bAcc, extent);
-        if (chunkR) res.RoadChunks = CommitChunked(rAcc, extent);
-        if (chunkBar) res.BarrierChunks = CommitChunked(barAcc, extent);
-        res.Buildings = chunkB ? null : (CommitTextured(bAcc) ?? res.BuildingsPick);
-        res.Roads = chunkR ? null : (CommitTextured(rAcc) ?? res.RoadsPick);
-        res.Water = CommitTextured(wAcc) ?? wAcc.Commit();
-        res.Landuse = lAcc.Commit();
-        res.Barriers = chunkBar ? null : (CommitTextured(barAcc) ?? res.BarriersPick);
         res.Vertices = bAcc.VertCount + rAcc.VertCount + wAcc.VertCount +
             lAcc.VertCount + barAcc.VertCount;
         if (LivingCity.Enabled && trafficSegs.Count > 0)
@@ -7815,7 +8139,8 @@ void fragment() {
             g = new PoiGroup
             {
                 Name = name,
-                Mesh = PoiMesh.Bake(name),
+                // Ф16.1: в отложенном билде SurfaceTool нельзя — печёт CommitPending
+                Mesh = _deferred ? null : PoiMesh.Bake(name),
                 UseColors = useColors,
             };
             res.Poi.Add(g);
@@ -7872,18 +8197,23 @@ void fragment() {
     }
 
     private static void AddObjPoiInstance(Result res, string groupKey,
-        ArrayMesh mesh, bool useColors, Transform3D t, Color col,
+        PoiProto proto, bool useColors, Transform3D t, Color col,
         string pickModel = null)
     {
-        if (mesh == null) return;
+        if (proto == null || proto.Empty) return;
         string poiName = SanitizePoiName(groupKey);
         if (!res.PoiMap.TryGetValue(poiName, out PoiGroup g))
         {
             g = new PoiGroup
             {
                 Name = poiName,
-                Mesh = mesh,
+                Mesh = proto.Mesh,
                 UseColors = useColors,
+                // Ф16.1: ключи прототипа — CommitPending резолвит ArrayMesh
+                ProtoName = proto.Name,
+                ProtoTex = proto.Tex,
+                ProtoTint = proto.Tint,
+                ProtoOnlyTint = proto.OnlyTint,
             };
             res.Poi.Add(g);
             res.PoiMap[poiName] = g;
@@ -7893,7 +8223,7 @@ void fragment() {
         // v0.68: журнал для прокси-пикера — мировой AABB модели в инстансе
         if (CollectPicks && pickModel != null)
         {
-            var wb = t * mesh.GetAabb();
+            var wb = t * proto.Box;
             res.PoiInstLog.Add((t, wb.Position, wb.Position + wb.Size,
                 pickModel));
         }
@@ -7931,25 +8261,25 @@ void fragment() {
             if (tint == default) tint = whiteInst;
             if (tintMat == null)
             {
-                var am = GetOrBuildObjArrayMesh(name);
-                if (am != null)
+                var proto = GetOrBuildObjProto(name);
+                if (!proto.Empty)
                 {
-                    AddObjPoiInstance(_activeRes, name, am, false, t,
+                    AddObjPoiInstance(_activeRes, name, proto, false, t,
                         whiteInst, name);
                     _activeRes.InstancedPropCount++;
                 }
             }
             else
             {
-                var amBase = GetOrBuildObjArrayMesh(name, null, tintMat, false);
-                var amTint = GetOrBuildObjArrayMesh(name, null, tintMat, true);
-                if (amBase != null)
+                var amBase = GetOrBuildObjProto(name, null, tintMat, false);
+                var amTint = GetOrBuildObjProto(name, null, tintMat, true);
+                if (!amBase.Empty)
                     AddObjPoiInstance(_activeRes, name + "_base", amBase,
                         false, t, whiteInst, name);
-                if (amTint != null)
+                if (!amTint.Empty)
                     AddObjPoiInstance(_activeRes, name + "_" + tintMat, amTint,
                         true, t, tint, name);
-                if (amBase != null || amTint != null)
+                if (!amBase.Empty || !amTint.Empty)
                     _activeRes.InstancedPropCount++;
             }
             return;
@@ -7985,11 +8315,11 @@ void fragment() {
     {
         if (PropInstancingEnabled && _activeRes != null)
         {
-            var am = GetOrBuildObjArrayMesh(name, texOverride);
-            if (am != null)
+            var proto = GetOrBuildObjProto(name, texOverride);
+            if (!proto.Empty)
             {
                 AddObjPoiInstance(_activeRes, name + "@" + texOverride,
-                    am, false, t, new Color(1f, 1f, 1f));
+                    proto, false, t, new Color(1f, 1f, 1f));
                 _activeRes.InstancedPropCount++;
             }
             return;

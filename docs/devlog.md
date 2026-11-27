@@ -1,5 +1,19 @@
 # Журнал разработки
 
+## 2026-11-28 — v0.69.0 (Ф16.1): фоновая неблокирующая загрузка тайлов — без фризов при движении (GLM)
+
+- **Проблема**: подгрузка тайла стримером (Ф12) исполняла тяжёлые стадии на главном потоке: декод рельефа, Lanczos-ресайз спутника (2048²), парсинг OSM (включая cache-hit JSON), `OsmMeshBuilder.Build` (сотни мс…секунды на плотный тайл), ResourceSaver-сохранение кеша — фризы кадра при каждом перелёте через границу тайла.
+- **Архитектура (`GOR_ASYNC_TILE=1`, дефолт; `0` — прежний sync-путь целиком)**:
+  - **Deferred-билд (`OsmMeshBuilder.Build(..., defer: true)`)**: фоновый поток собирает ТОЛЬКО чистые C#-буферы — `SurfBuf` (Mat/V/N/C/Uv массивы) и `ChunkBufOut` (та же сетка 8×8 и формула RangeEnd, что `CommitChunked`) → `Result.Def*`. Godot-объекты (ArrayMesh, StandardMaterial3D, ImageTexture, SurfaceTool) создаёт `OsmMeshBuilder.CommitPending(res)` на главном потоке; POI-прототипы резолвятся по ключам (`PoiGroup.ProtoName/Tex/Tint/ProtoOnlyTint` → `GetOrBuildObjArrayMesh` / `PoiMesh.Bake`), пикерный AABB инстансов считается из сырых вершин ObjLoader (равен `ArrayMesh.GetAabb`). `DropDeferredBufs` освобождает буферы после монтирования+сохранения кеша.
+  - **`Main.LoadStreamTileAsyncBg`**: фазы A1 fetch terrain (async) → A2 фон: `TerrainData.BuildGrid` → главный: стыковка кромок (мкс) → A3 фон: Stitch/Crop/Lanczos/мипмапы спутника (Image-операции потокобезопасны) → главный: `ImageTexture.CreateFromImage` → A4 фон: `MeshBuilder.BuildData` → главный: `MeshFromData`; B1 фон: `OsmLoader.LoadAsync` (в т.ч. cache-hit parse) → B2 фон: `Build(defer:true)`; C главный: `CommitPending` → ноды с бюджетом кадра (чанки по 24/кадр через `AddChunkNodesBudgeted`, WaitFrames между категориями) → подписи/пикер/свет; фон: бинарники кеша v3; главный: ResourceSaver `terrain.res` + meta.json.
+  - **Кеш сцены v3** (`meta.json format:3`): вместо обхода нод и ResourceSaver — сериализация deferred-буферов в `mesh_N.bin`/`poi_N.bin` (BinaryWriter, Task.Run; File-IO потокобезопасен). Загрузка `LoadSceneCacheAsync(bgDecode:true)`: декод .bin в фоне → `MeshFromSurfs`/прототипы/`AddPoiLayers` на главном; кеш v1/v2 — прежний `LoadSceneCache` без изменений. Терраин — `TryLoadTerrainCacheBgAsync` (meta/grid.bin/PNG в фоне; ResourceLoader/текстура на главном). `SaveTileCacheAsync`: grid.bin+PNG в фоне, terrain.res (ResourceSaver) на главном.
+  - **MeshBuilder**: `BuildData(g)` (чистые массивы) + `MeshFromData` (ArrayMesh на главном); `Build` — обёртка (GOR_BUILDER=surftool не тронут).
+- **Проверки**:
+  - `dotnet build`: 0 ошибок. `GOR_SELFTEST=1`: **320/320 OK** (+2 Ф16.1: паритет defer+CommitPending vs sync (вершины/счётчики/поверхности/POI) на синтетическом городе; roundtrip кеша v3 — meta/бинарники/трансформы согласованы).
+  - Ейск-стриминг (`GOR_STREAM_TEST_MOVE`): тайл (4966,2890) — 7341 зд., **2.55M вершин**, bg **2413 мс** (sync-путь 2174 мс — без регресса); пустой тайл 152 мс; повторный запуск — **из v3-кеша 1253 мс, 0 fetch**.
+  - Эталонная поза `GOR_POSE=912,368,-39,21,-16` (облегчённый режим) переснята, `screenshots/pose_custom.png` обновлён; notimplemented.txt 55→55.
+- **Известное**: headless-прогон hang'ает в teardown Godot после успешного кадра (EXIT=124 от timeout) — воспроизводится на sync-пути и с `GOR_STREAM=0` (не связано с фоновыми потоками, в рантайме не проявляется); зафиксировано в AGENT_SYNC для отдельного разбора.
+
 ## 2026-11-26 — v0.66.0 (Ф15.4): интерактив полёта — поиск по OSM (`Ctrl+F`), перелёт, хоткеи `T`/`G`/`L` и компас HUD
 
 - **Поиск и перелёт (`src/FlightSearch.cs`, `src/FreeFlyCamera.cs`, `src/Main.cs`)**:

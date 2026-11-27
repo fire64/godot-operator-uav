@@ -56,6 +56,9 @@ public partial class Main : Node3D
     private readonly bool _fly = EnvS("GOR_FLY", "1") == "1";
     // --- Ф12.1: автоматическая подгрузка локаций при движении камеры ---
     private readonly bool _streamEnabled = EnvS("GOR_STREAM", EnvS("GOR_FLY", "1")) == "1";
+    // --- Ф16.1: неблокирующая загрузка тайлов (фон: декод/геометрия/кеш,
+    //     главный поток: только Godot-объекты с бюджетом кадра) ---
+    private readonly bool _asyncTile = EnvS("GOR_ASYNC_TILE", "1") == "1";
     private readonly float _streamMargin = (float)EnvD("GOR_STREAM_MARGIN", 0.35);
     private readonly int _streamKeepRadius = EnvI("GOR_STREAM_KEEP_RADIUS", 1);
     private readonly int _streamMaxTiles = EnvI("GOR_STREAM_MAX_TILES", 6);
@@ -638,7 +641,9 @@ public partial class Main : Node3D
             _streamer = new RegionStreamer(
                 tx0, ty0, _terrainZoom, tileMeters,
                 _streamMargin, _streamKeepRadius, _streamMaxTiles, _streamPrefetch,
-                LoadStreamTileAsync, _streamHorizon);
+                // Ф16.1: диспетчер — GOR_ASYNC_TILE=0 возвращает sync-путь
+                req => _asyncTile ? LoadStreamTileAsyncBg(req) : LoadStreamTileSync(req),
+                _streamHorizon);
             _streamer.RegisterInitialRegion(tx0, tx1, ty0, ty1, grid, initRegionRoot);
             GD.Print($"[stream] стример готов: z{_terrainZoom} старт ({tx0},{ty0})..({tx1},{ty1}), " +
                      $"тайл {tileMeters:F0} м, margin {_streamMargin:F2}, keepRadius {_streamKeepRadius}, maxTiles {_streamMaxTiles}");
@@ -3451,6 +3456,85 @@ public partial class Main : Node3D
             (brRes.BridgePolygons == 1 && brRes.TunnelsSkipped == 1)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф16.1 (v0.69): отложенный билд — паритет sync vs defer+CommitPending
+        int SurfCountOf(ArrayMesh m) => m?.GetSurfaceCount() ?? 0;
+        var d16Osm = new OsmData();
+        d16Osm.Ways.Add(new OsmWay
+        {
+            Id = 160101,
+            Geometry = new[] { new[] { 46.7050, 38.2078 }, new[] { 46.7050, 38.2084 },
+                new[] { 46.7056, 38.2084 }, new[] { 46.7056, 38.2078 },
+                new[] { 46.7050, 38.2078 } },
+            Tags = new Dictionary<string, string>
+                { { "building", "yes" }, { "height", "9" } },
+        });
+        d16Osm.Ways.Add(new OsmWay
+        {
+            Id = 160102,
+            Geometry = new[] { new[] { 46.7048, 38.2075 }, new[] { 46.7068, 38.2090 } },
+            Tags = new Dictionary<string, string>
+                { { "highway", "primary" }, { "lanes", "2" } },
+        });
+        d16Osm.Nodes.Add(new OsmNode
+        {
+            Id = 160103, Lat = 46.7055, Lon = 38.2085,
+            Tags = new Dictionary<string, string> { { "natural", "tree" } },
+        });
+        d16Osm.Nodes.Add(new OsmNode
+        {
+            Id = 160104, Lat = 46.7058, Lon = 38.2082,
+            Tags = new Dictionary<string, string> { { "amenity", "bench" } },
+        });
+        var syncRes16 = OsmMeshBuilder.Build(d16Osm, awGrid, awFrame);
+        var defRes16 = OsmMeshBuilder.Build(d16Osm, awGrid, awFrame, defer: true);
+        OsmMeshBuilder.CommitPending(defRes16);
+        CheckTag("Ф16.1: defer+CommitPending == sync (вершины/счётчики/поверхности/POI)",
+            (defRes16.Vertices == syncRes16.Vertices &&
+             defRes16.BuildingCount == syncRes16.BuildingCount &&
+             defRes16.RoadCount == syncRes16.RoadCount &&
+             defRes16.InstancedPropCount == syncRes16.InstancedPropCount &&
+             defRes16.Poi.Count == syncRes16.Poi.Count &&
+             defRes16.Poi.All(p => p.Mesh != null) &&
+             SurfCountOf(defRes16.Buildings) == SurfCountOf(syncRes16.Buildings) &&
+             SurfCountOf(defRes16.Roads) == SurfCountOf(syncRes16.Roads))
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // Ф16.1: кеш сцены v3 — бинарная сериализация roundtrip (данные)
+        string v3DirG = ProjectSettings.GlobalizePath("res://.cache/selftest_v3");
+        try { Directory.Delete(v3DirG, true); } catch { }
+        Directory.CreateDirectory(v3DirG);
+        var (v3Meta, v3MeshW, v3PoiW) = BuildV3SceneMeta(
+            "res://.cache/selftest_v3", defRes16, null, null, false);
+        WriteV3Binaries(v3DirG, v3MeshW, v3PoiW);
+        File.WriteAllText(Path.Combine(v3DirG, "meta.json"),
+            JsonSerializer.Serialize(v3Meta));
+        int binMeshN = 0;
+        foreach (var f in Directory.GetFiles(v3DirG, "mesh_*.bin"))
+            using (var br = new BinaryReader(File.OpenRead(f)))
+                if (ReadSurfBufs(br).Length > 0) binMeshN++;
+        int binPoiN = 0, binXfN = 0;
+        foreach (var f in Directory.GetFiles(v3DirG, "poi_*.bin"))
+            using (var br = new BinaryReader(File.OpenRead(f)))
+            {
+                var pg = ReadPoiGroup(br);
+                binPoiN++;
+                binXfN += pg.Xforms.Count;
+                if (pg.ProtoName == null && PoiMesh.Bake(pg.Name) == null)
+                    binPoiN = -1000; // неизвестная категория — битый roundtrip
+            }
+        var v3MetaEl = JsonDocument.Parse(
+            File.ReadAllText(Path.Combine(v3DirG, "meta.json"))).RootElement;
+        CheckTag("Ф16.1: кеш сцены v3 roundtrip — meta/бинарники согласованы (узлы+POI+трансформы)",
+            (binMeshN >= 2 && binPoiN >= 2 &&
+             binXfN == defRes16.Poi.Sum(p => p.Xforms.Count) &&
+             v3MetaEl.GetProperty("nodes").GetArrayLength() == binMeshN &&
+             v3MetaEl.GetProperty("pois").GetArrayLength() == binPoiN &&
+             v3MetaEl.GetProperty("vertices").GetInt64() == defRes16.Vertices &&
+             v3MetaEl.GetProperty("format").GetInt32() == 3)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        try { Directory.Delete(v3DirG, true); } catch { }
+        OsmMeshBuilder.DropDeferredBufs(defRes16);
+
         // Ф12.1 (v0.55): автоматическая подгрузка локаций (RegionStreamPlanner + RegionStreamer)
         var wt1 = RegionStreamPlanner.WorldToTile(1000f, 500f, 4950, 2560, 2000f);
         var wt2 = RegionStreamPlanner.WorldToTile(-100f, 2100f, 4950, 2560, 2000f);
@@ -4296,7 +4380,291 @@ public partial class Main : Node3D
     /// Ф12.1: асинхронная подгрузка одного соседнего тайла Web Mercator (terrain + satellite + OSM)
     /// и монтирование в отдельную ноду region_z{z}_{tx}_{ty} со смещением от стартового тайла.
     /// </summary>
-    private async Task<RegionStreamer.LoadedTile> LoadStreamTileAsync(TileLoadRequest req)
+    /// <summary>
+    /// Ф16.1: неблокирующая загрузка тайла. Тяжёлые стадии — в фоновых
+    /// потоках: декод рельефа/спутника (Image-операции потокобезопасны),
+    /// парсинг OSM, геометрия OsmMeshBuilder (deferred-буферы), сериализация
+    /// кеша v3. На главном потоке — только Godot-объекты: текстуры, ArrayMesh,
+    /// ноды (с бюджетом кадра между группами). GOR_ASYNC_TILE=0 → sync-путь.
+    /// </summary>
+    private async Task<RegionStreamer.LoadedTile> LoadStreamTileAsyncBg(TileLoadRequest req)
+    {
+        TileKey key = req.Key;
+        bool terrainOnly = req.TerrainOnly;
+        double west = TileXToLon(key.X, _terrainZoom);
+        double east = TileXToLon(key.X + 1, _terrainZoom);
+        double north = TileYToLat(key.Y, _terrainZoom);
+        double south = TileYToLat(key.Y + 1, _terrainZoom);
+        var sw = Stopwatch.StartNew();
+
+        Vector3 origin = RegionStreamPlanner.TileWorldOrigin(
+            key.X, key.Y, _streamer.OriginTx, _streamer.OriginTy, _streamer.TileMeters);
+        var root = new Node3D
+        {
+            Name = $"region_z{_terrainZoom}_{key.X}_{key.Y}",
+            Position = origin,
+        };
+
+        string tileCacheDir = $"{_streamCacheRootRef}/z{_terrainZoom}_{key.X}_{key.Y}";
+        bool cacheEligible = _streamCache && !terrainOnly && !_noOsm && !(_pick && _fly);
+
+        // Быстрый путь: дисковый кеш тайла (11.6) — декод в фоне, ноды на главном.
+        if (cacheEligible)
+        {
+            var tc = await TryLoadTerrainCacheBgAsync(tileCacheDir);
+            if (tc.Ok)
+            {
+                var tMatC = MakeTerrainMaterial(tc.Tex, tc.Mode == "texture");
+                root.AddChild(new MeshInstance3D
+                {
+                    Name = "terrain", Mesh = tc.Mesh, MaterialOverride = tMatC,
+                });
+                AddChild(root);
+                var lc = await LoadSceneCacheAsync(tileCacheDir, root, bgDecode: true);
+                if (lc.Ok)
+                {
+                    if (Night && _cachedLamps.Count > 0)
+                        AddNightLights(_cachedLamps,
+                            new Vector3(_streamer.TileMeters * 0.5f, 0f, _streamer.TileMeters * 0.5f), root);
+                    GD.Print($"[stream] тайл ({key.X},{key.Y}) из дискового кеша ({lc.Verts} верш., 0 fetch), {sw.ElapsedMilliseconds} мс");
+                    return new RegionStreamer.LoadedTile
+                    {
+                        Key = key, Root = root, Grid = tc.Grid,
+                        OffsetX = origin.X, OffsetZ = origin.Z, Pinned = false, TerrainOnly = false,
+                    };
+                }
+                root.QueueFree();
+                root = new Node3D { Name = $"region_z{_terrainZoom}_{key.X}_{key.Y}", Position = origin };
+            }
+        }
+
+        // --- ФАЗА A1: байты рельефа (сеть — фон, внутри GetTilesAsync) ---
+        var tCoords = new List<(int z, int x, int y)> { (_terrainZoom, key.X, key.Y) };
+        byte[][] tBytes = await _terrainFetcherRef.GetTilesAsync(TileFetcher.TerrainUrl, tCoords);
+        if (CountNotNull(tBytes) == 0)
+            return null;
+
+        // --- ФАЗА A2 (фон): декод сетки высот ---
+        TerrainData tileGrid = await Task.Run(() => TerrainData.BuildGrid(
+            tBytes, 1, 1, _terrainZoom, _centerLat, _meshResolution, _heightScale));
+        // Стыковка кромок — чистая float-математика, мкс (соседей не меняет).
+        int stitched = _streamer.StitchAgainstLoadedNeighbors(key, tileGrid);
+        if (stitched > 0)
+            GD.Print($"[stream] стыковка кромок рельефа тайла ({key.X},{key.Y}): {stitched} гран.");
+
+        Texture2D tex;
+        Image satFinalTile = null;
+        bool triplanar = false;
+        if (_terrain == "texture")
+        {
+            tex = GD.Load<Texture2D>("res://materials/terrain/grass.png");
+            triplanar = true;
+        }
+        else
+        {
+            int sx0 = LonToTileX(west, _satelliteZoom);
+            int sx1 = LonToTileX(east - EpsDeg, _satelliteZoom);
+            int sy0 = LatToTileY(north, _satelliteZoom);
+            int sy1 = LatToTileY(south + EpsDeg, _satelliteZoom);
+            int colsS = sx1 - sx0 + 1, rowsS = sy1 - sy0 + 1;
+            var sCoords = new List<(int z, int x, int y)>(colsS * rowsS);
+            for (int y = sy0; y <= sy1; y++)
+                for (int x = sx0; x <= sx1; x++)
+                    sCoords.Add((_satelliteZoom, x, y));
+            byte[][] sBytes = await _satFetcherRef.GetTilesAsync(TileFetcher.SatelliteUrl, sCoords);
+            if (CountNotNull(sBytes) > 0)
+            {
+                // --- ФАЗА A3 (фон): склейка/кроп/ресайз/мипмапы Image ---
+                int fSx0 = sx0, fSy0 = sy0, fCols = colsS, fRows = rowsS;
+                double fW = west, fE = east, fN = north, fS = south;
+                bool fCache = cacheEligible;
+                var satData = await Task.Run(() =>
+                {
+                    var (stitchedImg, _, tilePx) = SatelliteStitcher.Stitch(sBytes, fCols, fRows);
+                    Image cropped = CropToBbox(stitchedImg, fSx0, fSy0, tilePx,
+                        fW, fE, fN, fS, _satelliteZoom);
+                    cropped.Resize(_textureSize, _textureSize, Image.Interpolation.Lanczos);
+                    Image cacheCopy = fCache ? (Image)cropped.Duplicate() : null;
+                    if (_mipmaps) cropped.GenerateMipmaps();
+                    return (Cropped: cropped, Cache: cacheCopy);
+                });
+                satFinalTile = satData.Cache;
+                tex = ImageTexture.CreateFromImage(satData.Cropped);   // главный поток
+            }
+            else
+            {
+                tex = GD.Load<Texture2D>("res://materials/terrain/grass.png");
+                triplanar = true;
+            }
+        }
+
+        // --- ФАЗА A4 (фон): массивы меша рельефа; главный — ArrayMesh ---
+        var tData = await Task.Run(() => MeshBuilder.BuildData(tileGrid));
+        ArrayMesh tMesh = MeshBuilder.MeshFromData(tData);
+        var tMat = MakeTerrainMaterial(tex, triplanar);
+        root.AddChild(new MeshInstance3D { Name = "terrain", Mesh = tMesh, MaterialOverride = tMat });
+        AddChild(root);
+        await WaitFrames(1);
+
+        OsmPicker tilePicker = null;
+        OsmData tileOsmKeep = null;      // v0.68: для динамической травы тайла
+        OsmGeoFrame? tileFrameKeep = null;
+        if (!_noOsm && !terrainOnly)
+        {
+            try
+            {
+                var osmBbox = new OsmBBox(south, west, north, east);
+                string osmCacheDir = Path.Combine(_cacheDirRef, "osm");
+                // --- ФАЗА B1 (фон): fetch + парсинг OSM (включая cache-hit JSON) ---
+                OsmData tileOsm = await Task.Run(() => OsmLoader.LoadAsync(
+                    osmBbox, osmCacheDir, _osmSrc, _overpassServersRef, _osmTimeout));
+                // v0.57.2: дедуп корпусов-дублей и в стриминговых тайлах
+                if (tileOsm != null && EnvD("GOR_DEDUP_PARTS", 0) == 1)
+                {
+                    var (sdW, sdR) = await Task.Run(
+                        () => OsmMeshBuilder.DeduplicatePartedBuildings(tileOsm));
+                    if (sdW + sdR > 0)
+                        GD.Print($"[dedup] тайл ({key.X},{key.Y}): убрано " +
+                                 $"путей {sdW}, отношений {sdR}");
+                }
+                if (tileOsm != null)
+                {
+                    bool buildPick = _pick && _fly;
+                    OsmMeshBuilder.CollectPicks = buildPick;
+                    var tileFrame = new OsmGeoFrame
+                    {
+                        West = west,
+                        North = north,
+                        Scale = Math.Cos(_centerLat * Math.PI / 180.0),
+                    };
+                    tileOsmKeep = tileOsm;
+                    tileFrameKeep = tileFrame;
+                    // --- ФАЗА B2 (фон): геометрия — deferred-буферы без Godot-объектов ---
+                    var tileMeshes = await Task.Run(() =>
+                        OsmMeshBuilder.Build(tileOsm, tileGrid, tileFrame, defer: true));
+
+                    // --- ФАЗА C (главный): коммит буферов + ноды с бюджетом кадра ---
+                    OsmMeshBuilder.CommitPending(tileMeshes);
+                    if (tileMeshes.BuildingChunks != null)
+                        await AddChunkNodesBudgeted(tileMeshes.BuildingChunks, "osm_buildings", root);
+                    else
+                        AddOsmNode(tileMeshes.Buildings, "osm_buildings", true, root);
+                    await WaitFrames(1);
+                    if (tileMeshes.RoadChunks != null)
+                        await AddChunkNodesBudgeted(tileMeshes.RoadChunks, "osm_roads", root);
+                    else
+                        AddOsmNode(tileMeshes.Roads, "osm_roads", true, root);
+                    await WaitFrames(1);
+                    if (tileMeshes.BarrierChunks != null)
+                        await AddChunkNodesBudgeted(tileMeshes.BarrierChunks, "osm_barriers", root);
+                    else if (tileMeshes.Barriers != null)
+                        AddOsmNode(tileMeshes.Barriers, "osm_barriers", true, root);
+                    AddOsmNode(tileMeshes.Water, "osm_water", true, root);
+                    AddOsmNode(tileMeshes.Landuse, "osm_landuse", false, root);
+                    await WaitFrames(1);
+                    AddPoiLayers(tileMeshes.Poi, root);
+                    LivingCity.Mount(tileMeshes, root, Night);
+
+                    // Ф12.3: подписи Label3D и ночной свет внутри ноды тайла.
+                    if (_fly)
+                    {
+                        var entries = FlightSearch.BuildIndex(tileOsm, tileGrid, tileFrame,
+                            _streamer.TileMeters, new Vector3(origin.X, 0f, origin.Z));
+                        if (entries.Count > 0) _searchIndex.AddRange(entries);
+                    }
+                    var tilePicks = buildPick ? new List<OsmPickInfo>(tileMeshes.Pickables) : null;
+                    var tileLabelVerts = buildPick ? new List<Vector3>() : null;
+                    if (!_noLabels)
+                    {
+                        try
+                        {
+                            BuildOsmLabels(tileOsm, tileGrid, tileFrame, tilePicks, tileLabelVerts, root);
+                            BuildAddressLabels(tileOsm, tileGrid, tileFrame, root);
+                        }
+                        catch (Exception lex)
+                        {
+                            GD.PrintErr($"[stream] подписи тайла ({key.X},{key.Y}): {lex.Message}");
+                        }
+                    }
+                    if (Night && tileMeshes.LampHeads.Count > 0)
+                    {
+                        AddNightLights(tileMeshes.LampHeads,
+                            new Vector3(_streamer.TileMeters * 0.5f, 0f, _streamer.TileMeters * 0.5f), root);
+                    }
+                    if (buildPick && tilePicks is { Count: > 0 })
+                    {
+                        var srcs = new List<Vector3[]>
+                        {
+                            VertArray(tileMeshes.BuildingsPick),
+                            VertArray(tileMeshes.RoadsPick),
+                            VertArray(tileMeshes.Water),
+                            VertArray(tileMeshes.Landuse),
+                            VertArray(tileMeshes.BarriersPick),
+                            tileLabelVerts?.ToArray() ?? Array.Empty<Vector3>(),
+                        };
+                        var norms = new List<Vector3[]>
+                        {
+                            NormalArray(tileMeshes.BuildingsPick),
+                            NormalArray(tileMeshes.RoadsPick),
+                            NormalArray(tileMeshes.Water),
+                            NormalArray(tileMeshes.Landuse),
+                            NormalArray(tileMeshes.BarriersPick),
+                            new Vector3[srcs[5].Length],
+                        };
+                        // v0.68: прокси-боксы инстансированных пропов тайла
+                        if (tileMeshes.PickProxyVerts is { Length: > 0 })
+                        {
+                            int pSrc = srcs.Count;
+                            foreach (var r in tilePicks)
+                                if (r.Src == -1) r.Src = pSrc;
+                            srcs.Add(tileMeshes.PickProxyVerts);
+                            norms.Add(tileMeshes.PickProxyNormals);
+                        }
+                        tilePicker = new OsmPicker(tilePicks, srcs);
+                        tilePicker.SetNormals(norms);
+                    }
+
+                    // --- Ф16.1: сохранение кеша — .bin в фоне, .res/meta на главном ---
+                    if (cacheEligible)
+                    {
+                        string modeStr = triplanar ? "texture" : "satellite";
+                        var tMeta = await SaveTileCacheAsync(
+                            tileCacheDir, tMesh, satFinalTile, tileGrid, modeStr);
+                        await SaveSceneCacheV3Async(tileCacheDir, tileMeshes, tMeta, root);
+                    }
+                    OsmMeshBuilder.DropDeferredBufs(tileMeshes);
+
+                    GD.Print($"[stream] OSM тайла ({key.X},{key.Y}): зд:{tileMeshes.BuildingCount} " +
+                             $"дор:{tileMeshes.RoadCount} верш:{tileMeshes.Vertices} инст:{tileMeshes.InstancedPropCount}" +
+                             (tilePicker != null ? $" pick:{tilePicks.Count}" : "") +
+                             $", {sw.ElapsedMilliseconds} мс (bg)");
+                }
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"[stream] OSM тайла ({key.X},{key.Y}) пропущен (терраин остаётся): " +
+                            $"{ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        return new RegionStreamer.LoadedTile
+        {
+            Key = key,
+            Root = root,
+            Grid = tileGrid,
+            Picker = tilePicker,
+            Osm = tileOsmKeep,
+            Frame = tileFrameKeep,
+            OffsetX = origin.X,
+            OffsetZ = origin.Z,
+            Pinned = false,
+            TerrainOnly = terrainOnly,
+        };
+    }
+
+    /// <summary>Ф16.1 (GOR_ASYNC_TILE=0): прежний синхронный путь загрузки
+    /// тайла — весь билд на главном потоке. Сохранён как фолбэк.</summary>
+    private async Task<RegionStreamer.LoadedTile> LoadStreamTileSync(TileLoadRequest req)
     {
         TileKey key = req.Key;
         bool terrainOnly = req.TerrainOnly;
@@ -4325,12 +4693,13 @@ public partial class Main : Node3D
             var tMatC = MakeTerrainMaterial(cachedTTex, triplanarC);
             root.AddChild(new MeshInstance3D { Name = "terrain", Mesh = cachedTMesh, MaterialOverride = tMatC });
             AddChild(root);
-            if (LoadSceneCache(tileCacheDir, out long cVerts, out _, out _, root))
+            var lc = await LoadSceneCacheAsync(tileCacheDir, root);
+            if (lc.Ok)
             {
                 if (Night && _cachedLamps.Count > 0)
                     AddNightLights(_cachedLamps,
                         new Vector3(_streamer.TileMeters * 0.5f, 0f, _streamer.TileMeters * 0.5f), root);
-                GD.Print($"[stream] тайл ({key.X},{key.Y}) загружен из дискового кеша ({cVerts} верш., 0 fetch)");
+                GD.Print($"[stream] тайл ({key.X},{key.Y}) загружен из дискового кеша ({lc.Verts} верш., 0 fetch)");
                 return new RegionStreamer.LoadedTile
                 {
                     Key = key, Root = root, Grid = cachedGrid,
@@ -5099,6 +5468,648 @@ public partial class Main : Node3D
         {
             GD.Print($"[7] кеш сцены: ошибка загрузки — {ex.Message}");
             return false;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Ф16.1: неблокирующие IO кеша и бюджет нод
+    // ------------------------------------------------------------------
+
+    /// <summary>Результат фоновой загрузки терраина из кеша (Ф16.1).</summary>
+    internal sealed class TerrainCacheLoad
+    {
+        public bool Ok;
+        public ArrayMesh Mesh;
+        public Texture2D Tex;
+        public TerrainData Grid;
+        public string Mode = "satellite";
+    }
+
+    /// <summary>Подготовленные в фоне данные терраина из кеша (Ф16.1).</summary>
+    private sealed class TerrainPrep
+    {
+        public string MeshFile;
+        public TerrainData Grid;
+        public string Mode;
+        public Image Img;
+    }
+
+    /// <summary>Ф16.1: терраин из кеша — meta/сетка/PNG декодируются в фоне
+    /// (File/Image потокобезопасны); ResourceLoader и текстура — главный.</summary>
+    private async Task<TerrainCacheLoad> TryLoadTerrainCacheBgAsync(string dir)
+    {
+        var outp = new TerrainCacheLoad();
+        try
+        {
+            string metaPath = ProjectSettings.GlobalizePath($"{dir}/meta.json");
+            if (!File.Exists(metaPath))
+                return outp;
+            var prep = await Task.Run(() =>
+            {
+                var meta = JsonDocument.Parse(File.ReadAllText(metaPath)).RootElement;
+                if (!meta.TryGetProperty("terrain", out var tr) ||
+                    tr.ValueKind != JsonValueKind.Object)
+                    return null; // кеш v1 без секции терраина
+                string meshFile = tr.GetProperty("mesh").GetString() ?? "";
+                string gridFile = tr.GetProperty("grid").GetString() ?? "";
+                string m = "satellite";
+                if (tr.TryGetProperty("mode", out var mEl))
+                    m = mEl.GetString() ?? "satellite";
+                if (!File.Exists(ProjectSettings.GlobalizePath($"{dir}/{meshFile}")) ||
+                    !File.Exists(ProjectSettings.GlobalizePath($"{dir}/{gridFile}")))
+                    return null;
+                TerrainData g;
+                using (var br = new BinaryReader(File.OpenRead(
+                    ProjectSettings.GlobalizePath($"{dir}/{gridFile}"))))
+                {
+                    int w = br.ReadInt32();
+                    int h = br.ReadInt32();
+                    g = new TerrainData
+                    {
+                        W = w, H = h,
+                        StepX = br.ReadSingle(), StepZ = br.ReadSingle(),
+                        MinH = br.ReadSingle(), MaxH = br.ReadSingle(),
+                    };
+                    var hs = new float[w * h];
+                    for (int i = 0; i < hs.Length; i++)
+                        hs[i] = br.ReadSingle();
+                    g.Heights = hs;
+                }
+                Image img = null;
+                if (m != "texture")
+                {
+                    if (!tr.TryGetProperty("texture", out var tEl))
+                        return null; // сетка/меш есть, текстуры нет — редкий кейс
+                    img = Image.LoadFromFile(ProjectSettings.GlobalizePath(
+                        $"{dir}/{tEl.GetString() ?? ""}"));
+                    if (img == null)
+                        return null;
+                    img.Resize(_textureSize, _textureSize,
+                        Image.Interpolation.Lanczos);
+                    if (_mipmaps)
+                        img.GenerateMipmaps();
+                }
+                return new TerrainPrep { MeshFile = meshFile, Grid = g, Mode = m, Img = img };
+            });
+            if (prep == null || prep.Grid == null)
+                return outp;
+            outp.Mode = prep.Mode;
+            outp.Grid = prep.Grid;
+            outp.Mesh = ResourceLoader.Load<ArrayMesh>($"{dir}/{prep.MeshFile}"); // главный
+            if (outp.Mesh == null)
+                return outp;
+            if (prep.Mode == "texture")
+                outp.Tex = GD.Load<Texture2D>("res://materials/terrain/grass.png");
+            else
+                outp.Tex = ImageTexture.CreateFromImage(prep.Img);   // главный поток
+            outp.Ok = outp.Tex != null;
+            return outp;
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[1-6] терраин из кеша (bg): ошибка — {ex.Message}");
+            return outp;
+        }
+    }
+
+    /// <summary>Ф16.1: сохранение терраина тайла — grid.bin и PNG в фоне
+    /// (File/Image потокобезопасны), terrain.res (ResourceSaver) на главном.
+    /// Секция совместима с загрузчиками TryLoadTerrainCache(Async).</summary>
+    private async Task<Dictionary<string, object>> SaveTileCacheAsync(
+        string dir, ArrayMesh tMesh, Image satImg, TerrainData grid, string mode)
+    {
+        try
+        {
+            string g = ProjectSettings.GlobalizePath(dir);
+            Directory.CreateDirectory(g);
+            await Task.Run(() =>
+            {
+                using (var bw = new BinaryWriter(File.OpenWrite(
+                    Path.Combine(g, "terrain_grid.bin"))))
+                {
+                    bw.Write(grid.W);
+                    bw.Write(grid.H);
+                    bw.Write(grid.StepX);
+                    bw.Write(grid.StepZ);
+                    bw.Write(grid.MinH);
+                    bw.Write(grid.MaxH);
+                    foreach (float h in grid.Heights)
+                        bw.Write(h);
+                }
+                if (mode != "texture" && satImg != null)
+                    satImg.SavePng(Path.Combine(g, "satellite.png"));
+            });
+            var meshCopy = tMesh.Duplicate(true) as ArrayMesh;
+            if (meshCopy == null ||
+                ResourceSaver.Save(meshCopy, $"{dir}/terrain.res") != Error.Ok)
+            {
+                GD.Print("[7] save terrain.res: ошибка ResourceSaver");
+                return null;
+            }
+            var section = new Dictionary<string, object>
+            {
+                ["mesh"] = "terrain.res",
+                ["grid"] = "terrain_grid.bin",
+                ["mode"] = mode,
+                ["w"] = (double)grid.W,
+                ["h"] = (double)grid.H,
+            };
+            if (mode != "texture" && satImg != null)
+                section["texture"] = "satellite.png";
+            return section;
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[7] кеш терраина (bg): ошибка сохранения — {ex.Message}");
+            return null;
+        }
+    }
+
+    private static void WriteSurfBufs(BinaryWriter bw,
+        List<OsmMeshBuilder.SurfBuf> surfs)
+    {
+        bw.Write(surfs.Count);
+        foreach (var s in surfs)
+        {
+            bw.Write(s.Mat ?? "");
+            bw.Write(s.V.Length);
+            foreach (var v in s.V)
+            { bw.Write(v.X); bw.Write(v.Y); bw.Write(v.Z); }
+            foreach (var v in s.N)
+            { bw.Write(v.X); bw.Write(v.Y); bw.Write(v.Z); }
+            bool hasC = s.C != null && s.C.Length == s.V.Length;
+            bw.Write(hasC ? (byte)1 : (byte)0);
+            if (hasC)
+                foreach (var c in s.C)
+                { bw.Write(c.R); bw.Write(c.G); bw.Write(c.B); bw.Write(c.A); }
+            bool hasUv = s.Uv != null && s.Uv.Length == s.V.Length;
+            bw.Write(hasUv ? (byte)1 : (byte)0);
+            if (hasUv)
+                foreach (var u in s.Uv)
+                { bw.Write(u.X); bw.Write(u.Y); }
+        }
+    }
+
+    private static OsmMeshBuilder.SurfBuf[] ReadSurfBufs(BinaryReader br)
+    {
+        int n = br.ReadInt32();
+        var res = new OsmMeshBuilder.SurfBuf[n];
+        for (int i = 0; i < n; i++)
+        {
+            var b = new OsmMeshBuilder.SurfBuf { Mat = br.ReadString() };
+            int vc = br.ReadInt32();
+            b.V = new Vector3[vc];
+            b.N = new Vector3[vc];
+            for (int j = 0; j < vc; j++)
+                b.V[j] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+            for (int j = 0; j < vc; j++)
+                b.N[j] = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+            if (br.ReadByte() == 1)
+            {
+                b.C = new Color[vc];
+                for (int j = 0; j < vc; j++)
+                    b.C[j] = new Color(br.ReadSingle(), br.ReadSingle(),
+                        br.ReadSingle(), br.ReadSingle());
+            }
+            if (br.ReadByte() == 1)
+            {
+                b.Uv = new Vector2[vc];
+                for (int j = 0; j < vc; j++)
+                    b.Uv[j] = new Vector2(br.ReadSingle(), br.ReadSingle());
+            }
+            res[i] = b;
+        }
+        return res;
+    }
+
+    private static void WritePoiGroup(BinaryWriter bw, PoiGroup grp)
+    {
+        bw.Write(grp.Name);
+        bw.Write(grp.ProtoName != null ? (byte)1 : (byte)0);
+        if (grp.ProtoName != null)
+        {
+            bw.Write(grp.ProtoName);
+            bw.Write(grp.ProtoTex ?? "");
+            bw.Write(grp.ProtoTint ?? "");
+            bw.Write(grp.ProtoOnlyTint ? (byte)1 : (byte)0);
+        }
+        bw.Write(grp.UseColors ? (byte)1 : (byte)0);
+        bw.Write(grp.Xforms.Count);
+        foreach (var xf in grp.Xforms)
+        {
+            bw.Write(xf.Basis.Column0.X); bw.Write(xf.Basis.Column0.Y); bw.Write(xf.Basis.Column0.Z);
+            bw.Write(xf.Basis.Column1.X); bw.Write(xf.Basis.Column1.Y); bw.Write(xf.Basis.Column1.Z);
+            bw.Write(xf.Basis.Column2.X); bw.Write(xf.Basis.Column2.Y); bw.Write(xf.Basis.Column2.Z);
+            bw.Write(xf.Origin.X); bw.Write(xf.Origin.Y); bw.Write(xf.Origin.Z);
+        }
+        int colCount = grp.UseColors
+            ? Math.Min(grp.Xforms.Count, grp.Colors.Count) : 0;
+        bw.Write(colCount);
+        for (int i = 0; i < colCount; i++)
+        {
+            var c = grp.Colors[i];
+            bw.Write(c.R); bw.Write(c.G); bw.Write(c.B); bw.Write(c.A);
+        }
+    }
+
+    private static PoiGroup ReadPoiGroup(BinaryReader br)
+    {
+        var g = new PoiGroup { Name = br.ReadString() };
+        if (br.ReadByte() == 1)   // OBJ-прототип
+        {
+            g.ProtoName = br.ReadString();
+            g.ProtoTex = br.ReadString();
+            if (g.ProtoTex.Length == 0) g.ProtoTex = null;
+            g.ProtoTint = br.ReadString();
+            if (g.ProtoTint.Length == 0) g.ProtoTint = null;
+            g.ProtoOnlyTint = br.ReadByte() == 1;
+        }
+        g.UseColors = br.ReadByte() == 1;
+        int cnt = br.ReadInt32();
+        for (int i = 0; i < cnt; i++)
+        {
+            var c0 = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+            var c1 = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+            var c2 = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+            var o = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+            g.Xforms.Add(new Transform3D(new Basis(c0, c1, c2), o));
+        }
+        int colCount = br.ReadInt32();
+        for (int i = 0; i < colCount; i++)
+            g.Colors.Add(new Color(br.ReadSingle(), br.ReadSingle(),
+                br.ReadSingle(), br.ReadSingle()));
+        return g;
+    }
+
+    /// <summary>Ф16.1: план сохранения v3 — записи узлов/POI/подписей и
+    /// списки бинарных записей. Без IO; owner — нода с подписями (host ?? this).</summary>
+    private static (Dictionary<string, object> Meta,
+        List<(string File, List<OsmMeshBuilder.SurfBuf> Surfs)> MeshWrites,
+        List<(string File, PoiGroup Grp)> PoiWrites) BuildV3SceneMeta(
+            string dir, OsmMeshBuilder.Result res,
+            Dictionary<string, object> terrainMeta, Node owner, bool unshaded)
+    {
+        var nodes = new List<object>();
+        var pois = new List<object>();
+        var plain = new List<string>();
+        var meshWrites = new List<(string File, List<OsmMeshBuilder.SurfBuf> Surfs)>();
+        var poiWrites = new List<(string File, PoiGroup Grp)>();
+        int i = 0;
+        void AddMeshRec(string name, List<OsmMeshBuilder.SurfBuf> surfs,
+            float rangeEnd, bool alwaysPlain)
+        {
+            if (surfs == null || surfs.Count == 0) return;
+            string file = $"mesh_{i}.bin";
+            var rec = new Dictionary<string, object>
+            {
+                ["name"] = name, ["file"] = file,
+            };
+            if (rangeEnd > 0) rec["range_end"] = (double)rangeEnd;
+            if (alwaysPlain || unshaded) plain.Add(name);
+            nodes.Add(rec);
+            meshWrites.Add((file, surfs));
+            i++;
+        }
+        // Порядок и имена — как у монтирования в LoadStreamTileAsyncBg.
+        if (res.BuildingChunks != null)
+            foreach (var c in res.BuildingChunks)
+                AddMeshRec("osm_buildings_c", c.Bufs, c.RangeEnd, false);
+        else
+            AddMeshRec("osm_buildings", res.DefBuildings, 0f, false);
+        if (res.RoadChunks != null)
+            foreach (var c in res.RoadChunks)
+                AddMeshRec("osm_roads_c", c.Bufs, c.RangeEnd, false);
+        else
+            AddMeshRec("osm_roads", res.DefRoads, 0f, false);
+        if (res.BarrierChunks != null)
+            foreach (var c in res.BarrierChunks)
+                AddMeshRec("osm_barriers_c", c.Bufs, c.RangeEnd, false);
+        else
+            AddMeshRec("osm_barriers", res.DefBarriers, 0f, false);
+        AddMeshRec("osm_water", res.DefWater ?? res.DefWaterPlain, 0f, false);
+        AddMeshRec("osm_landuse", res.DefLanduse, 0f, true);
+        foreach (var grp in res.Poi)
+        {
+            if (grp.Mesh == null || grp.Xforms.Count == 0) continue;
+            string file = $"poi_{poiWrites.Count}.bin";
+            poiWrites.Add((file, grp));
+            pois.Add(new Dictionary<string, object>
+            {
+                ["name"] = $"osm_poi_{grp.Name}", ["file"] = file,
+            });
+            if (unshaded) plain.Add($"osm_poi_{grp.Name}");
+        }
+
+        var labelsArr = new List<object>();
+        var labelsNode = owner?.GetNodeOrNull<Node3D>("osm_labels");
+        if (labelsNode != null)
+            foreach (var c in labelsNode.GetChildren())
+                if (c is Label3D lb)
+                    labelsArr.Add(new Dictionary<string, object>
+                    {
+                        ["t"] = lb.Text,
+                        ["x"] = (double)lb.Position.X,
+                        ["y"] = (double)lb.Position.Y,
+                        ["z"] = (double)lb.Position.Z,
+                        ["px"] = (double)lb.PixelSize,
+                        ["b"] = lb.Billboard ==
+                                BaseMaterial3D.BillboardModeEnum.Enabled ? 1 : 0,
+                        ["c"] = lb.Modulate.ToHtml(false),
+                        ["y"] = (double)lb.RotationDegrees.Y,
+                        ["v"] = (double)lb.Get("visibility_range_end").AsSingle(),
+                    });
+        var lampsArr = res.LampHeads
+            .Select(p => (object)new[]
+                { (double)p.X, (double)p.Y, (double)p.Z })
+            .ToList();
+        var chimArr = res.ChimneyTops
+            .Select(p => (object)new[]
+                { (double)p.X, (double)p.Y, (double)p.Z })
+            .ToList();
+
+        var meta = new Dictionary<string, object>
+        {
+            ["version"] = 2,
+            ["format"] = 3,
+            ["summary"] = res.Summary,
+            ["vertices"] = (long)res.Vertices,
+            ["counts"] = new Dictionary<string, object>
+            {
+                ["buildings"] = res.BuildingCount,
+                ["roads"] = res.RoadCount,
+                ["water"] = res.WaterCount,
+                ["landuse"] = res.LanduseCount,
+                ["labels"] = labelsArr.Count,
+            },
+            ["plain_nodes"] = plain,
+            ["nodes"] = nodes,
+            ["pois"] = pois,
+            ["labels"] = labelsArr,
+            ["lamps"] = lampsArr,
+            ["chimneys"] = chimArr,
+        };
+        if (terrainMeta != null)
+            meta["terrain"] = terrainMeta;
+        return (meta, meshWrites, poiWrites);
+    }
+
+    /// <summary>Ф16.1: запись бинарных буферов v3 (чистый C# + File —
+    /// потокобезопасно; вызывается и из Task.Run, и из selftest).</summary>
+    private static void WriteV3Binaries(string gDir,
+        List<(string File, List<OsmMeshBuilder.SurfBuf> Surfs)> meshWrites,
+        List<(string File, PoiGroup Grp)> poiWrites)
+    {
+        foreach (var (file, surfs) in meshWrites)
+            using (var bw = new BinaryWriter(File.Create(Path.Combine(gDir, file))))
+                WriteSurfBufs(bw, surfs);
+        foreach (var (file, grp) in poiWrites)
+            using (var bw = new BinaryWriter(File.Create(Path.Combine(gDir, file))))
+                WritePoiGroup(bw, grp);
+    }
+
+    /// <summary>Ф16.1: кеш сцены v3 — бинарные буферы поверхностей вместо
+    /// ResourceSaver. .bin пишутся в Task.Run (чистый C#), meta.json —
+    /// на главном. Загрузка — LoadSceneCacheAsync(format=3).</summary>
+    private async Task SaveSceneCacheV3Async(string dir, OsmMeshBuilder.Result res,
+        Dictionary<string, object> terrainMeta, Node host = null)
+    {
+        try
+        {
+            var (meta, meshWrites, poiWrites) = BuildV3SceneMeta(
+                dir, res, terrainMeta, host ?? this, _unshaded);
+            string g = ProjectSettings.GlobalizePath(dir);
+            Directory.CreateDirectory(g);
+            // Тяжёлое IO — фон (чистый C#).
+            await Task.Run(() => WriteV3Binaries(g, meshWrites, poiWrites));
+            File.WriteAllText($"{g}/meta.json", JsonSerializer.Serialize(meta));
+            long bytes = new DirectoryInfo(g).EnumerateFiles()
+                .Sum(f => f.Length);
+            var nodesCnt = ((List<object>)meta["nodes"]).Count +
+                ((List<object>)meta["pois"]).Count;
+            GD.Print($"[7] сцена v3 сохранена: {dir} ({nodesCnt} ресурсов, " +
+                     $"{((List<object>)meta["labels"]).Count} подписей, {bytes / 1024} КиБ)");
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[7] кеш сцены v3: ошибка сохранения — {ex.Message}");
+        }
+    }
+
+    /// <summary>Результат загрузки кеша сцены (Ф16.1).</summary>
+    internal sealed class SceneCacheLoad
+    {
+        public bool Ok;
+        public long Verts;
+        public string Summary;
+        public SceneCounts Counts;
+    }
+
+    /// <summary>Ф16.1: загрузка кеша сцены с поддержкой формата v3 (бинарные
+    /// буферы): декод .bin — в фоне (bgDecode), ArrayMesh/ноды — главный.
+    /// Кеш v1/v2 — прежний LoadSceneCache без изменений.</summary>
+    private async Task<SceneCacheLoad> LoadSceneCacheAsync(string dir,
+        Node host = null, bool bgDecode = false)
+    {
+        var outp = new SceneCacheLoad();
+        try
+        {
+            string metaPath = ProjectSettings.GlobalizePath($"{dir}/meta.json");
+            if (!File.Exists(metaPath))
+                return outp;
+            var meta = JsonDocument.Parse(File.ReadAllText(metaPath)).RootElement;
+            int fmt = meta.TryGetProperty("format", out var fEl)
+                ? fEl.GetInt32() : 2;
+            if (fmt < 3)
+            {
+                outp.Ok = LoadSceneCache(dir, out outp.Verts, out outp.Summary,
+                    out outp.Counts, host);
+                return outp;
+            }
+
+            outp.Verts = meta.GetProperty("vertices").GetInt64();
+            outp.Summary = meta.GetProperty("summary").GetString() ?? "";
+            outp.Counts = ParseSceneCounts(meta);
+            var plainSet = new HashSet<string>(
+                meta.GetProperty("plain_nodes").EnumerateArray()
+                    .Select(j => j.GetString() ?? ""));
+            var recs = new List<(string Name, string Path, float Range, bool Plain)>();
+            foreach (var item in meta.GetProperty("nodes").EnumerateArray())
+            {
+                string name = item.GetProperty("name").GetString() ?? "";
+                string path = $"{dir}/{item.GetProperty("file").GetString()}";
+                if (!File.Exists(ProjectSettings.GlobalizePath(path)))
+                    continue;
+                float range = item.TryGetProperty("range_end", out var re)
+                    ? (float)re.GetDouble() : 0f;
+                recs.Add((name, ProjectSettings.GlobalizePath(path),
+                    range, plainSet.Contains(name)));
+            }
+            var poiPaths = new List<string>();
+            if (meta.TryGetProperty("pois", out var poisArr))
+                foreach (var item in poisArr.EnumerateArray())
+                {
+                    string path = $"{dir}/{item.GetProperty("file").GetString()}";
+                    if (File.Exists(ProjectSettings.GlobalizePath(path)))
+                        poiPaths.Add(ProjectSettings.GlobalizePath(path));
+                }
+
+            // Декод (фон при bgDecode): чистый C# + File — потокобезопасно.
+            List<(string Name, OsmMeshBuilder.SurfBuf[] Surfs, float Range, bool Plain)> meshes;
+            List<PoiGroup> poiGroups;
+            if (bgDecode && recs.Count > 0)
+            {
+                (meshes, poiGroups) = await Task.Run(
+                    () => DecodeV3Binaries(recs, poiPaths));
+            }
+            else
+            {
+                (meshes, poiGroups) = DecodeV3Binaries(recs, poiPaths);
+            }
+
+            Node target = host ?? this;
+            int meshN = 0;
+            foreach (var r in meshes)
+            {
+                var mesh = OsmMeshBuilder.MeshFromSurfs(r.Surfs.ToList());
+                if (mesh == null) continue;
+                var node = new MeshInstance3D { Name = r.Name, Mesh = mesh };
+                if (r.Range > 0)
+                    node.VisibilityRangeEnd = r.Range;
+                if (r.Plain)
+                    node.MaterialOverride = new StandardMaterial3D
+                    {
+                        VertexColorUseAsAlbedo = true,
+                        Roughness = 1.0f,
+                        Metallic = 0.0f,
+                        ShadingMode = _unshaded
+                            ? BaseMaterial3D.ShadingModeEnum.Unshaded
+                            : BaseMaterial3D.ShadingModeEnum.PerPixel,
+                        CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                    };
+                target.AddChild(node);
+                meshN++;
+            }
+            // POI-группы: прототипы резолвим на главном, мультимеши — как при билде.
+            foreach (var pg in poiGroups)
+                if (pg.Mesh == null)
+                    pg.Mesh = pg.ProtoName == null
+                        ? PoiMesh.Bake(pg.Name)
+                        : OsmMeshBuilder.GetOrBuildObjArrayMesh(
+                            pg.ProtoName, pg.ProtoTex, pg.ProtoTint, pg.ProtoOnlyTint);
+            int poiN = poiGroups.Count;
+            AddPoiLayers(poiGroups, host);
+            // Подписи/лампы/трубы — как в v2.
+            if (meta.TryGetProperty("labels", out var labels) &&
+                labels.GetArrayLength() > 0)
+            {
+                var parent = new Node3D { Name = "osm_labels" };
+                target.AddChild(parent);
+                foreach (var l in labels.EnumerateArray())
+                {
+                    float vr = l.TryGetProperty("v", out var vEl)
+                        ? (float)vEl.GetDouble() : 0f;
+                    var lb = new Label3D
+                    {
+                        Text = l.GetProperty("t").GetString() ?? "",
+                        Position = new Vector3(
+                            (float)l.GetProperty("x").GetDouble(),
+                            (float)l.GetProperty("y").GetDouble(),
+                            (float)l.GetProperty("z").GetDouble()),
+                        PixelSize = (float)l.GetProperty("px").GetDouble(),
+                        FontSize = 48,
+                        OutlineSize = 12,
+                        Modulate = l.TryGetProperty("c", out var cEl)
+                            ? new Color(cEl.GetString())
+                            : Colors.White,
+                        OutlineModulate = new Color(0, 0, 0, 0.9f),
+                        Billboard = !l.TryGetProperty("b", out var bEl) ||
+                                    bEl.GetInt64() == 1
+                            ? BaseMaterial3D.BillboardModeEnum.Enabled
+                            : BaseMaterial3D.BillboardModeEnum.Disabled,
+                    };
+                    if (l.TryGetProperty("y", out var yawEl))
+                        lb.RotationDegrees = new Vector3(0, (float)yawEl.GetDouble(), 0);
+                    if (vr > 0)
+                        lb.Set("visibility_range_end", vr);
+                    parent.AddChild(lb);
+                }
+                _cachedLabels = labels.GetArrayLength();
+            }
+            if (meta.TryGetProperty("lamps", out var lamps))
+                foreach (var l in lamps.EnumerateArray())
+                    _cachedLamps.Add(new Vector3(
+                        (float)l[0].GetDouble(),
+                        (float)l[1].GetDouble(),
+                        (float)l[2].GetDouble()));
+            if (meta.TryGetProperty("chimneys", out var chim))
+                foreach (var c in chim.EnumerateArray())
+                    _cachedChimneys.Add(new Vector3(
+                        (float)c[0].GetDouble(),
+                        (float)c[1].GetDouble(),
+                        (float)c[2].GetDouble()));
+            GD.Print($"[7] кеш сцены v3 {dir}: меш-узлов {meshN}, " +
+                     $"POI {poiN}, подписей {_cachedLabels}");
+            outp.Ok = meshN > 0 || poiN > 0;
+            return outp;
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[7] кеш сцены v3: ошибка загрузки — {ex.Message}");
+            return outp;
+        }
+    }
+
+    private static (List<(string Name, OsmMeshBuilder.SurfBuf[] Surfs, float Range, bool Plain)> Meshes,
+        List<PoiGroup> Pois) DecodeV3Binaries(
+            List<(string Name, string Path, float Range, bool Plain)> recs,
+            List<string> poiPaths)
+    {
+        var meshes = new List<(string, OsmMeshBuilder.SurfBuf[], float, bool)>();
+        foreach (var (name, path, range, plain) in recs)
+        {
+            try
+            {
+                using var br = new BinaryReader(File.OpenRead(path));
+                meshes.Add((name, ReadSurfBufs(br), range, plain));
+            }
+            catch { /* битый файл — узел пропускается */ }
+        }
+        var pois = new List<PoiGroup>();
+        foreach (var path in poiPaths)
+        {
+            try
+            {
+                using var br = new BinaryReader(File.OpenRead(path));
+                pois.Add(ReadPoiGroup(br));
+            }
+            catch { }
+        }
+        return (meshes, pois);
+    }
+
+    /// <summary>Ф16.1: чанковые узлы с бюджетом кадра — 24 ноды за кадр,
+    /// между порциями WaitFrames(1): добавление тайла не съедает кадр.</summary>
+    private async Task AddChunkNodesBudgeted(
+        List<OsmMeshBuilder.ChunkOut> chunks, string name, Node parent)
+    {
+        if (chunks == null || chunks.Count == 0) return;
+        const int batch = 24;
+        for (int i = 0; i < chunks.Count; i += batch)
+        {
+            int end = Math.Min(i + batch, chunks.Count);
+            for (int j = i; j < end; j++)
+            {
+                var c = chunks[j];
+                var node = new MeshInstance3D
+                {
+                    Name = $"{name}_c",
+                    Mesh = c.Mesh,
+                    VisibilityRangeEnd = c.RangeEnd,
+                };
+                parent.AddChild(node, true); // readable: дубли имён не «@MeshInstance3D@N»
+            }
+            if (end < chunks.Count)
+                await WaitFrames(1);
         }
     }
 
