@@ -74,6 +74,19 @@ public static class OsmMeshBuilder
         /// <summary>Записи объектов для отладочного выделения (GOR_PICK=1).</summary>
         public List<OsmPickInfo> Pickables = new();
 
+        // v0.68: прокси-пикер инстансированных OBJ-пропов (v0.48). Инстансы
+        // не попадают в вершины acc — Record молчал, и пропы не выделялись
+        // кликом. Каждый инстанс получает 12-треугольный бокс по мировому
+        // AABB в отдельном источнике; подсветка — реальный меш модели
+        // (OsmPickInfo.Model/InstXf). Src записей = -1, реальный индекс
+        // назначает Main при добавлении источника.
+        internal readonly List<(Transform3D Xf, Vector3 Min, Vector3 Max,
+            string Model)> PoiInstLog = new();
+        internal int PoiInstConsumed;
+        internal Acc PickProxyAcc;
+        public Vector3[] PickProxyVerts = Array.Empty<Vector3>();
+        public Vector3[] PickProxyNormals = Array.Empty<Vector3>();
+
         /// <summary>Кольца landuse-полигонов (с bbox для предфильтра):
         /// поверхность полигонов поднята на LanduseLiftLevel — точечные
         /// объекты (скамейки/лежаки) внутри них поднимаем на ту же высоту,
@@ -740,6 +753,7 @@ void fragment() {
     private static void Record(Result res, Acc acc, int start, int src,
         string osmType, long id, Dictionary<string, string> tags, string category)
     {
+        RecordInstancedProxies(res, osmType, id, tags, category); // v0.68
         if (!CollectPicks) return;
         int end = acc.VertCount;
         if (end == start) return;
@@ -759,11 +773,69 @@ void fragment() {
         });
     }
 
+    /// <summary>v0.68 (баг-фикс): инстансированные OBJ-пропы (v0.48, через
+    /// MultiMesh) не растят VertCount acc — Record молчал, пропы не
+    /// выделялись. Каждый инстанс, накопленный с прошлого Record, получает
+    /// прокси-запись: бокс по мировому AABB в источнике PickProxyAcc.
+    /// Вызывается в начале Record — поэтому инстансы приписываются
+    /// первому же Record-вызову после эмиссии (тот же узел/way).</summary>
+    private static void RecordInstancedProxies(Result res,
+        string osmType, long id, Dictionary<string, string> tags,
+        string category)
+    {
+        if (!CollectPicks) return;
+        int end = res.PoiInstLog.Count;
+        if (end == res.PoiInstConsumed) return;
+        res.PickProxyAcc ??= new Acc { SkipMainColor = true };
+        var acc = res.PickProxyAcc;
+        var white = new Color(1f, 1f, 1f);
+        for (int i = res.PoiInstConsumed; i < end; i++)
+        {
+            var (xf, mn, mx, model) = res.PoiInstLog[i];
+            int start = acc.VertCount;
+            EmitProxyBox(acc, mn, mx, white);
+            res.Pickables.Add(new OsmPickInfo
+            {
+                Src = -1, Start = start, Count = acc.VertCount - start,
+                OsmType = osmType, Id = id, Category = category,
+                Tags = tags, Name = tags?.GetValueOrDefault("name"),
+                Model = model, InstXf = xf,
+            });
+        }
+        res.PoiInstConsumed = end;
+    }
+
+    /// <summary>v0.68: 12-треугольный бокс по мировому AABB (нормали по
+    /// граням; двусторонний CPU-рейкаст пикера — winding не критичен).</summary>
+    private static void EmitProxyBox(Acc acc, Vector3 mn, Vector3 mx,
+        Color col)
+    {
+        var a = new Vector3(mn.X, mn.Y, mn.Z);
+        var b = new Vector3(mx.X, mn.Y, mn.Z);
+        var c = new Vector3(mx.X, mn.Y, mx.Z);
+        var d = new Vector3(mn.X, mn.Y, mx.Z);
+        var e = new Vector3(mn.X, mx.Y, mn.Z);
+        var f = new Vector3(mx.X, mx.Y, mn.Z);
+        var g = new Vector3(mx.X, mx.Y, mx.Z);
+        var h = new Vector3(mn.X, mx.Y, mx.Z);
+        void Quad(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Vector3 n)
+        {
+            acc.Tri(p0, n, p1, n, p2, n, col);
+            acc.Tri(p0, n, p2, n, p3, n, col);
+        }
+        Quad(a, d, c, b, Vector3.Down);
+        Quad(e, f, g, h, Vector3.Up);
+        Quad(a, b, f, e, new Vector3(0, 0, -1));
+        Quad(d, h, g, c, new Vector3(0, 0, 1));
+        Quad(a, e, h, d, new Vector3(-1, 0, 0));
+        Quad(b, c, g, f, new Vector3(1, 0, 0));
+    }
+
     // ------------------------------------------------------------------
     // Накопитель треугольников (неindexed: вершины в порядке треугольников)
     // ------------------------------------------------------------------
 
-    private sealed class Acc
+    internal sealed class Acc
     {
         public readonly List<Vector3> V = new();
         public readonly List<Vector3> N = new();
@@ -1078,6 +1150,7 @@ void fragment() {
             if (wayIdx % 20000 == 0)
                 GD.Print($"[bld] ways {wayIdx}/{osm.Ways.Count} " +
                          $"t={swBuild.ElapsedMilliseconds} мс");
+            res.PoiInstConsumed = res.PoiInstLog.Count; // v0.68: сброс чужих прокси
             if (w.Tags == null || w.Geometry is not { Length: >= 2 }) continue;
             NotImplementedLog.Begin($"way {w.Id}");
             try
@@ -1713,6 +1786,9 @@ void fragment() {
             if (nodeIdx % 20000 == 0)
                 GD.Print($"[bld] nodes {nodeIdx}/{osm.Nodes.Count} " +
                          $"t={swBuild.ElapsedMilliseconds} мс");
+            // v0.68: несъеденные прокси прошлой итерации не приписываем
+            // чужому объекту (спаны без Record — как и раньше без пикера)
+            res.PoiInstConsumed = res.PoiInstLog.Count;
             if (n.Tags == null) continue;
             // v0.59.0: игнорируемые значения тегов точечных объектов —
             // в notimplemented.txt (запрос пользователя: работа-список
@@ -1914,9 +1990,13 @@ void fragment() {
                 else if (isPoiTag)
                 {
                     int sP = barAcc.VertCount;
+                    int sPInst = res.InstancedPropCount;
                     BuildPoiNode(n.Tags, n.Id, (float)nx, (float)nz, lineDir,
                         grid, barAcc, rAcc, res, toRoad, roadDist);
-                    if (barAcc.VertCount > sP)
+                    // v0.68: инстансированные OBJ-пропы не растят VertCount —
+                    // Record нужен и ради прокси-пикера
+                    if (barAcc.VertCount > sP ||
+                        res.InstancedPropCount > sPInst)
                         Record(res, barAcc, sP, 4, "node", n.Id, n.Tags, "poi");
                 }
             }
@@ -1953,6 +2033,7 @@ void fragment() {
             if (relIdx % 2000 == 0)
                 GD.Print($"[bld] rels {relIdx}/{osm.Relations.Count} " +
                          $"t={swBuild.ElapsedMilliseconds} мс");
+            res.PoiInstConsumed = res.PoiInstLog.Count; // v0.68: сброс чужих прокси
             if (rel.Tags == null) continue;
             // v0.47 (Ф10.4): restriction-отношения — знак на via-узле
             // (первый обработчик отношений, до мультиполигонов);
@@ -2126,6 +2207,12 @@ void fragment() {
             lAcc.VertCount + barAcc.VertCount;
         if (LivingCity.Enabled && trafficSegs.Count > 0)
             res.TrafficPaths = LivingCity.BuildTrafficPaths(trafficSegs);
+        // v0.68: извлекаем прокси-боксы инстансов ДО Release
+        if (CollectPicks && res.PickProxyAcc is { VertCount: > 0 })
+        {
+            res.PickProxyVerts = res.PickProxyAcc.V.ToArray();
+            res.PickProxyNormals = res.PickProxyAcc.N.ToArray();
+        }
         // Ф15.1: освобождаем промежуточные буферы сразу после подсчёта вершин
         bAcc.Release();
         rAcc.Release();
@@ -7785,7 +7872,8 @@ void fragment() {
     }
 
     private static void AddObjPoiInstance(Result res, string groupKey,
-        ArrayMesh mesh, bool useColors, Transform3D t, Color col)
+        ArrayMesh mesh, bool useColors, Transform3D t, Color col,
+        string pickModel = null)
     {
         if (mesh == null) return;
         string poiName = SanitizePoiName(groupKey);
@@ -7802,6 +7890,13 @@ void fragment() {
         }
         g.Xforms.Add(t);
         if (useColors) g.Colors.Add(col);
+        // v0.68: журнал для прокси-пикера — мировой AABB модели в инстансе
+        if (CollectPicks && pickModel != null)
+        {
+            var wb = t * mesh.GetAabb();
+            res.PoiInstLog.Add((t, wb.Position, wb.Position + wb.Size,
+                pickModel));
+        }
     }
 
     /// <summary>Дерево: масштаб/наклон/поворот из хеша id; ствол и крона
@@ -7839,7 +7934,8 @@ void fragment() {
                 var am = GetOrBuildObjArrayMesh(name);
                 if (am != null)
                 {
-                    AddObjPoiInstance(_activeRes, name, am, false, t, whiteInst);
+                    AddObjPoiInstance(_activeRes, name, am, false, t,
+                        whiteInst, name);
                     _activeRes.InstancedPropCount++;
                 }
             }
@@ -7848,9 +7944,11 @@ void fragment() {
                 var amBase = GetOrBuildObjArrayMesh(name, null, tintMat, false);
                 var amTint = GetOrBuildObjArrayMesh(name, null, tintMat, true);
                 if (amBase != null)
-                    AddObjPoiInstance(_activeRes, name + "_base", amBase, false, t, whiteInst);
+                    AddObjPoiInstance(_activeRes, name + "_base", amBase,
+                        false, t, whiteInst, name);
                 if (amTint != null)
-                    AddObjPoiInstance(_activeRes, name + "_" + tintMat, amTint, true, t, tint);
+                    AddObjPoiInstance(_activeRes, name + "_" + tintMat, amTint,
+                        true, t, tint, name);
                 if (amBase != null || amTint != null)
                     _activeRes.InstancedPropCount++;
             }

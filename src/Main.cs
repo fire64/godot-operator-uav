@@ -117,6 +117,13 @@ public partial class Main : Node3D
     private readonly List<Vector3[]> _pickSources = new();
     private readonly List<Vector3[]> _pickNormals = new();
 
+    // v0.68: динамическая трава — refs для GrassLayer.FollowTick
+    // (см. GrassFollowUpdate); заполняются при построении начального слоя
+    private OsmData _osmRef;
+    private OsmGeoFrame _frameRef;
+    private int _grassBudget;
+    private bool _grassRocks = true, _grassUnshaded;
+
     public override async void _Ready()
     {
         var sw = Stopwatch.StartNew();
@@ -481,6 +488,15 @@ public partial class Main : Node3D
                 _pickNormals.Add(NormalArray(osmMeshes.Landuse));
                 _pickNormals.Add(NormalArray(osmMeshes.BarriersPick));
                 _picks.AddRange(osmMeshes.Pickables);
+                // v0.68: прокси-боксы инстансированных OBJ-пропов
+                if (osmMeshes.PickProxyVerts is { Length: > 0 })
+                {
+                    int proxySrc = _pickSources.Count;
+                    foreach (var r in osmMeshes.Pickables)
+                        if (r.Src == -1) r.Src = proxySrc;
+                    _pickSources.Add(osmMeshes.PickProxyVerts);
+                    _pickNormals.Add(osmMeshes.PickProxyNormals);
+                }
             }
         }
 
@@ -937,6 +953,11 @@ public partial class Main : Node3D
             bool grassLowViews = EnvS("GOR_LOW_VIEWS", "0") == "1";
             if (EnvS("GOR_GRASS", "1") == "1" && osm != null)
             {
+                // v0.68: refs для следования травы за камерой
+                _osmRef = osm; _frameRef = frame;
+                _grassBudget = EnvI("GOR_GRASS_BUDGET", 150000);
+                _grassRocks = EnvS("GOR_GRASS_ROCKS", "1") == "1";
+                _grassUnshaded = _unshaded;
                 t0 = sw.ElapsedMilliseconds;
                 var grassCenters = new List<(float x, float z)>();
                 string gpS = EnvS("GOR_POSE", "");
@@ -1417,6 +1438,8 @@ public partial class Main : Node3D
         _prevCaptured = captured;
 
         Vector3 p = _camera.GlobalPosition;
+        // v0.68: трава следует за камерой (слой больше не привязан к спавну)
+        GrassFollowUpdate();
         if (_compassLabel != null)
             _compassLabel.Text = FlightSearch.FormatCompass(-_camera.GlobalTransform.Basis.Z);
         if (_rainNode != null)
@@ -1445,6 +1468,36 @@ public partial class Main : Node3D
                   $"высота над рельефом {alt:F0} м · " +
                   $"{Math.Abs(lat):F3}°{(lat >= 0 ? "N" : "S")} " +
                   $"{Math.Abs(lon):F3}°{(lon >= 0 ? "E" : "W")}{streamTag}");
+    }
+
+    /// <summary>v0.68: перестройка слоя травы под камерой (фикс «трава
+    /// не рисуется»: слой строился один раз у точки спавна). В стриминге —
+    /// по OSM-данным тайла под камерой, иначе — по данным стартового
+    /// региона. Выборка идёт в фоновом потоке; подмена нод — на главном.</summary>
+    private void GrassFollowUpdate()
+    {
+        if (_osmRef == null || _camera == null) return;
+        var cp = _camera.GlobalPosition;
+        if (_streamer != null)
+        {
+            foreach (var t in _streamer.LoadedTiles)
+            {
+                if (t.Osm == null || t.Frame == null ||
+                    t.TerrainOnly || t.Grid == null) continue;
+                float lx = cp.X - t.OffsetX, lz = cp.Z - t.OffsetZ;
+                float tex = t.Grid.StepX * (t.Grid.W - 1);
+                if (lx < 0f || lz < 0f || lx > tex || lz > tex) continue;
+                float tAlt = cp.Y - t.Grid.SampleClamped(lx, lz);
+                GrassLayer.FollowTick(t.Root, lx, lz, tAlt, t.Osm,
+                    t.Frame.Value, t.Grid, _grassBudget, _grassRocks,
+                    _grassUnshaded);
+                return;
+            }
+            return;
+        }
+        float alt = cp.Y - _gridRef.SampleClamped(cp.X, cp.Z);
+        GrassLayer.FollowTick(this, cp.X, cp.Z, alt, _osmRef, _frameRef,
+            _gridRef, _grassBudget, _grassRocks, _grassUnshaded);
     }
 
     /// <summary>Массивы вершин/нормалей поверхности — источники пикера.</summary>
@@ -3605,6 +3658,60 @@ public partial class Main : Node3D
                     ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         }
 
+        // v0.68: прокси-пикер инстансированных OBJ-пропов (баг: после
+        // v0.48-инстансинга OBJ-пропы не выделялись кликом — треугольники
+        // не попадали в acc и Record молчал)
+        {
+            var v68 = new OsmData();
+            v68.Nodes.Add(new OsmNode { Id = 96001, Lat = 46.7055, Lon = 38.2081, Tags = new() { { "amenity", "bench" } } });
+            bool cpOld = OsmMeshBuilder.CollectPicks;
+            OsmMeshBuilder.CollectPicks = true;
+            var v68Res = OsmMeshBuilder.Build(v68, awGrid, awFrame);
+            OsmMeshBuilder.CollectPicks = cpOld;
+            var instRecs = v68Res.Pickables.FindAll(r => r.Model != null);
+            CheckTag("v0.68: инстанс bench получает прокси-запись пикера (Model/AABB)",
+                (v68Res.PickProxyVerts.Length > 0 && instRecs.Count >= 1 &&
+                 instRecs[0].Id == 96001 && instRecs[0].Category == "poi")
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+            var srcs68 = new List<Vector3[]>
+            {
+                Array.Empty<Vector3>(), Array.Empty<Vector3>(),
+                Array.Empty<Vector3>(), Array.Empty<Vector3>(),
+                Array.Empty<Vector3>(), Array.Empty<Vector3>(),
+            };
+            foreach (var r in v68Res.Pickables)
+                if (r.Src == -1) r.Src = srcs68.Count;
+            srcs68.Add(v68Res.PickProxyVerts);
+            var pk68 = new OsmPicker(v68Res.Pickables, srcs68);
+            var (bx68, bz68) = awFrame.ToWorld(46.7055, 38.2081);
+            var hit68 = pk68.Pick(new Vector3(bx68, 30f, bz68),
+                new Vector3(0, -1, 0), null);
+            Check("v0.68: рейкаст по прокси-боксу находит bench 96001",
+                hit68?.Id == 96001 ? 1 : 0, 1, 0.1);
+        }
+
+        // v0.68: динамическая трава — FollowTick перестраивает слой под
+        // новой позицией камеры (фикс «трава не рисуется» при полёте:
+        // слой строился один раз вокруг спавна). Selftest статичен —
+        // владельцем нод делаем корень дерева сцены.
+        {
+            var gOsm = new OsmData();   // без дорог/зданий — исключений нет
+            var gHost = (Node)((SceneTree)Engine.GetMainLoop()).Root;
+            float gExt = awGrid.StepX * (awGrid.W - 1);
+            var first = GrassLayer.Build(gOsm, awFrame, gExt, awGrid,
+                new List<(float, float)> { (15f, 15f) }, gHost, 2000, false, true);
+            var moved = GrassLayer.FollowTick(gHost, gExt - 30f, gExt - 30f,
+                2f, gOsm, awFrame, awGrid, 2000, false, true, sync: true);
+            var same = GrassLayer.FollowTick(gHost, gExt - 30f, gExt - 30f,
+                2f, gOsm, awFrame, awGrid, 2000, false, true, sync: true);
+            CheckTag("v0.68: FollowTick перестраивает траву на новом центре",
+                (first.tufts > 0 && moved.tufts > 0 && GrassLayer.NodeCount > 0 &&
+                 GrassLayer.NodeCount <= moved.chunks * 2 + 6)
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+            Check("v0.68: повторный тик на месте — без перестройки",
+                same.tufts == 0 ? 1 : 0, 1, 0.1);
+        }
+
         // v0.57.1: спавн по координатам — обращение Mercator в обе стороны
         {
             int stx = 4950, sty = 2561, sz = 13;
@@ -4289,6 +4396,8 @@ public partial class Main : Node3D
         await WaitFrames(1);
 
         OsmPicker tilePicker = null;
+        OsmData tileOsmKeep = null;      // v0.68: для динамической травы тайла
+        OsmGeoFrame? tileFrameKeep = null;
         if (!_noOsm && !terrainOnly)
         {
             try
@@ -4317,6 +4426,8 @@ public partial class Main : Node3D
                         North = north,
                         Scale = Math.Cos(_centerLat * Math.PI / 180.0),
                     };
+                    tileOsmKeep = tileOsm;
+                    tileFrameKeep = tileFrame;
                     var tileMeshes = OsmMeshBuilder.Build(tileOsm, tileGrid, tileFrame);
                     if (tileMeshes.BuildingChunks != null)
                         AddChunkNodes(tileMeshes.BuildingChunks, "osm_buildings", root);
@@ -4381,6 +4492,15 @@ public partial class Main : Node3D
                             NormalArray(tileMeshes.BarriersPick),
                             new Vector3[srcs[5].Length],
                         };
+                        // v0.68: прокси-боксы инстансированных пропов тайла
+                        if (tileMeshes.PickProxyVerts is { Length: > 0 })
+                        {
+                            int pSrc = srcs.Count;
+                            foreach (var r in tilePicks)
+                                if (r.Src == -1) r.Src = pSrc;
+                            srcs.Add(tileMeshes.PickProxyVerts);
+                            norms.Add(tileMeshes.PickProxyNormals);
+                        }
                         tilePicker = new OsmPicker(tilePicks, srcs);
                         tilePicker.SetNormals(norms);
                     }
@@ -4411,6 +4531,8 @@ public partial class Main : Node3D
             Root = root,
             Grid = tileGrid,
             Picker = tilePicker,
+            Osm = tileOsmKeep,
+            Frame = tileFrameKeep,
             OffsetX = origin.X,
             OffsetZ = origin.Z,
             Pinned = false,

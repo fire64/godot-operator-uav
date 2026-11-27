@@ -270,6 +270,10 @@ public sealed class RegionStreamer
         public Node3D Root;          // null только если стартовый регион мультитайловый в корне Main
         public TerrainData Grid;
         public OsmPicker Picker;     // Ф12.3: локальный пикер OSM-объектов тайла
+        // v0.68: данные тайла для динамической травы (GrassLayer.FollowTick);
+        // null у terrain-only и тайлов из дискового кеша сцены
+        public OsmData Osm;
+        public OsmGeoFrame? Frame;
         public float OffsetX;
         public float OffsetZ;
         public bool Pinned;

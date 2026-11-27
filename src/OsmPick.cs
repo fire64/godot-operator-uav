@@ -19,6 +19,11 @@ public sealed class OsmPickInfo
     public Dictionary<string, string> Tags;
     public int Src, Start, Count;               // диапазон вершин (кратен 3)
     public Aabb Box;                            // заполняет OsmPicker при инициализации
+    // v0.68: прокси-записи инстансированных OBJ-пропов (Src=-1 до назначения
+    // индекса в Main). Подсветка строится из реального меша модели,
+    // трансформированного инстансом, а не из прокси-бокса.
+    public string Model;
+    public Transform3D InstXf = Transform3D.Identity;
 
     public string Url => $"https://www.openstreetmap.org/{OsmType}/{Id}";
 }
@@ -88,6 +93,39 @@ public sealed class OsmPicker
     /// не «разбухает» (Grow), но не должна и ронять рендер.</summary>
     public ArrayMesh BuildHighlightMesh(OsmPickInfo r)
     {
+        // v0.68: прокси-запись инстанса — подсвечиваем реальный меш модели,
+        // трансформированный инстансом (бокс служит только CPU-рейкасту)
+        if (!string.IsNullOrEmpty(r.Model))
+        {
+            var om = ObjLoader.Get(r.Model);
+            if (om != null)
+            {
+                int total = 0;
+                foreach (var g in om.Groups) total += g.V.Count;
+                if (total > 0)
+                {
+                    var hlVerts = new Vector3[total];
+                    var hlNorms = new Vector3[total];
+                    var b = r.InstXf.Basis;
+                    var org = r.InstXf.Origin;
+                    int o = 0;
+                    foreach (var g in om.Groups)
+                        for (int i = 0; i < g.V.Count; i++)
+                        {
+                            hlVerts[o] = b * g.V[i] + org;
+                            hlNorms[o] = (b * g.N[i]).Normalized();
+                            o++;
+                        }
+                    var mArrays = new Godot.Collections.Array();
+                    mArrays.Resize((int)Mesh.ArrayType.Max);
+                    mArrays[(int)Mesh.ArrayType.Vertex] = hlVerts;
+                    mArrays[(int)Mesh.ArrayType.Normal] = hlNorms;
+                    var am = new ArrayMesh();
+                    am.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, mArrays);
+                    return am;
+                }
+            }
+        }
         if (r.Src < 0 || r.Src >= _sources.Count || r.Count <= 0)
             return null;
         Vector3[] v = _sources[r.Src];

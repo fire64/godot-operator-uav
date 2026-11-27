@@ -2,6 +2,7 @@ using Godot;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Threading.Tasks;
 
 namespace GodotOsmRender;
 
@@ -12,6 +13,12 @@ namespace GodotOsmRender;
 /// парковки, здания, вода, причалы. Чанки 150 м, VisibilityRangeEnd,
 /// ветер и дистанционный fade в шейдере. Камни-валуны отдельной
 /// мультимешем.
+/// v0.68 (баг-фикс «трава не рисуется»): слой строился ОДИН раз вокруг
+/// точки спавна (кольца ≤165 м), в полёте дальше пучков не было. Добавлено
+/// динамическое следование за камерой (GOR_GRASS_FOLLOW=1 по умолчанию):
+/// FollowTick перестраивает слой, когда камера ушла дальше
+/// GOR_GRASS_FOLLOW_DIST (90 м), выборка — в фоновом потоке (чистый C#),
+/// подмена нод — на главном.
 /// </summary>
 public static class GrassLayer
 {
@@ -19,7 +26,7 @@ public static class GrassLayer
     // Песочница рендерит на llvmpipe (софт-растеризатор): каждый
     // инстанс — дорогие вершинные преобразования в CPU-памяти. Потолок
     // стабильности ~150k пучков (230k+ → SIGKILL/segv на аэро-пресетах,
-    // фрустум которых накрывает все чанки). Плотность — к камере.
+    // фрустум которого накрывает все чанки). Плотность — к камере.
     private static readonly (float r0, float r1, float density)[] Rings =
     {
         (0f, 35f, 15f),
@@ -218,12 +225,12 @@ void fragment() {
         }
     }
 
-    // --- детерминированный RNG ---
-    private static uint _rngState;
-    private static float Rnd()
+    // --- детерминированный RNG (локальный для выборки — v0.68:
+    // выборка может идти в фоновом потоке, общий static нельзя) ---
+    private static float RndL(ref uint state)
     {
-        _rngState = _rngState * 747796405u + 2891336453u;
-        uint r = _rngState;
+        state = state * 747796405u + 2891336453u;
+        uint r = state;
         r = ((r >> ((int)(r >> 28) + 4)) ^ r) * 277803737u;
         r = (r >> 22) ^ r;
         return r / 4294967296f;
@@ -248,15 +255,75 @@ void fragment() {
                           (c * (1 - tx) + d2 * tx) * tz);
     }
 
-    // --- Меш травы и ноды (для скрытия после позы) ---
-    private static readonly List<Node> GrassNodes = new();
+    // --- Ноды травы по владельцам (v0.68: слой может принадлежать Main
+    // или корню стриминг-тайла; тайл выгружается вместе с травой) ---
+    private static readonly Dictionary<object, List<Node>> _grassByOwner = new();
+
+    /// <summary>Число живых травяных нод (selftest).</summary>
+    public static int NodeCount
+    {
+        get
+        {
+            int n = 0;
+            foreach (var l in _grassByOwner.Values) n += l.Count;
+            return n;
+        }
+    }
+
+    private static void AddGrassNode(object owner, Node n)
+    {
+        if (!_grassByOwner.TryGetValue(owner, out var l))
+            _grassByOwner[owner] = l = new List<Node>();
+        l.Add(n);
+    }
+
+    private static void ClearOwnerNodes(object owner)
+    {
+        if (!_grassByOwner.TryGetValue(owner, out var l)) return;
+        foreach (var n in l)
+            if (GodotObject.IsInstanceValid(n))
+                n.QueueFree();
+        _grassByOwner.Remove(owner);
+    }
+
+    private static void PruneOwners()
+    {
+        List<object> dead = null;
+        foreach (var kv in _grassByOwner)
+        {
+            kv.Value.RemoveAll(n => !GodotObject.IsInstanceValid(n));
+            if (kv.Value.Count == 0)
+                (dead ??= new List<object>()).Add(kv.Key);
+        }
+        if (dead != null)
+            foreach (var o in dead) _grassByOwner.Remove(o);
+    }
+
+    // v0.68: трава хранится максимум для трёх последних владельцев
+    // (текущий тайл + два соседа) — дальний полёт не накапливает слои;
+    // дальше 160 м пучки всё равно не видны (fade/VisibilityRangeEnd)
+    private static readonly List<object> _ownerMru = new();
+    private const int MaxOwners = 3;
+
+    private static void RememberOwner(object owner)
+    {
+        _ownerMru.Remove(owner);
+        _ownerMru.Insert(0, owner);
+        while (_ownerMru.Count > MaxOwners)
+        {
+            var old = _ownerMru[^1];
+            _ownerMru.RemoveAt(_ownerMru.Count - 1);
+            ClearOwnerNodes(old);
+        }
+    }
 
     /// <summary>Скрыть/показать все травяные ноды (аэро-пресеты
     /// не должны рендерить 150k инстансов на софт-растеризаторе).</summary>
     public static void SetVisible(bool visible)
     {
-        foreach (var n in GrassNodes)
-            if (n is Node3D n3) n3.Visible = visible;
+        foreach (var l in _grassByOwner.Values)
+            foreach (var n in l)
+                if (n is Node3D n3) n3.Visible = visible;
     }
 
     /// <summary>Quad в XY (X∈±0.5, Y∈0..1) с UV — меш пучка травы.
@@ -283,8 +350,68 @@ void fragment() {
         return st.Commit();
     }
 
+    // --- кешы мешей/материалов (v0.68: перестройки следования
+    // не должны пересоздавать шейдеры и текстуры) ---
+    private static Mesh _bladeMeshCache;
+    private static ShaderMaterial _grassMatCache;
+    private static bool _grassMatUnshaded;
+    private static ShaderMaterial _coverMatCache;
+    private static Mesh _rockMeshCache;
+    private static StandardMaterial3D _rockMatCache;
+
+    private static ShaderMaterial GrassMaterial(bool unshaded)
+    {
+        if (_grassMatCache != null && _grassMatUnshaded == unshaded)
+            return _grassMatCache;
+        var mat = new ShaderMaterial { Shader = new Shader { Code = GrassShader } };
+        string atlasPath = ProjectSettings.GlobalizePath("res://assets/grass_atlas.png");
+        var img = Image.LoadFromFile(atlasPath);
+        if (img != null)
+        {
+            if (!img.HasMipmaps()) img.GenerateMipmaps();
+            mat.SetShaderParameter("atlas", ImageTexture.CreateFromImage(img));
+        }
+        else
+            GD.PrintErr("[grass] атлас не найден: ", atlasPath);
+        if (unshaded) mat.SetShaderParameter("wind_strength", 0f);
+        _grassMatCache = mat;
+        _grassMatUnshaded = unshaded;
+        return mat;
+    }
+
+    private static ShaderMaterial CoverMaterial()
+    {
+        if (_coverMatCache != null) return _coverMatCache;
+        var cmat = new ShaderMaterial
+        {
+            Shader = new Shader { Code = CoverShader },
+        };
+        string coverPath = ProjectSettings.GlobalizePath("res://assets/grass_cover.png");
+        var cimg = Image.LoadFromFile(coverPath);
+        if (cimg != null)
+        {
+            if (!cimg.HasMipmaps()) cimg.GenerateMipmaps();
+            cmat.SetShaderParameter("cover_tex", ImageTexture.CreateFromImage(cimg));
+        }
+        else
+            GD.PrintErr("[grass] ковровая текстура не найдена: ", coverPath);
+        _coverMatCache = cmat;
+        return cmat;
+    }
+
+    // --- Результат фоновой выборки (чистые данные, без нод Godot) ---
+    private sealed class SampleResult
+    {
+        public Dictionary<(int, int), List<(Transform3D xf, Color cd, Color cc)>> Chunks = new();
+        public Dictionary<(int, int), List<(Transform3D xf, Color cd)>> CoverChunks = new();
+        public List<(Transform3D xf, float s)> RockXfs = new();
+        public int Placed, Tried, Covers;
+        public float Cx, Cz;
+    }
+
     /// <summary>Построить слой травы. centers — точки камер (референсная
-    /// первая). Возвращает (пучков, чанков, камней).</summary>
+    /// первая). Возвращает (пучков, чанков, камней). Перестройки
+    /// следования освобождают прежние ноды владельца.</summary>
     public static (int tufts, int chunks, int rocks) Build(
         OsmData osm, OsmGeoFrame frame, float extent, TerrainData grid,
         List<(float x, float z)> centers, Node parent, int budget,
@@ -292,7 +419,146 @@ void fragment() {
     {
         if (osm == null || centers == null || centers.Count == 0) return (0, 0, 0);
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        _rngState = 25011977u;
+        var s = SampleAll(osm, frame, extent, grid, centers, budget,
+            withRocks, 25011977u);
+        ClearOwnerNodes(parent);
+        int rocks = PlaceNodes(parent, s, unshaded);
+        RememberOwner(parent);
+        _lastOwner = parent;
+        _lastCX = centers[0].x;
+        _lastCZ = centers[0].z;
+        GD.Print($"[grass] пучков {s.Placed} / чанков {s.Chunks.Count} / " +
+                 $"ковров {s.Covers} / камней {rocks}, " +
+                 $"кандидатов {s.Tried}, за {sw.ElapsedMilliseconds} мс");
+        return (s.Placed, s.Chunks.Count, rocks);
+    }
+
+    // ------------------------------------------------------------------
+    // v0.68: динамическое следование травы за камерой
+    // ------------------------------------------------------------------
+
+    /// <summary>Следовать за камерой в полёте (по умолчанию вкл:
+    /// раньше слой строился один раз у спавна — «трава не рисуется»).</summary>
+    public static readonly bool FollowEnabled =
+        System.Environment.GetEnvironmentVariable("GOR_GRASS_FOLLOW") != "0";
+    private static readonly float FollowDist =
+        ParseEnvF("GOR_GRASS_FOLLOW_DIST", 90f);
+    /// <summary>Выше этой высоты над рельефом трава не видна (fade 160 м)
+    /// — не тратим бюджет на перестройки при перелётах.</summary>
+    private static readonly float FollowMaxAlt =
+        ParseEnvF("GOR_GRASS_FOLLOW_MAXALT", 250f);
+
+    private static float ParseEnvF(string name, float def)
+    {
+        string s = System.Environment.GetEnvironmentVariable(name);
+        return s != null && float.TryParse(s, NumberStyles.Float,
+            CultureInfo.InvariantCulture, out float v) && v > 1f ? v : def;
+    }
+
+    private static object _lastOwner;
+    private static float _lastCX = float.NaN, _lastCZ;
+    private static bool _sampleBusy, _sampleReady;
+    private static object _pendingOwner;
+    private static bool _pendingUnshaded;
+    private static (float x, float z) _pendingC;
+    private static SampleResult _pendingSample;
+
+    /// <summary>Перестроить слой под камеру, если та ушла от последнего
+    // центра дальше FollowDist (или владелец сменился — новый тайл
+    // стриминга). Выборка — в фоновом потоке; подмена нод — на главном
+    /// при очередном тике. sync=true — немедленно (selftest).
+    /// Возвращает (пучков, чанков, камней) только при синхронном пути.</summary>
+    public static (int tufts, int chunks, int rocks) FollowTick(
+        Node owner, float cx, float cz, float altAboveGround,
+        OsmData osm, OsmGeoFrame frame, TerrainData grid, int budget,
+        bool withRocks, bool unshaded, bool sync = false)
+    {
+        if (!FollowEnabled || budget <= 0 || osm == null || owner == null)
+            return (0, 0, 0);
+        PruneOwners();
+        FinishPending(owner, unshaded);
+
+        bool ownerChanged = !ReferenceEquals(owner, _lastOwner);
+        float dx = cx - _lastCX, dz = cz - _lastCZ;
+        bool need = ownerChanged ||
+                    !(dx * dx + dz * dz < FollowDist * FollowDist);
+        if (!need || _sampleBusy)
+            return (0, 0, 0);
+        // на большой высоте трава не видна — не перестраиваем
+        if (!ownerChanged && altAboveGround > FollowMaxAlt)
+            return (0, 0, 0);
+
+        _pendingOwner = owner;
+        _pendingUnshaded = unshaded;
+        _pendingC = (cx, cz);
+        if (sync)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var s = SampleAll(osm, frame, grid.StepX * (grid.W - 1), grid,
+                new List<(float, float)> { _pendingC }, budget, withRocks,
+                (uint)System.HashCode.Combine(cx, cz));
+            ClearOwnerNodes(owner);
+            PlaceNodes(owner, s, unshaded);
+            RememberOwner(owner);
+            _lastOwner = owner;
+            _lastCX = cx; _lastCZ = cz;
+            GD.Print($"[grass] follow: пучков {s.Placed} / чанков {s.Chunks.Count} " +
+                     $"за {sw.ElapsedMilliseconds} мс");
+            return (s.Placed, s.Chunks.Count, s.RockXfs.Count);
+        }
+        _sampleBusy = true;
+        uint seed = (uint)System.HashCode.Combine(cx, cz);
+        var cArgs = (osm, frame, grid, cx, cz, budget, withRocks);
+        Task.Run(() =>
+        {
+            try
+            {
+                _pendingSample = SampleAll(cArgs.osm, cArgs.frame,
+                    cArgs.grid.StepX * (cArgs.grid.W - 1), cArgs.grid,
+                    new List<(float, float)> { (cArgs.cx, cArgs.cz) },
+                    cArgs.budget, cArgs.withRocks, seed);
+                _sampleReady = true;
+            }
+            catch (Exception e)
+            {
+                GD.PushError($"[grass] follow: {e.GetType().Name}: {e.Message}");
+                _sampleBusy = false;
+            }
+        });
+        return (0, 0, 0);
+    }
+
+    private static void FinishPending(Node owner, bool unshaded)
+    {
+        if (!_sampleReady) return;
+        _sampleReady = false;
+        _sampleBusy = false;
+        var po = _pendingOwner;
+        var ps = _pendingSample;
+        var pu = _pendingUnshaded;
+        _pendingSample = null;
+        if (po == null || ps == null) return;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        ClearOwnerNodes(po);
+        PlaceNodes(po, ps, pu);
+        RememberOwner(po);
+        _lastOwner = po;
+        _lastCX = _pendingC.x;
+        _lastCZ = _pendingC.z;
+        GD.Print($"[grass] follow: пучков {ps.Placed} / чанков {ps.Chunks.Count} " +
+                 $"за {sw.ElapsedMilliseconds} мс");
+    }
+
+    // ------------------------------------------------------------------
+    // Выборка (чистый C#, безопасна в фоновом потоке)
+    // ------------------------------------------------------------------
+
+    private static SampleResult SampleAll(OsmData osm, OsmGeoFrame frame,
+        float extent, TerrainData grid, List<(float x, float z)> centers,
+        int budget, bool withRocks, uint seed)
+    {
+        var s = new SampleResult { Cx = centers[0].x, Cz = centers[0].z };
+        uint rng = seed == 0 ? 25011977u : seed;
 
         // --- 1. Индекс исключений и зелёных полигонов из OSM ---
         var ex = new Excluder();
@@ -314,7 +580,7 @@ void fragment() {
                     continue;
                 }
                 if (t.TryGetValue("natural", out string nat) &&
-                    (nat == "water" || nat == "wetland")) 
+                    (nat == "water" || nat == "wetland"))
                 {
                     ex.AddPoly(RingOf(w.Geometry, frame, extent, closed: true), 0.8f);
                     continue;
@@ -362,8 +628,8 @@ void fragment() {
                 planned += Math.PI * ((double)r1 * r1 - r0 * r0) * dens;
         float factor = planned > budget ? (float)(budget / planned) : 1f;
 
-        var chunks = new Dictionary<(int, int), List<(Transform3D xf, Color cd, Color cc)>>();
-        var coverChunks = new Dictionary<(int, int), List<(Transform3D xf, Color cd)>>();
+        var chunks = s.Chunks;
+        var coverChunks = s.CoverChunks;
         int placed = 0, tried = 0, covers = 0;
 
         foreach (var (cx, cz) in centers)
@@ -376,8 +642,8 @@ void fragment() {
                 int target = (int)(area * dens * factor);
                 for (int i = 0; i < target * 2 && placed < budget; i++)
                 {
-                    float r = r0 + (r1 - r0) * MathF.Sqrt(Rnd());
-                    float a = Rnd() * MathF.PI * 2f;
+                    float r = r0 + (r1 - r0) * MathF.Sqrt(RndL(ref rng));
+                    float a = RndL(ref rng) * MathF.PI * 2f;
                     float px = cx + MathF.Cos(a) * r;
                     float pz = cz + MathF.Sin(a) * r;
                     if (px < 2 || pz < 2 || px > extent - 2 || pz > extent - 2)
@@ -388,17 +654,17 @@ void fragment() {
                     if (mask < 0.08f) continue;                 // проплешина
                     if (ex.Blocked(p)) continue;
                     float boost = greenIndex.Blocked(p) ? 1.7f : 1f;
-                    if (Rnd() > boost * (0.25f + 0.75f * mask) * 1.5f) continue;
+                    if (RndL(ref rng) > boost * (0.25f + 0.75f * mask) * 1.5f) continue;
 
                     float gy = grid.SampleClamped(px, pz);
                     float dry = Math.Clamp((0.34f - mask) * 2.4f, 0f, 1f) * 0.75f;
                     // тайл: 0/1 зелёные, 2 сухие колосья, 3 цветы
-                    float tr = Rnd();
+                    float tr = RndL(ref rng);
                     float tile = tr < 0.28f ? 0f : tr < 0.56f ? 1f
                                : tr < 0.70f ? 2f : 3f;
                     if (dry > 0.55f && tile == 3f) tile = 2f;
-                    float sx = 1.5f + Rnd() * 0.7f;
-                    float sy = (0.7f + Rnd() * 0.5f) *
+                    float sx = 1.5f + RndL(ref rng) * 0.7f;
+                    float sy = (0.7f + RndL(ref rng) * 0.5f) *
                         (greenIndex.Blocked(p) ? 1.15f : 1f);
                     // basis identity: scale пучка передаётся через
                     // per-instance COLOR, билборд делает шейдер
@@ -406,7 +672,7 @@ void fragment() {
                     var xf = new Transform3D(basis,
                         new Vector3(px, gy - 0.04f, pz));
                     var cd = new Color(sx, sy, dry, tile);
-                    var cdCustom = new Color(Rnd() * 6.28f, 0f, 0f, 0f);
+                    var cdCustom = new Color(RndL(ref rng) * 6.28f, 0f, 0f, 0f);
                     var key = ((int)(px / ChunkSize), (int)(pz / ChunkSize));
                     if (!chunks.TryGetValue(key, out var l))
                         chunks[key] = l = new List<(Transform3D, Color, Color)>();
@@ -414,45 +680,71 @@ void fragment() {
                     placed++;
                     // «ковёр»: крупный плоский quad-пятно под пучками —
                     // даёт сплошной зелёный фон без тысяч инстансов
-                    if (Rnd() < 0.045f)
+                    if (RndL(ref rng) < 0.045f)
                     {
-                        float cs = 3.5f + Rnd() * 3.5f;
+                        float cs = 3.5f + RndL(ref rng) * 3.5f;
                         var cxf = new Transform3D(
                             Basis.FromScale(new Vector3(cs, 1f, cs)),
                             new Vector3(px, gy + 0.05f, pz));
                         var ckey = ((int)(px / ChunkSize), (int)(pz / ChunkSize));
                         if (!coverChunks.TryGetValue(ckey, out var cl))
                             coverChunks[ckey] = cl = new List<(Transform3D, Color)>();
-                        cl.Add((cxf, new Color((float)(int)(Rnd() * 4f), 0f, 0f, 0f)));
+                        cl.Add((cxf, new Color((float)(int)(RndL(ref rng) * 4f), 0f, 0f, 0f)));
                         covers++;
                     }
                 }
             }
         }
+        s.Placed = placed;
+        s.Tried = tried;
+        s.Covers = covers;
+
+        // --- 4а. Сэмплирование камней-валунов (чистое) ---
+        if (withRocks)
+        {
+            foreach (var (cx, cz) in centers)
+            {
+                for (int i = 0; i < 26; i++)
+                {
+                    float a = RndL(ref rng) * MathF.PI * 2f;
+                    float r = 8f + 115f * MathF.Sqrt(RndL(ref rng));
+                    float px = cx + MathF.Cos(a) * r;
+                    float pz = cz + MathF.Sin(a) * r;
+                    if (px < 3 || pz < 3 || px > extent - 3 || pz > extent - 3)
+                        continue;
+                    var p = new P2(px, pz);
+                    if (VNoise(px, pz, 34f) < 0.2f || ex.Blocked(p)) continue;
+                    float sc = 0.22f + RndL(ref rng) * RndL(ref rng) * 0.95f;
+                    var basis = new Basis(new Vector3(1, 0, 0), RndL(ref rng) * 6.28f)
+                        .Scaled(new Vector3(sc, sc * (0.6f + RndL(ref rng) * 0.5f), sc));
+                    float gy = grid.SampleClamped(px, pz);
+                    s.RockXfs.Add((new Transform3D(basis,
+                        new Vector3(px, gy - sc * 0.25f, pz)), sc));
+                }
+            }
+        }
+        return s;
+    }
+
+    // ------------------------------------------------------------------
+    // Создание нод Godot (только главный поток)
+    // ------------------------------------------------------------------
+
+    private static int PlaceNodes(object owner, SampleResult s, bool unshaded)
+    {
+        var chunks = s.Chunks;
+        var coverChunks = s.CoverChunks;
 
         // --- 3. Материал и чанки ---
-        GrassNodes.Clear();
-        var bladeMesh = BladeMesh();
-        var shader = new Shader { Code = GrassShader };
-        var mat = new ShaderMaterial { Shader = shader };
-        string atlasPath = ProjectSettings.GlobalizePath("res://assets/grass_atlas.png");
-        var img = Image.LoadFromFile(atlasPath);
-        if (img != null)
-        {
-            if (!img.HasMipmaps()) img.GenerateMipmaps();
-            mat.SetShaderParameter("atlas", ImageTexture.CreateFromImage(img));
-        }
-        else
-            GD.PrintErr("[grass] атлас не найден: ", atlasPath);
-        if (unshaded) mat.SetShaderParameter("wind_strength", 0f);
-
+        var mat = GrassMaterial(unshaded);
+        _bladeMeshCache ??= BladeMesh();
         foreach (var kv in chunks)
         {
             if (kv.Value.Count == 0) continue;
             var mm = new MultiMesh
             {
                 TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-                Mesh = bladeMesh,
+                Mesh = _bladeMeshCache,
                 UseColors = true,
                 UseCustomData = true,
                 InstanceCount = kv.Value.Count,
@@ -481,26 +773,14 @@ void fragment() {
                     (kv.Key.Item1 + 0.5f) * ChunkSize, 0f,
                     (kv.Key.Item2 + 0.5f) * ChunkSize),
             };
-            parent.AddChild(node, true);
-            GrassNodes.Add(node);
+            ((Node)owner).AddChild(node, true);
+            AddGrassNode(owner, node);
         }
 
         // --- 3b. Ковры: те же чанки, плоские quads ---
-        if (covers > 0)
+        if (s.Covers > 0)
         {
-            var cmat = new ShaderMaterial
-            {
-                Shader = new Shader { Code = CoverShader },
-            };
-            string coverPath = ProjectSettings.GlobalizePath("res://assets/grass_cover.png");
-            var cimg = Image.LoadFromFile(coverPath);
-            if (cimg != null)
-            {
-                if (!cimg.HasMipmaps()) cimg.GenerateMipmaps();
-                cmat.SetShaderParameter("cover_tex", ImageTexture.CreateFromImage(cimg));
-            }
-            else
-                GD.PrintErr("[grass] ковровая текстура не найдена: ", coverPath);
+            var cmat = CoverMaterial();
             var plane = new PlaneMesh { Size = new Vector2(1f, 1f) };
             foreach (var kv in coverChunks)
             {
@@ -532,20 +812,65 @@ void fragment() {
                         (kv.Key.Item1 + 0.5f) * ChunkSize, 0f,
                         (kv.Key.Item2 + 0.5f) * ChunkSize),
                 };
-                parent.AddChild(node, true);
-                GrassNodes.Add(node);
+                ((Node)owner).AddChild(node, true);
+                AddGrassNode(owner, node);
             }
         }
 
         // --- 4. Камни-валуны ---
         int rocks = 0;
-        if (withRocks)
-            rocks = BuildRocks(centers, grid, ex, extent, parent);
+        if (s.RockXfs.Count > 0)
+        {
+            _rockMeshCache ??= BuildRockMesh();
+            _rockMatCache ??= new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.52f, 0.50f, 0.46f),
+                Roughness = 0.95f,
+            };
+            var mm = new MultiMesh
+            {
+                TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                Mesh = _rockMeshCache,
+                InstanceCount = s.RockXfs.Count,
+            };
+            for (int i = 0; i < s.RockXfs.Count; i++)
+                mm.SetInstanceTransform(i, s.RockXfs[i].xf);
+            var node = new MultiMeshInstance3D
+            {
+                Name = "grass_rocks",
+                Multimesh = mm,
+                MaterialOverride = _rockMatCache,
+            };
+            ((Node)owner).AddChild(node, true);
+            AddGrassNode(owner, node);
+            rocks = s.RockXfs.Count;
+        }
+        return rocks;
+    }
 
-        GD.Print($"[grass] пучков {placed} / чанков {chunks.Count} / " +
-                 $"ковров {covers} / камней {rocks}, " +
-                 $"кандидатов {tried}, за {sw.ElapsedMilliseconds} мс");
-        return (placed, chunks.Count, rocks);
+    /// <summary>Деформированный меш валуна (кеш, v0.68).</summary>
+    private static Mesh BuildRockMesh()
+    {
+        var st = new SurfaceTool();
+        st.Begin(Mesh.PrimitiveType.Triangles);
+        var sph = new SphereMesh
+        {
+            Radius = 1f, Height = 2f,
+            RadialSegments = 14, Rings = 7,
+        };
+        var arr = sph.GetMeshArrays();
+        var verts = (Vector3[])arr[(int)Mesh.ArrayType.Vertex];
+        var idx = (int[])arr[(int)Mesh.ArrayType.Index];
+        for (int i = 0; i < verts.Length; i++)
+        {
+            var v = verts[i];
+            float n = VNoise(v.X * 3f + 10f, v.Z * 3f + v.Y * 2f, 1.1f);
+            st.AddVertex(v * (0.82f + 0.36f * n));
+        }
+        for (int i = 0; i < idx.Length; i++)
+            st.AddIndex(idx[i]);
+        st.GenerateNormals();
+        return st.Commit();
     }
 
     private static List<P2> RingOf(double[][] geo, OsmGeoFrame frame,
@@ -578,76 +903,5 @@ void fragment() {
                 ex.AddSeg(prev.Value, cur, half);
             prev = cur;
         }
-    }
-
-    // --- Валуны: деформированная сфера, мультимеш ---
-    private static int BuildRocks(List<(float x, float z)> centers,
-        TerrainData grid, Excluder ex, float extent, Node parent)
-    {
-        var st = new SurfaceTool();
-        st.Begin(Mesh.PrimitiveType.Triangles);
-        var sph = new SphereMesh
-        {
-            Radius = 1f, Height = 2f,
-            RadialSegments = 14, Rings = 7,
-        };
-        var arr = sph.GetMeshArrays();
-        var verts = (Vector3[])arr[(int)Mesh.ArrayType.Vertex];
-        var idx = (int[])arr[(int)Mesh.ArrayType.Index];
-        for (int i = 0; i < verts.Length; i++)
-        {
-            var v = verts[i];
-            float n = VNoise(v.X * 3f + 10f, v.Z * 3f + v.Y * 2f, 1.1f);
-            st.AddVertex(v * (0.82f + 0.36f * n));
-        }
-        for (int i = 0; i < idx.Length; i++)
-            st.AddIndex(idx[i]);
-        st.GenerateNormals();
-        var rockMesh = st.Commit();
-
-        var rockMat = new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.52f, 0.50f, 0.46f),
-            Roughness = 0.95f,
-        };
-
-        var xfs = new List<Transform3D>();
-        foreach (var (cx, cz) in centers)
-        {
-            for (int i = 0; i < 26; i++)
-            {
-                float a = Rnd() * MathF.PI * 2f;
-                float r = 8f + 115f * MathF.Sqrt(Rnd());
-                float px = cx + MathF.Cos(a) * r;
-                float pz = cz + MathF.Sin(a) * r;
-                if (px < 3 || pz < 3 || px > extent - 3 || pz > extent - 3)
-                    continue;
-                var p = new P2(px, pz);
-                if (VNoise(px, pz, 34f) < 0.2f || ex.Blocked(p)) continue;
-                float s = 0.22f + Rnd() * Rnd() * 0.95f;
-                var basis = new Basis(new Vector3(1, 0, 0), Rnd() * 6.28f)
-                    .Scaled(new Vector3(s, s * (0.6f + Rnd() * 0.5f), s));
-                float gy = grid.SampleClamped(px, pz);
-                xfs.Add(new Transform3D(basis,
-                    new Vector3(px, gy - s * 0.25f, pz)));
-            }
-        }
-        if (xfs.Count == 0) return 0;
-        var mm = new MultiMesh
-        {
-            TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-            Mesh = rockMesh,
-            InstanceCount = xfs.Count,
-        };
-        for (int i = 0; i < xfs.Count; i++)
-            mm.SetInstanceTransform(i, xfs[i]);
-        var node = new MultiMeshInstance3D
-        {
-            Name = "grass_rocks",
-            Multimesh = mm,
-            MaterialOverride = rockMat,
-        };
-        parent.AddChild(node, true);
-        return xfs.Count;
     }
 }

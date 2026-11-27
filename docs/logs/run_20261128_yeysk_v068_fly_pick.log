@@ -1,0 +1,121 @@
+Godot Engine v4.7.2.stable.mono.official.ed1daf0bf - https://godotengine.org
+WARNING: Could not set V-Sync mode, as changing V-Sync mode is not supported by the graphics driver.
+     at: set_use_vsync (platform/linuxbsd/x11/gl_manager_x11.cpp:372)
+OpenGL API 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 - Compatibility - Using Device: Mesa - llvmpipe (LLVM 19.1.7, 256 bits)
+ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+ALSA lib conf.c:5205:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+ALSA lib conf.c:5205:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+ALSA lib conf.c:5205:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+ALSA lib conf.c:5728:(snd_config_expand) Evaluate error: No such file or directory
+ALSA lib pcm.c:2722:(snd_pcm_open_noupdate) Unknown PCM default
+ERROR: Condition "status < 0" is true. Returning: ERR_CANT_OPEN
+   at: init_output_device (drivers/alsa/audio_driver_alsa.cpp:97)
+WARNING: All audio drivers failed, falling back to the dummy driver.
+     at: initialize (servers/audio/audio_server.cpp:258)
+
+=== godot_osm_render :: Этап 2: ландшафт + спутник + OSM-данные (здания/дороги) ===
+Engine: 4.7.2-stable (official)
+Центр: 46.737291N 38.288904E | terrain z13 r0 | спутник z15 | mesh 513 | texture 2048 | hScale 1 | OSM: auto
+[clouds] 9 кучевых облаков
+[3] bbox: N 46.73986, S 46.70974, W 38.27637, E 38.32031
+[1] terrain-тайлы 1/1 за 142 мс
+[2] сетка 513x513, шаг 6.5 м, высоты -6..12 м (14 мс)
+[4] satellite-тайлы 16/16 за 144 мс
+[5] склейка 4x4 тайлов по 256px, пропущено 0 (12 мс)
+[5] текстура 2048x2048 готова
+[6] меш: 263169 вершин, 524288 треугольников (62 мс) [arrays]
+[chk] badVerts=0 badNorms=0 badUvs=0 n=513 surface_aabb=(3352.6848, 17.612955, 3352.6848)
+[dbg] surface_count=1 aabb_pos=(0, -5.721012, 0) aabb_size=(3352.6848, 17.612955, 3352.6848)
+[7] OSM: 32732 узлов, 7995 путей, 53 отношений, источник osmapi (из кэша) за 232 мс
+[7] зданий:4406 дорог:974 (footway:489 service:367 residential:58 steps:25 tertiary:18 path:5 pedestrian:4 unclassified:3) водотоков:20 ж-д:56 landuse:230 natural:135 leisure:87 amenity:77 barrier:1857 тегированных узлов:3041
+[bld] nodes 20000/32732 t=1353 мс
+[power] опор 0 OSM + 216 уличных, пролётов 141
+[dbg] accs: bld=1363881 roads=294156 bar=455910 water=3603 land=10185
+[living] авто:135 трамв:0 реч:0 | колеса:0 краны:14 маяки:2
+[nilog] notimplemented.txt: 55 записей -> /home/z/my-project/godot_osm_render/screenshots/notimplemented.txt
+[nilog] дубль -> /home/z/my-project/godot_osm_render/notimplemented.txt
+[8] OSM-меши: зданий:4330 дорог:963 вода:40 фонари-lit:777  окна-ряды:14391 ландшафт:218 барьеры:2003 | мультиполигонов:10 мостов:18 тоннелей-пропущено:0 обрезано частичных:30 отброшено:0 разомкнутых колец:0 вода-скипнуто:0 фолбэков-трианг:14 жд:56 аэро:0 парковок:23 море:5 порт:47 ёмк:19 power:9 спец:81 POI:2285 (деревья:963, инвентарь площадок:48) навесы:173 знаки-ограничений:10 (скипнуто:5) лежачих:4 (скипнуто:0) площади:6, вершин OSM-мешей:2127735 | инстансов-пропов:3240 (76 групп) | ПГ-люк:29 такт:11 остр:0 seamark:0 | цоколь:22013 горящих окон:11992 фото-окон:17686 витрин:2100 пена:139 за 3421 мс
+[rooflog] итог: оформлено 2330, плоских с формой 0; детальный журнал: GOR_ROOF_LOG=1
+[spawn] точка 46.737291,38.288904 → мир (956.5, 286.1), обратное: 46.737291,38.288904
+[9c] дым труб: эмиттеров 11
+[stream] стример готов: z13 старт (4967,2890)..(4967,2890), тайл 3353 м, margin 0.35, keepRadius 1, maxTiles 6
+[fly] свободная камера включена: pos=(956.46106, 1.1030326, 286.05334) fwd=(-0, -0, -1)
+[pick] пикер: 12088 объектов, источников 6, размеры: 1363881,294156,2769,10185,455910,143064
+[pick] валидация: 12088 записей согласованы с источниками
+[pick] выделено: node 1103191560 (poi) «»
+[pick] auto 38.2827918,46.7162291 → node 1103191560 (poi) «»
+[stream] старт подгрузки тайла z13 (4967,2889) (очередь: 2, активно: 1/6)
+[stream] стыковка кромок рельефа тайла (4967,2889): 1 гран.
+[OsmLoader] overpass-api.de не удался: Network is unreachable (overpass-api.de:443)
+[OsmLoader] overpass.kumi.systems не удался: HTTP 429
+[OsmLoader] overpass.private.coffee не удался: HTTP 429
+[OsmLoader] overpass.osm.jp не удался: Name or service not known (overpass.osm.jp:443)
+[OsmLoader] кэш записан: /home/z/my-project/tile_cache/osm/osm_s46.7399_w38.2764_n46.7700_e38.3203.json
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=14160 roads=2046 bar=8922 water=690 land=1233
+[stream] OSM тайла (4967,2889): зд:51 дор:11 верш:27051 инст:149 pick:311
+[stream] тайл z13 (4967,2889) готов за 11081 мс (активно: 2/6)
+[stream] старт подгрузки тайла z13 (4966,2890) (очередь: 1, активно: 2/6)
+[stream] стыковка кромок рельефа тайла (4966,2890): 1 гран.
+[OsmLoader] overpass-api.de не удался: Network is unreachable (overpass-api.de:443)
+[OsmLoader] overpass.kumi.systems не удался: HTTP 429
+[OsmLoader] overpass.private.coffee не удался: HTTP 429
+[OsmLoader] overpass.osm.jp не удался: Name or service not known (overpass.osm.jp:443)
+[OsmLoader] кэш записан: /home/z/my-project/tile_cache/osm/osm_s46.7097_w38.2324_n46.7399_e38.2764.json
+[bld] nodes 20000/46565 t=753 мс
+[bld] nodes 40000/46565 t=789 мс
+[power] опор 3 OSM + 286 уличных, пролётов 208
+[dbg] accs: bld=1753671 roads=255102 bar=523074 water=2355 land=11913
+[living] авто:126 трамв:0 реч:0 | колеса:1 краны:13 маяки:0
+[stream] OSM тайла (4966,2890): зд:7341 дор:751 верш:2546115 инст:3391 pick:15058
+[stream] тайл z13 (4966,2890) готов за 16716 мс (активно: 3/6)
+[stream] старт подгрузки тайла z13 (4966,2889) (очередь: 0, активно: 3/6)
+[stream] стыковка кромок рельефа тайла (4966,2889): 2 гран.
+[OsmLoader] overpass-api.de не удался: Network is unreachable (overpass-api.de:443)
+[OsmLoader] overpass.kumi.systems не удался: HTTP 429
+[OsmLoader] overpass.private.coffee не удался: HTTP 429
+[OsmLoader] overpass.osm.jp не удался: Name or service not known (overpass.osm.jp:443)
+[OsmLoader] кэш записан: /home/z/my-project/tile_cache/osm/osm_s46.7399_w38.2324_n46.7700_e38.2764.json
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=0 roads=0 bar=0 water=0 land=0
+[stream] OSM тайла (4966,2889): зд:0 дор:0 верш:0 инст:0
+[stream] тайл z13 (4966,2889) готов за 9272 мс (активно: 4/6)
+X connection to :96 broken (explicit kill or server shutdown).
+ERROR: BUG: Unreferenced static string to 0: .
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: _request_gizmo_for_id
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: servers
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: _enter_world
+   at: unref (core/string/string_name.cpp:118)
+WARNING: A Thread object is being destroyed without its completion having been realized.
+Please call wait_to_finish() on it to ensure correct cleanup.
+     at: ~Thread (core/os/thread.cpp:116)
+ERROR: 7 RID allocations of type '23NavMeshGeometryParser2D' were leaked at exit.
+ERROR: 6 RID allocations of type '23NavMeshGeometryParser3D' were leaked at exit.
+ERROR: Pages in use exist at exit in PagedAllocator: N12VariantPools11BucketLargeE
+   at: ~PagedAllocator (./core/templates/paged_allocator.h:170)
+ERROR: Pages in use exist at exit in PagedAllocator: N12VariantPools12BucketMediumE
+   at: ~PagedAllocator (./core/templates/paged_allocator.h:170)
+ERROR: Pages in use exist at exit in PagedAllocator: N12VariantPools11BucketSmallE
+   at: ~PagedAllocator (./core/templates/paged_allocator.h:170)
+ERROR: 7 RID allocations of type 'PN13RichTextLabel4ItemE' were leaked at exit.
+ERROR: BUG: Unreferenced static string to 0: _create_mesh_array
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: _shaped_text_get_carets
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: _shaped_text_get_line_breaks
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: _initialize
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: _exists
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: _recognize_path
+   at: unref (core/string/string_name.cpp:118)
+ERROR: BUG: Unreferenced static string to 0: _reset_state
+   at: unref (core/string/string_name.cpp:118)
+ERROR: Pages in use exist at exit in PagedAllocator: N10StringName5_DataE
+   at: ~PagedAllocator (./core/templates/paged_allocator.h:170)
