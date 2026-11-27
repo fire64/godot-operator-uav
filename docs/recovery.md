@@ -22,6 +22,9 @@
 1. **APT-пакеты** (если пропали): `sudo apt-get install -y xvfb mesa-utils libgl1-mesa-dri`
    (в текущей песочнице нет sudo — если пакетов нет, проверить `ls /usr/lib/x86_64-linux-gnu/dri/swrast_dri.so`;
    в прошлых запусках xvfb и mesa уже были в базовом образе).
+   ВНИМАНИЕ (2026-11-28): в свежих базовых образах есть `Xvfb`, но **нет `xauth`** —
+   `xvfb-run` падает («xauth command not found»). `scripts/run_stage1.sh` запускает
+   `Xvfb :N` напрямую (N = 90 + RANDOM%20) без аутентификации — не откатывать на xvfb-run.
 
 2. **Переменные окружения**: `source /home/z/my-project/scripts/env.sh`
    (задаёт `DOTNET_ROOT`, `GODOT_BIN`, пути к токенам/кэшу).
