@@ -1,137 +1,61 @@
 # notimplemented.txt — что рендер ещё не поддерживает
-# 2026-11-26 16:02 UTC
+# 2026-11-27 20:57 UTC
 
 ## Неизвестные значения: категория | значение | объектов | пример OSM
-railway | tram_crossing | 69 | node 1588429921
-noexit | yes | 65 | node 275066958
-railway | tram_level_crossing | 62 | node 1533727470
-barrier | kerb | 51 | node 5117367773
-shop | car_repair | 22 | node 305681498
-amenity | car_wash | 13 | node 305681516
-amenity | university | 13 | node 5999663495
-highway | elevator | 12 | node 5600023257
-amenity | dentist | 10 | node 13081342686
-amenity | bureau_de_change | 9 | node 7810085727
-amenity | post_office | 8 | node 281694146
-amenity | studio | 7 | node 3933774003
-wall:material | marble | 7 | way 1148945054
-amenity | pharmacy | 6 | node 10198455675
-amenity | community_centre | 5 | node 6076407811
-amenity | arts_centre | 5 | node 3100345053
-man_made | water_well | 5 | node 1349557264
-shop | convenience | 5 | node 1139730131
-shop | hairdresser | 5 | node 2622428722
-amenity | language_school | 4 | node 5363087569
-amenity | veterinary | 4 | node 4320088019
-information | office | 4 | node 7153367808
-leisure | sauna | 4 | node 13162394900
-leisure | pitch | 4 | node 2621388179
-leisure | dance | 4 | node 4592675392
-shop | vacant | 4 | node 4217650697
-amenity | fast_food | 3 | node 4262375592
-amenity | casino | 3 | node 5770248973
-leisure | swimming_pool | 3 | node 3543341583
-man_made | works | 3 | node 12797488070
-natural | stone | 3 | node 14351347791
-power | portal | 3 | node 5435945400
-railway | platform | 3 | node 3070901415
-wall:material | mirror | 3 | way 361910487
-amenity | bar | 2 | node 5582883521
-amenity | car_rental | 2 | node 6923980985
-amenity | music_school | 2 | node 6948202012
-amenity | school | 2 | node 7048479523
-amenity | courthouse | 2 | node 3476607909
-amenity | hookah_lounge | 2 | node 4172132599
-amenity | telephone | 2 | node 5091685921
-amenity | vehicle_inspection | 2 | node 305683563
-leisure | amusement_arcade | 2 | node 6812186508
-shop | pawnbroker | 2 | node 5609741764
-shop | florist | 2 | node 11264446669
-shop | pet | 2 | node 12147753552
-shop | beauty | 2 | node 3663332503
-shop | ticket | 2 | node 7080591091
-tourism | apartment | 2 | node 5989846831
-traffic_sign | maxheight | 2 | node 1163255424
-amenity | kindergarten | 1 | node 305682754
-amenity | events_venue | 1 | node 3322897665
-amenity | coworking_space | 1 | node 3661510114
-amenity | veterinary_pharmacy | 1 | node 4222180199
-amenity | food_court | 1 | node 5308265331
-amenity | social_facility | 1 | node 13234927570
-amenity | photo_booth | 1 | node 13246122872
-amenity | confectionery | 1 | node 1605732476
-amenity | driving_school | 1 | node 9862737266
-amenity | compressed_air | 1 | node 9884981252
-amenity | baths | 1 | node 330152788
-amenity | device_charging_station | 1 | node 5074987521
-amenity | college | 1 | node 6033524685
-amenity | bicycle_repair_station | 1 | node 7082439810
-amenity | motorcycle_parking | 1 | node 7389186502
-amenity | restaurant | 1 | node 9004258226
-amenity | public_bookcase | 1 | node 10846003779
-amenity | parking_space | 1 | node 14296821360
-amenity | training | 1 | node 5308264225
-amenity | dancing_school | 1 | node 13766864104
-attraction | big_wheel | 1 | node 3588199861
-attraction | roller_coaster | 1 | node 8830136263
-barrier | yes | 1 | node 2341686797
-barrier | swing_gate | 1 | node 5139686491
-barrier:material | marble | 1 | way 1148945052
-emergency | no | 1 | node 305683146
-emergency | ambulance_station | 1 | node 9331828080
-fence_type | fence | 1 | way 1561890361
-highway | fake_speed_camera | 1 | node 9404970210
-highway | services | 1 | node 14019812274
-information | terminal | 1 | node 12642516556
-leisure | sports_hall | 1 | node 11069647921
-leisure | sports_centre | 1 | node 7503903129
-leisure | bleachers | 1 | node 6133248795
-man_made | water_tap | 1 | node 677406396
-man_made | monitoring_station | 1 | node 5317211491
-man_made | pole | 1 | node 6527818148
-memorial | statue | 1 | node 4282478232
-office | employment_agency | 1 | node 2698613660
-roof:material | asbestos | 1 | way 25326872
-roof:shape | one_side_hipped | 1 | way 362537216
-shop | kiosk | 1 | node 1417003596
-shop | car_parts | 1 | node 2622437371
-shop | computer | 1 | node 4315419891
-shop | optician | 1 | node 10198455671
-shop | copyshop | 1 | node 10198455678
-shop | second_hand | 1 | node 10198455689
-shop | fabric | 1 | node 1588747512
-shop | e-cigarette | 1 | node 10969121890
-shop | funeral_directors | 1 | node 11200275917
-shop | doors | 1 | node 11621866630
-shop | shoes | 1 | node 3158032468
-shop | travel_agency | 1 | node 3212095865
-shop | medical_supply | 1 | node 3899482758
-shop | gift | 1 | node 4057920889
-shop | electronics | 1 | node 5130280056
-shop | greengrocer | 1 | node 6950952908
-shop | alcohol | 1 | node 7475732985
-tourism | picnic_site | 1 | node 11007136708
-tourism | chalet | 1 | node 4413050289
-traffic_sign | stop | 1 | node 9228481550
-wall:colour | saddlebrown | 1 | way 361931424
-wall:material | granite | 1 | way 1149737480
+shop | clothes | 14 | node 7489173236
+shop | gift | 12 | node 3623165279
+shop | greengrocer | 8 | node 7417733099
+leisure | sauna | 7 | node 7404761091
+noexit | yes | 7 | node 2724862750
+shop | beverages | 6 | node 9804244866
+amenity | fast_food | 5 | node 7390287474
+leisure | pitch | 5 | node 9804244889
+shop | shoes | 5 | node 7489173237
+shop | sports | 4 | node 7653507955
+amenity | car_wash | 3 | node 5113713922
+shop | toys | 3 | node 9189796966
+leisure | beach_resort | 2 | node 9809272076
+shop | convenience | 2 | node 3623165280
+shop | chemist | 2 | node 7902535470
+shop | ticket | 2 | node 8483797625
+shop | houseware | 2 | node 8486770545
+shop | massage | 2 | node 9804853804
+shop | variety_store | 2 | node 9813246816
+tourism | apartment | 2 | node 8978046297
+amenity | veterinary | 1 | node 7410695650
+amenity | pharmacy | 1 | node 7441255683
+amenity | dentist | 1 | node 7470608235
+amenity | post_office | 1 | node 8839197099
+amenity | grit_bin | 1 | node 9779770123
+amenity | police | 1 | node 9791159332
+amenity | compressed_air | 1 | node 9802047105
+amenity | community_centre | 1 | node 9812780083
+amenity | boat_rental | 1 | node 9823232967
+amenity | driving_school | 1 | node 9831833232
+attraction | train | 1 | node 9814430220
+attraction | water_slide | 1 | node 12356377402
+information | stele | 1 | node 9893551515
+leisure | fitness_centre | 1 | node 7941631485
+leisure | dance | 1 | node 8347003676
+leisure | swimming_pool | 1 | node 9671717883
+leisure | amusement_arcade | 1 | node 9797252141
+memorial | statue | 1 | node 7388751365
+public_transport | station | 1 | node 9893729388
+shop | tobacco | 1 | node 7902535456
+shop | hifi | 1 | node 7902535473
+shop | hairdresser | 1 | node 8355578722
+shop | dairy | 1 | node 9189796968
+shop | butcher | 1 | node 9191037161
+shop | spices | 1 | node 9653604596
+shop | tyres | 1 | node 9794665776
+shop | video_games | 1 | node 9804616490
+shop | laundry | 1 | node 9812154224
+shop | optician | 1 | node 9814430339
+shop | seafood | 1 | node 9815946949
+shop | bakery | 1 | node 9834399861
+shop | shoe_repair | 1 | node 9895777884
+shop | stationery | 1 | node 9915099775
+shop | bag | 1 | node 11126877043
+shop | florist | 1 | node 14027095993
 
 ## Скипнутые объекты: причина [объект]
-жд 'tram': тип не поддержан [way 30826413]
-жд 'tram': тип не поддержан [way 30930676]
-жд 'tram': тип не поддержан [way 89979450]
-жд 'tram': тип не поддержан [way 144319354]
-жд 'tram': тип не поддержан [way 144319358]
-жд 'tram': тип не поддержан [way 282670108]
-жд 'tram': тип не поддержан [way 282681291]
-барьер 'block': тип не поддержан [way 478294127]
-жд 'tram': тип не поддержан [way 524170376]
-барьер 'retaining_wall;fence': тип не поддержан [way 1068759390]
-барьер 'retaining_wall;fence': тип не поддержан [way 1068759393]
-жд 'tram': тип не поддержан [way 282674419]
-жд 'tram': тип не поддержан [way 282681290]
-жд 'tram': тип не поддержан [way 524170375]
-жд 'tram': тип не поддержан [way 766110705]
-жд 'tram': тип не поддержан [way 766110708]
-полигон: незамкнутое кольцо (121 точек, кусков 1)
-полигон: незамкнутое кольцо (6 точек, кусков 1)

@@ -1,0 +1,396 @@
+Godot Engine v4.7.2.stable.mono.official.ed1daf0bf - https://godotengine.org
+WARNING: Could not set V-Sync mode, as changing V-Sync mode is not supported by the graphics driver.
+     at: set_use_vsync (platform/linuxbsd/x11/gl_manager_x11.cpp:372)
+OpenGL API 4.5 (Core Profile) Mesa 25.0.7-2+deb13u1 - Compatibility - Using Device: Mesa - llvmpipe (LLVM 19.1.7, 256 bits)
+ALSA lib confmisc.c:855:(parse_card) cannot find card '0'
+ALSA lib conf.c:5205:(_snd_config_evaluate) function snd_func_card_inum returned error: No such file or directory
+ALSA lib confmisc.c:422:(snd_func_concat) error evaluating strings
+ALSA lib conf.c:5205:(_snd_config_evaluate) function snd_func_concat returned error: No such file or directory
+ALSA lib confmisc.c:1342:(snd_func_refer) error evaluating name
+ALSA lib conf.c:5205:(_snd_config_evaluate) function snd_func_refer returned error: No such file or directory
+ALSA lib conf.c:5728:(snd_config_expand) Evaluate error: No such file or directory
+ALSA lib pcm.c:2722:(snd_pcm_open_noupdate) Unknown PCM default
+ERROR: Condition "status < 0" is true. Returning: ERR_CANT_OPEN
+   at: init_output_device (drivers/alsa/audio_driver_alsa.cpp:97)
+WARNING: All audio drivers failed, falling back to the dummy driver.
+     at: initialize (servers/audio/audio_server.cpp:258)
+
+=== godot_osm_render :: Этап 2: ландшафт + спутник + OSM-данные (здания/дороги) ===
+Engine: 4.7.2-stable (official)
+Центр: 46.737291N 38.288904E | terrain z13 r0 | спутник z15 | mesh 513 | texture 2048 | hScale 1 | OSM: auto
+[selftest] OK   квадрат с дыркой: площадь: 8400.00 (ожидалось 8400.00)
+[selftest] OK   квадрат с дыркой: треугольников >= 6: 1.00 (ожидалось 1.00)
+[selftest] OK   Г-образный: площадь: 6400.00 (ожидалось 6400.00)
+[selftest] OK   клиппинг: площадь: 5000.00 (ожидалось 5000.00)
+[selftest] OK   клиппинг+триангуляция: площадь: 5000.00 (ожидалось 5000.00)
+[selftest] OK   densify: вершин: 16.00 (ожидалось 16.00)
+[selftest] OK   две дырки: площадь: 36800.00 (ожидалось 36800.00)
+[selftest] OK   остров в дырке: суммарная площадь: 27200.00 (ожидалось 27200.00)
+[selftest] OK   пикер: ближайший объект: 2.00 (ожидалось 2.00)
+[selftest] OK   пикер: объект под лучом: 1.00 (ожидалось 1.00)
+[selftest] OK   пикер: мимо всех: 1.00 (ожидалось 1.00)
+[selftest] OK   шестиугольник с рефлексом: треугольников: 4.00 (ожидалось 4.00)
+[selftest] OK   шестиугольник с рефлексом: покрытие площади: 626.52 (ожидалось 626.52)
+[selftest] OK   кольцо-зависание: треугольников: 9.00 (ожидалось 9.00)
+[selftest] OK   кольцо-зависание: покрытие площади: 2057.68 (ожидалось 2057.68)
+[selftest] OK   building:colour=#cc4444 → стены: (0.80,0.27,0.27) (ожидалось (0.80,0.27,0.27))
+[selftest] OK   building:colour=#f00 = #ff0000: (1.00,0.00,0.00) (ожидалось (1.00,0.00,0.00))
+[selftest] OK   rgb(255,0,0) → стены: (1.00,0.00,0.00) (ожидалось (1.00,0.00,0.00))
+[selftest] OK   имя «blue» → стены: (0.24,0.35,0.86) (ожидалось (0.24,0.35,0.86))
+[selftest] OK   мусорный цвет не распознан → палитра типа: 1.00 (ожидалось 1.00)
+[selftest] OK   building:material=brick → стены: (0.72,0.44,0.35) (ожидалось (0.72,0.44,0.35))
+[selftest] OK   building:material=wood → стены: (0.62,0.48,0.33) (ожидалось (0.62,0.48,0.33))
+[selftest] OK   цвет сильнее материала: (0.07,0.13,0.20) (ожидалось (0.07,0.13,0.20))
+[selftest] OK   building:facade:material работает: (0.55,0.68,0.74) (ожидалось (0.55,0.68,0.74))
+[selftest] OK   building:height сильнее building:levels: 12.50 (ожидалось 12.50)
+[selftest] OK   building:levels → 3·3.2: 9.60 (ожидалось 9.60)
+[selftest] OK   building:max_level → 9·3.2: 28.80 (ожидалось 28.80)
+[selftest] OK   max_level (bare) → 7·3.2: 22.40 (ожидалось 22.40)
+[selftest] OK   height (bare) как фолбэк: 10.00 (ожидалось 10.00)
+[selftest] OK   levels (bare) → 9·3.2: 28.80 (ожидалось 28.80)
+[selftest] OK   min_height → начало стен: 4.00 (ожидалось 4.00)
+[selftest] OK   building:min_level → 2·3.2: 6.40 (ожидалось 6.40)
+[selftest] OK   min_height зажимается до height−1: 9.00 (ожидалось 9.00)
+[selftest] OK   roof:shape=gabled → Gable: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:shape=hipped → Hip: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:shape=round → Round (v0.10: полуцилиндр): 1.00 (ожидалось 1.00)
+[selftest] OK   roof:shape=onion → Onion (v0.10): 1.00 (ожидалось 1.00)
+[selftest] OK   неизвестная форма → Flat: 1.00 (ожидалось 1.00)
+[selftest] OK   house без roof:shape → Gable по умолчанию: 1.00 (ожидалось 1.00)
+[selftest] OK   house c roof:shape=flat → Flat (явная): 1.00 (ожидалось 1.00)
+[selftest] OK   roof:height=3.5 → высота крыши: 3.50 (ожидалось 3.50)
+[selftest] OK   roof:levels=2 → 2·3.2: 6.40 (ожидалось 6.40)
+[selftest] OK   roof:angle=30 парсится: 30.00 (ожидалось 30.00)
+[selftest] OK   building:roof:height работает: 2.20 (ожидалось 2.20)
+[selftest] OK   roof:direction=225.5 парсится: 225.50 (ожидалось 225.50)
+[selftest] OK   roof:orientation=across → 2: 2.00 (ожидалось 2.00)
+[selftest] OK   roof:colour=#3355aa → крыша: (0.20,0.33,0.67) (ожидалось (0.20,0.33,0.67))
+[selftest] OK   roof:material=roof_tiles → крыша: (0.66,0.32,0.26) (ожидалось (0.66,0.32,0.26))
+[selftest] OK   building:roof:material=copper → крыша: (0.42,0.62,0.55) (ожидалось (0.42,0.62,0.55))
+[selftest] OK   пустые теги → Flat, 5 м: 1.00 (ожидалось 1.00)
+[selftest] OK   width=8 → полная ширина: 8.00 (ожидалось 8.00)
+[selftest] OK   width="8 m" → 8: 8.00 (ожидалось 8.00)
+[selftest] OK   motorway без тегов → 12 м: 12.00 (ожидалось 12.00)
+[selftest] OK   motorway: разметка по умолчанию: 1.00 (ожидалось 1.00)
+[selftest] OK   lanes=3 → 3·3.5+1 = 11.5 м: 11.50 (ожидалось 11.50)
+[selftest] OK   lanes=3 → Lanes=3: 3.00 (ожидалось 3.00)
+[selftest] OK   primary: центральная штриховая: 1.00 (ожидалось 1.00)
+[selftest] OK   primary: две крайние сплошные: 2.00 (ожидалось 2.00)
+[selftest] OK   lanes=4: два штриховых делителя: 2.00 (ожидалось 2.00)
+[selftest] OK   lanes=4: делитель на 3.6 м: 3.60 (ожидалось 3.60)
+[selftest] OK   lane_markings=no → нет разметки: 0.00 (ожидалось 0.00)
+[selftest] OK   lane_markings=yes на service → есть: 1.00 (ожидалось 1.00)
+[selftest] OK   footway: без разметки: 0.00 (ожидалось 0.00)
+[selftest] OK   oneway: без центральной линии: 0.00 (ожидалось 0.00)
+[selftest] OK   oneway lanes=3: два делителя: 2.00 (ожидалось 2.00)
+[selftest] OK   surface=asphalt → цвет: (0.23,0.23,0.26) (ожидалось (0.23,0.23,0.26))
+[selftest] OK   track surface=gravel → цвет: (0.55,0.48,0.38) (ожидалось (0.55,0.48,0.38))
+[selftest] OK   surface=cobblestone → цвет: (0.42,0.40,0.38) (ожидалось (0.42,0.40,0.38))
+[selftest] OK   неизвестный surface → цвет класса: (0.38,0.38,0.40) (ожидалось (0.38,0.38,0.40))
+[selftest] OK   sidewalk=both → обе стороны: 1.00 (ожидалось 1.00)
+[selftest] OK   sidewalk=left → только лево: 1.00 (ожидалось 1.00)
+[selftest] OK   sidewalk:right → только право: 1.00 (ожидалось 1.00)
+[selftest] OK   sidewalk:right:width=2.5: 2.50 (ожидалось 2.50)
+[selftest] OK   sidewalk=separate → без тротуаров: 0.00 (ожидалось 0.00)
+[selftest] OK   штрихи: 30 м = 4 штриха: 4.00 (ожидалось 4.00)
+[selftest] OK   штрихи: окно [9,12] = 1: 1.00 (ожидалось 1.00)
+[selftest] OK   штрихи: пробел [4,8] = 0: 0.00 (ожидалось 0.00)
+[selftest] OK   fence: сплошной, 1.7 м: 1.00 (ожидалось 1.00)
+[selftest] OK   fence height=2.5 → 2.5: 2.50 (ожидалось 2.50)
+[selftest] OK   height=50 → зажим 10: 10.00 (ожидалось 10.00)
+[selftest] OK   height=0.05 → игнор (мусор): 1.70 (ожидалось 1.70)
+[selftest] OK   wall: 2.0/0.3, кирпичный: 1.00 (ожидалось 1.00)
+[selftest] OK   city_wall: 3.0/0.5, камень: 1.00 (ожидалось 1.00)
+[selftest] OK   hedge: изгородь, зелёный: 1.00 (ожидалось 1.00)
+[selftest] OK   fence material=metal → сталь: 1.00 (ожидалось 1.00)
+[selftest] OK   fence material=wood → дерево: 1.00 (ожидалось 1.00)
+[selftest] OK   fence_type=chain_link → сталь: 1.00 (ожидалось 1.00)
+[selftest] OK   fence_type=concrete → бетон: 1.00 (ожидалось 1.00)
+[selftest] OK   fence_type=paling → штакетник: 1.00 (ожидалось 1.00)
+[selftest] OK   barrier=gate → Solid 1.15 м, металл: 1.00 (ожидалось 1.00)
+[selftest] OK   barrier=ditch → Unknown (канава): 1.00 (ожидалось 1.00)
+[selftest] OK   retaining_wall: 1.5, бетон: 1.00 (ожидалось 1.00)
+[selftest] OK   guard_rail: Rail, 0.75: 1.00 (ожидалось 1.00)
+[selftest] OK   material без цвета → умолчание: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:shape=half-hipped: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:shape=gambrel: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:shape=mansard: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:shape=round: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:shape=onion: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:shape=saltbox: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:shape=gabled остался Gable: 1.00 (ожидалось 1.00)
+[selftest] OK   half_hipped высота: 6·0.18=1.08: 1.08 (ожидалось 1.08)
+[selftest] OK   gambrel высота: clamp(1.44)=1.44: 1.44 (ожидалось 1.44)
+[selftest] OK   mansard высота: 1.2: 1.20 (ожидалось 1.20)
+[selftest] OK   round высота: clamp(1.2→1.5): 1.50 (ожидалось 1.50)
+[selftest] OK   onion высота: clamp(1.8→2.0): 2.00 (ожидалось 2.00)
+[selftest] OK   saltbox высота: 1.32: 1.32 (ожидалось 1.32)
+[selftest] OK   onion roof:height=6 → 6: 6.00 (ожидалось 6.00)
+[selftest] OK   building:part height=12 → 12: 12.00 (ожидалось 12.00)
+[selftest] OK   building:part roof:shape=onion: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: записи в файле: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: категория в файле: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: скип с контекстом: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: barrier=fence на узле → журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: amenity=bench не в журнале: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: memorial=plaque без historic → журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: memorial=bust при historic → не журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: power=tower → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: railway=tram_stop → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: traffic_sign=city_limit → журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: xmas:feature=tree → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: barrier=sliding_beam → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: railway=switch → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: information=board → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: natural=shrub → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: public_transport=platform → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: playground standalone → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: railway=milestone → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: traffic_sign=maxspeed → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: public_transport=stop_position → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: power=pole → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: barrier=chain → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: amenity=payment_terminal → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: emergency=fire_hose → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: place=suburb с name → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: railway=station с name → не журнал (v0.60): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: railway=station без name → журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: man_made=manhole → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: power=catenary_mast → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: highway=traffic_mirror → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: advertising=poster_box → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: emergency=phone → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: amenity=recycling → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: railway=signal → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: amenity=ticket_validator → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: advertising=board → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: man_made=advertising → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: amenity=clock → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: amenity=kick-scooter_parking → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: amenity=fuel → не журнал (v0.61): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: place=hamlet → журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: entrance=main → не журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: shop=kiosk без name → журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: office=insurance без name → журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: shop=kiosk с name → не журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: place=village с name → не журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: shop=convenience с name → не журнал: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: точечная запись с примером node 557: 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: barrier=kerb узел → не журнал (v0.67): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: highway=elevator → не журнал (v0.67): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: amenity=ferry_terminal → не журнал (v0.67): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: natural=stone → не журнал (v0.67): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: historic=stone → не журнал (v0.67): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: barrier=planter → не журнал (v0.67): 1.00 (ожидалось 1.00)
+[selftest] OK   nilog: railway=platform узел → не журнал (v0.67): 1.00 (ожидалось 1.00)
+[selftest] OK   цвет: опечатка rgey → grey (v0.67): 1.00 (ожидалось 1.00)
+[selftest] OK   цвет: опечатка lihgtgrey → lightgrey (v0.67): 1.00 (ожидалось 1.00)
+[selftest] OK   цвет: опечатка greeny → green (v0.67): 1.00 (ожидалось 1.00)
+[selftest] OK   wall:material stone → stone: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:material slate → slate: 1.00 (ожидалось 1.00)
+[selftest] OK   surface concrete:plates → concrete_plates: 1.00 (ожидалось 1.00)
+[selftest] OK   surface fine_gravel → fine_gravel: 1.00 (ожидалось 1.00)
+[selftest] OK   wall:material limestone → limestone: 1.00 (ожидалось 1.00)
+[selftest] OK   roof:material copper → copper: 1.00 (ожидалось 1.00)
+[selftest] OK   roof shape flat → tar_paper: 1.00 (ожидалось 1.00)
+[selftest] OK   spec: wall mat key brick: 1.00 (ожидалось 1.00)
+[selftest] OK   spec: roof mat key slate: 1.00 (ожидалось 1.00)
+[selftest] OK   пикер: забор выбирается: 1.00 (ожидалось 1.00)
+[selftest] OK   пикер: подсветка без нормалей строится: 1.00 (ожидалось 1.00)
+[selftest] OK   пикер: короткие нормали не роняют подсветку: 1.00 (ожидалось 1.00)
+[selftest] OK   пикер: ValidateAll находит плохую запись: 1.00 (ожидалось 1.00)
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=0 roads=0 bar=0 water=6 land=0
+[selftest] OK   вода: незамкнутый way строится: 1.00 (ожидалось 1.00)
+[selftest] OK   слои: вода выше landuse: 1.00 (ожидалось 1.00)
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=58767 roads=0 bar=0 water=0 land=0
+[selftest] OK   купол: 8-угольник не плоский: 1.00 (ожидалось 1.00)
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=58119 roads=0 bar=0 water=0 land=0
+[selftest] OK   пирамида: 8-угольник не плоский: 1.00 (ожидалось 1.00)
+[selftest] OK   poi-mesh tree_trunk: поверхностей=1, треугольников=12
+[selftest] OK   poi-mesh tree_crown: поверхностей=1, треугольников=8
+[selftest] OK   poi-mesh bench: поверхностей=1, треугольников=48
+[selftest] OK   poi-mesh waste_basket: поверхностей=1, треугольников=24
+[selftest] OK   poi-mesh lounger: поверхностей=1, треугольников=48
+[selftest] OK   poi-mesh shelter: поверхностей=1, треугольников=60
+[selftest] OK   poi-mesh gazebo: поверхностей=1, треугольников=64
+[selftest] OK   poi-mesh fountain: поверхностей=1, треугольников=72
+[selftest] OK   ManMadeSpec.ParseHeight '12': 12.00 (ожидалось 12.00)
+[selftest] OK   roof:shape round: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   roof:shape gambrel: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   RoadSpec width=6 → 6.0: 6.00 (ожидалось 6.00)
+[selftest] OK   RoadSpec driveway → 3.0: 3.00 (ожидалось 3.00)
+[selftest] OK   RoadSpec incline+layer: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   BarrierSpec barrier:material=corrugated_metal → metal: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   BarrierSpec fence_type=chain → Steel: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   RoadSpec surface=wood → wood: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   BarrierSpec chain_link → chainlink: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   BarrierSpec wall=seawall → stone: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   BarrierSpec fence_type=metal → Steel: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   NormSceneDir «1» → дефолт: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   NormSceneDir относительный → res://: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   NormSceneDir res:// как есть: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.7: glass-фасад → photo1/photo2: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.7: WindowPhotoMat photo1+photo2 загружены: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.7: FoamMat с текстурой foam_tex: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.7: EmitCoastProps строит пену на урезе и пропускает рамку: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   HUD из кеша: counts здания: 4330.00 (ожидалось 4330.00)
+[selftest] OK   HUD из кеша: counts подписи: 6.00 (ожидалось 6.00)
+[selftest] OK   HUD из кеша: vertices, млн: 5.92 (ожидалось 5.92)
+[selftest] OK   HUD из кеша: v1 без counts → null: 1.00 (ожидалось 1.00)
+[selftest] OK   Ф10.1: AerowaySpec runway 60m concrete 08C/26C: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.1: AerowaySpec taxiway дефолт 25 м: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.1: AerowaySpec helipad (15 м) + parking_position: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=0 roads=678 bar=0 water=0 land=0
+[selftest] OK   Ф10.1: Build синтетического аэродрома (аэро=3 + меш дорог): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.2: МП amenity=parking → Parking: Parking (ожидалось Parking)
+[selftest] OK   Ф10.2: МП подземная парковка → None: None (ожидалось None)
+[selftest] OK   Ф10.2: МП area:highway=pedestrian → Paving: Paving (ожидалось Paving)
+[selftest] OK   Ф10.2: МП aeroway=apron → Aeroway: Aeroway (ожидалось Aeroway)
+[selftest] OK   Ф10.2: МП natural=beach → Landuse (фото-песок): Landuse (ожидалось Landuse)
+[selftest] OK   Ф10.2: МП place=square → None: None (ожидалось None)
+[selftest] OK   Ф10.2: МП building приоритетнее parking → Building: Building (ожидалось Building)
+[selftest] OK   Ф10.2: МП landuse=industrial → None (не красим): None (ожидалось None)
+[selftest] OK   Ф10.8: ParseTimePreset dusk → Dusk: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.8: ParseTimePreset night + 23 → Night: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.8: Dusk-пресет — низкое тёплое солнце (R>B, elev<15): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.8: IsShopfrontBuilding (shop/retail/cafe vs house): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.8: ShopfrontMat загружается: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.4: RestrictionTexFor no_* значения: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.4: RestrictionTexFor only_* и незнакомое → null: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.4: таблички знаков поставлены (7 png): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.3: BearingYaw 0/90/180 (север/восток/юг): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.3: PlaygroundModel теги → модели: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.3: модели заявки №6 поставлены: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.9: GetOrBuildObjArrayMesh(bench) строит ArrayMesh: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.9: разделение дерева на ствол (base) и крону (foliage): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.9: GetOrBuildObjArrayMesh с @tex (restriction-знак): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=0 roads=0 bar=0 water=0 land=0
+[selftest] OK   Ф10.9: Build инстансит 2 bench + 1 tree в MultiMesh (Poi) без раздутия barAcc: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=0 roads=54 bar=0 water=0 land=0
+[selftest] OK   Ф10.5: traffic_calming на дороге → хамп, вне дороги → скип: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.6: ParseCrownDiameter '8.5 m' → 8.5: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=0 roads=78 bar=234 water=0 land=0
+[selftest] OK   Ф10.6: подземный гидрант (ПГ-люк) считается и строится: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.6: переход с tactile_paving + crossing:island: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.6: seamark буй lateral строится: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.10: OsmInfoPanel.ExtractDetails (адрес + часы + телефон + https): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф10.10: OsmInfoPanel.ExtractDetails пустой на голом building=yes: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.1: высотка 374 м + составной материал + round_skillion: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.2: barrier=kerb + material=granite → Solid 0.16 м granite: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.2: линейные barrier=bollard и barrier=yes поддержаны: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.2: railway=subway подземный → Ignore, наземный → Rail: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.2: railway=proposed → Ignore, abandoned → Disused: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.2: surface=tartan и grass_paver распознаны: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.2 (v0.52): barrier=kerb → kerb, surface=tartan → tartan: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.1/11.2 (v0.52): материалы curtain_wall/tartan/kerb/granite загружаются: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.4/11.5 (v0.52): все 5 OBJ-моделей Заявки №7 загружены: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=0 roads=0 bar=0 water=0 land=0
+[selftest] OK   Ф11.4/11.5 (v0.52): Build создаёт MultiMesh для всех 5 пропов Заявки №7: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.3: BridgeClearance(0/1/2/3) → 1.8 / 5.5 / 11.0 / 16.5 м: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.3: ClassifyAreaRel(man_made=bridge) → AreaRelKind.Bridge: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=0 roads=36 bar=168 water=0 land=0
+[selftest] OK   Ф11.3: эстакада > 25 м строит опоры (BridgePiers >= 2) и мост: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф11.3: полигон man_made=bridge строится, tunnel=building_passage пропускается: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф12.1: WorldToTile (положительные и отрицательные мировые координаты): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф12.1: ComputeDesiredTiles (центр=1, край E=2, угол NE=4, ring=9): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф12.1: SelectTilesToUnload (keepRadius + LRU + сохранение pinned/cur): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф12.1: WorldToLatLon точно совпадает с границами тайла и соседа: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[stream] старт подгрузки тайла z13 (11,20) (очередь: 0, активно: 1/4)
+[stream] тайл z13 (11,20) готов за 0 мс (активно: 2/4)
+[selftest] OK   Ф12.1: RegionStreamer подгружает соседа и SampleGround читает его рельеф (10 → 42 м): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[stream] старт подгрузки тайла z13 (11,20) (очередь: 0, активно: 1/2)
+[stream] тайл z13 (11,20) готов за 0 мс (активно: 2/2)
+[selftest] OK   Ф12.2: жёсткий гейт MAX_TILES=2 ограничивает очередь без thrashing (≤2, streamed=1): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф12.4: StitchTerrainBorders выравнивает общую кромку (100 м) и сглаживает 1-й столбец (102 м): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф12.4: ComputeHorizonTiles возвращает 7 остальных соседей 3×3 без дублей: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф13.1: TessellateRoadRun дробит длинный прогон на гребне рельефа (>=5 точек, есть вершина на гребне): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф13.1: TessellateRoadRun не раздувает плоский короткий участок (ровно 2 точки): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф13.2: RoadSpatialIndex находит касательную (0,1) и направление к дороге (-1,0): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 1 уличных, пролётов 0
+[dbg] accs: bld=0 roads=240 bar=66 water=0 land=0
+[selftest] OK   Ф13.2: отдельно стоящие bus_stop + bench + lift_gate ориентируются и строятся: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=0 roads=882 bar=156 water=0 land=0
+[selftest] OK   v0.60+v0.61 (заявки №8-9): 34 узла новых типов — POI>=25, барьеры>=4, опоры>=3, спец>=2: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=0 roads=30 bar=756 water=0 land=0
+[selftest] OK   v0.67 (Ф15.5): elevator/ferry_terminal/stone/planter/platform строятся: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Спавн: LatLon→World — точная инверсия WorldToLatLon (±0.5 м): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Дедуп корпусов: way-дубль building поверх building:part удалён, соседи целы: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Дедуп корпусов: relation-дубль с общим way-членом удалён: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=1020 roads=0 bar=0 water=0 land=0
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=114 roads=0 bar=0 water=0 land=0
+[selftest] OK   Onion на малой главке 8.3 м2 (way 447441545): купол строится: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   roof:shape=pyramidal → Pyramid: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=144 roads=0 bar=0 water=0 land=0
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=138 roads=0 bar=0 water=0 land=0
+[selftest] OK   Pyramidal на вогнутом следе (way 36128102): крыша строится: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   rooflog: сливер 1.5 м² → площадь: площадь 1.5 м² < 2
+[selftest] OK   rooflog: главка 4.2 м² → строится (null): 
+[selftest] OK   rooflog: вогнутый купол → строится (null): 
+[selftest] OK   rooflog: вогнутая пирамида → строится (null): 
+[selftest] OK   rooflog: неизвестное значение → сырой тег: неизвестное roof:shape '…'
+[selftest] OK   rooflog: без тега формы → не отклонение (null): 
+[selftest] OK   rooflog: двускатная 5 вершин → строится (null): 
+[selftest] OK   rooflog: двускатная 20 м² → строится (null): 
+[selftest] OK   rooflog: дырки (купол) → отклонение: внутренние кольца (дырки)
+[selftest] OK   rooflog: купол на треугольнике → меньше 4 вершин: меньше 4 вершин (3)
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=108 roads=0 bar=0 water=0 land=0
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=84 roads=0 bar=0 water=0 land=0
+[selftest] OK   N-уг: gable на 6 вершинах строится: крыша 108 против плоской 84
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=120 roads=0 bar=0 water=0 land=0
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=84 roads=0 bar=0 water=0 land=0
+[selftest] OK   N-уг: gable на вогнутом L строится: крыша 120 против плоской 84
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=51 roads=0 bar=0 water=0 land=0
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=39 roads=0 bar=0 water=0 land=0
+[selftest] OK   N-уг: skillion на треугольнике строится: крыша 51 против плоской 39
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=102 roads=0 bar=0 water=0 land=0
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=69 roads=0 bar=0 water=0 land=0
+[selftest] OK   N-уг: hip на 5 вершинах строится: крыша 102 против плоской 69
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=666 roads=0 bar=0 water=0 land=0
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=84 roads=0 bar=0 water=0 land=0
+[selftest] OK   N-уг: dome на вогнутом контуре строится: крыша 666 против плоской 84
+[selftest] OK   Ф14.1: CSS/X11-цвета firebrick/darksalmon/floralwhite/dimgray распознаются: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф14.2: roof:shape cone/plants/one_side_hipped распознаются, plants→grass: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф14.2: RoofFlatReason допускает скатные крыши на зданиях с внутренними дворами (holes): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф14.3/14.1: railway=tram → Kind.Tram (Lift 0.28 м), surface=rubber → tartan: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 1 уличных, пролётов 0
+[dbg] accs: bld=0 roads=456 bar=288 water=0 land=0
+[selftest] OK   Ф14.1/14.3: Build строит tram + trolley_wire + tram_crossing + swing_gate: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф15.1: ComputeBudgetTier (0 / 1 / 2 по порогам вершин bld): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф15.2: BuildTrafficPaths склейка сегментов и SamplePath: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф15.2: разделение big_wheel и crane на #static и #rot: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф15.2: меши транспорта GetVehicleMesh (Car/Tram/RiverBoat): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[living] авто:1 трамв:1 реч:1 | колеса:1 краны:1 маяки:1
+[selftest] OK   Ф15.2: LivingCity.Mount + Step (трафик/колесо/кран/маяк): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[power] опор 0 OSM + 0 уличных, пролётов 0
+[dbg] accs: bld=270 roads=0 bar=0 water=12 land=0
+[selftest] OK   Underground: way 488115624 (culvert/layer=-1) и building layer=-1 строго ниже рельефа, без судов: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф15.3: ParseWeatherPreset распознаёт clear/overcast/rain/fog: (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф15.3: BuildPreset(Rain/Fog), CreateRainEmitter и ShaderMaterial(sea): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф15.4: FlightSearch.FormatCompass (N/E/S/W): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] OK   Ф15.4: FlightSearch.BuildIndex + Query (название и адрес): (0.00,1.00,0.00) (ожидалось (0.00,1.00,0.00))
+[selftest] ВСЕ ПРОВЕРКИ ПРОЙДЕНЫ

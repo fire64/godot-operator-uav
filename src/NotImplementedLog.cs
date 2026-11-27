@@ -71,10 +71,13 @@ public static class NotImplementedLog
             v = v.Trim().ToLowerInvariant();
             bool used = tag switch
             {
+                // v0.67 (Ф15.5): planter — клумба; kerb на узлах — шум
+                // разметки кромки (way-кербы рендерятся с v0.51)
                 "barrier" => v is "gate" or "lift_gate" or "bollard"
                     or "cycle_barrier" or "block" or "turnstile"
                     or "sliding_beam" or "wicket_gate" or "entrance"
-                    or "chain" or "swing_gate" or "sliding_gate",
+                    or "chain" or "swing_gate" or "sliding_gate"
+                    or "planter" or "kerb",
                 "traffic_calming" => v is "bump" or "hump" or "cushion"
                     or "table" or "chicane" or "dip" or "rumble_strip",
                 "man_made" => v is "mast" or "crane" or "column"
@@ -88,16 +91,21 @@ public static class NotImplementedLog
                 "power" => v is "transformer" or "substation"
                     or "tower" or "pole" or "catenary_mast",
                 // tree — дерево; shrub — куст (v0.60); peak — подпись
-                // вершины (нужно name).
-                "natural" => v is "tree" or "shrub" || (v == "peak" && hasName),
+                // вершины (нужно name); stone — валун (v0.67)
+                "natural" => v is "tree" or "shrub" or "stone"
+                    || (v == "peak" && hasName),
                 "highway" => v is "crossing" or "street_lamp" or "bus_stop"
                     or "traffic_signals" or "give_way" or "stop"
-                    or "speed_camera" or "traffic_mirror",
+                    or "speed_camera" or "traffic_mirror"
+                    // v0.67 (Ф15.5): лифтовой павильон
+                    or "elevator",
                 "railway" => v is "level_crossing" or "buffer_stop"
                     or "subway_entrance" or "train_station_entrance"
                     or "switch" or "milestone" or "stop" or "crossing"
                     or "railway_crossing" or "tram_stop" or "signal"
                     or "tram_crossing" or "tram_level_crossing"
+                    // v0.67 (Ф15.5): узловая платформа — бетонная площадка
+                    or "platform"
                     || (v == "station" && hasName),
                 "advertising" => v is "column" or "totem" or "billboard"
                     or "screen" or "poster_box" or "board",
@@ -121,6 +129,9 @@ public static class NotImplementedLog
                     // парковка самокатов/АЗС
                     or "recycling" or "ticket_validator" or "clock"
                     or "kick-scooter_parking" or "fuel"
+                    // v0.67 (Ф15.5): причальный павильон парома
+                    // (без name тоже рендерится — павильон остановки)
+                    or "ferry_terminal"
                     // подписи названий (POI-лейблы)
                     || hasName && v is "cafe" or "restaurant" or "fast_food"
                     or "bar" or "pub" or "bank" or "ferry_terminal"
@@ -134,8 +145,9 @@ public static class NotImplementedLog
                     || hasName && v is "beach_resort" or "fitness_centre"
                     or "sports_centre" or "water_park" or "stadium"
                     or "marina" or "swimming_pool",
+                // v0.67 (Ф15.5): historic=stone — памятный камень (валун)
                 "historic" => v is "memorial" or "monument"
-                    or "wayside_cross" || hasName,
+                    or "wayside_cross" or "stone" || hasName,
                 "tourism" => v is "hotel" or "guest_house" or "hostel"
                     or "artwork" or "attraction" or "information"
                     or "viewpoint" || hasName,

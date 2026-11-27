@@ -130,6 +130,16 @@ internal static class BuildingSpec
             ["sand"] = (219, 205, 160), ["lavender"] = (200, 190, 230),
         };
 
+    /// <summary>v0.67 (Ф15.5): частые опечатки имён цветов в OSM
+    /// (wall:colour/roof:colour, логи Казани/Минска) → канонические
+    /// имена палитры Named; парсятся вместо записи в nilog.</summary>
+    private static readonly Dictionary<string, string> ColourTypos = new()
+    {
+        ["rgey"] = "grey",
+        ["lihgtgrey"] = "lightgrey",
+        ["greeny"] = "green",
+    };
+
     /// <summary>Разбор значения OSM-тега цвета: #RGB/#RRGGBB, rgb(r,g,b),
     /// имена (X11-подмножество); «a;b» — берём первое. false — не распознано.</summary>
     public static bool TryParseColor(string raw, out Color col)
@@ -172,6 +182,9 @@ internal static class BuildingSpec
         }
 
         string name = s.Replace(' ', '_').Replace('-', '_');
+        // v0.67 (Ф15.5): нормализация опечаток до поиска в палитре
+        if (ColourTypos.TryGetValue(name, out string fixedName))
+            name = fixedName;
         if (Named.TryGetValue(name, out var c))
         {
             col = FromRgb(c.r, c.g, c.b);

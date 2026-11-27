@@ -2601,6 +2601,47 @@ public partial class Main : Node3D
         Check("nilog: точечная запись с примером node 557",
             File.ReadAllText(niP).Contains("cemetery | christian | 1 | node 557")
                 ? 1 : 0, 1, 0.1);
+        // v0.67 (Ф15.5): kerb-узлы — шум разметки; elevator/ferry_terminal/
+        // stone/planter/platform — рендерятся, в журнал не пишутся.
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["barrier"] = "kerb", ["highway"] = "elevator",
+            ["amenity"] = "ferry_terminal",
+        }, 558);
+        Check("nilog: barrier=kerb узел → не журнал (v0.67)",
+            !NotImplementedLog.Has("barrier", "kerb") ? 1 : 0, 1, 0.1);
+        Check("nilog: highway=elevator → не журнал (v0.67)",
+            !NotImplementedLog.Has("highway", "elevator") ? 1 : 0, 1, 0.1);
+        Check("nilog: amenity=ferry_terminal → не журнал (v0.67)",
+            !NotImplementedLog.Has("amenity", "ferry_terminal") ? 1 : 0, 1, 0.1);
+        NotImplementedLog.Reset();
+        NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
+        {
+            ["natural"] = "stone", ["historic"] = "stone",
+            ["barrier"] = "planter", ["railway"] = "platform",
+        }, 559);
+        Check("nilog: natural=stone → не журнал (v0.67)",
+            !NotImplementedLog.Has("natural", "stone") ? 1 : 0, 1, 0.1);
+        Check("nilog: historic=stone → не журнал (v0.67)",
+            !NotImplementedLog.Has("historic", "stone") ? 1 : 0, 1, 0.1);
+        Check("nilog: barrier=planter → не журнал (v0.67)",
+            !NotImplementedLog.Has("barrier", "planter") ? 1 : 0, 1, 0.1);
+        Check("nilog: railway=platform узел → не журнал (v0.67)",
+            !NotImplementedLog.Has("railway", "platform") ? 1 : 0, 1, 0.1);
+        // v0.67 (Ф15.5): опечатки цветов из логов Казани/Минска парсятся
+        BuildingSpec.TryParseColor("grey", out Color cGrey);
+        BuildingSpec.TryParseColor("lightgrey", out Color cLGrey);
+        BuildingSpec.TryParseColor("green", out Color cGreen);
+        Check("цвет: опечатка rgey → grey (v0.67)",
+            BuildingSpec.TryParseColor("rgey", out Color cT1) && cT1 == cGrey
+                ? 1 : 0, 1, 0.1);
+        Check("цвет: опечатка lihgtgrey → lightgrey (v0.67)",
+            BuildingSpec.TryParseColor("lihgtgrey", out Color cT2) &&
+            cT2 == cLGrey ? 1 : 0, 1, 0.1);
+        Check("цвет: опечатка greeny → green (v0.67)",
+            BuildingSpec.TryParseColor("greeny", out Color cT3) &&
+            cT3 == cGreen ? 1 : 0, 1, 0.1);
 
         // --- материалы: мапы тегов на текстуры (v0.21: новые ключи) ---
         Check("wall:material stone → stone",
@@ -3545,6 +3586,22 @@ public partial class Main : Node3D
             CheckTag("v0.60+v0.61 (заявки №8-9): 34 узла новых типов — POI>=25, барьеры>=4, опоры>=3, спец>=2",
                 (v60Res.PoiCount >= 25 && v60Res.BarrierCount >= 4 &&
                  v60Res.PowerCount >= 3 && v60Res.ServiceCount >= 2)
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
+
+        // v0.67 (Ф15.5): точечные мелочи исторических центров — лифтовый
+        // павильон, причал парома, валун/памятный камень, клумба, платформа
+        {
+            var v67 = new OsmData();
+            v67.Nodes.Add(new OsmNode { Id = 95901, Lat = 46.7055, Lon = 38.2081, Tags = new() { { "highway", "elevator" } } });
+            v67.Nodes.Add(new OsmNode { Id = 95902, Lat = 46.7055, Lon = 38.2079, Tags = new() { { "amenity", "ferry_terminal" } } });
+            v67.Nodes.Add(new OsmNode { Id = 95903, Lat = 46.7053, Lon = 38.2081, Tags = new() { { "natural", "stone" } } });
+            v67.Nodes.Add(new OsmNode { Id = 95904, Lat = 46.7053, Lon = 38.2079, Tags = new() { { "historic", "stone" } } });
+            v67.Nodes.Add(new OsmNode { Id = 95905, Lat = 46.7051, Lon = 38.2081, Tags = new() { { "barrier", "planter" } } });
+            v67.Nodes.Add(new OsmNode { Id = 95906, Lat = 46.7051, Lon = 38.2079, Tags = new() { { "railway", "platform" } } });
+            var v67Res = OsmMeshBuilder.Build(v67, awGrid, awFrame);
+            CheckTag("v0.67 (Ф15.5): elevator/ferry_terminal/stone/planter/platform строятся",
+                (v67Res.PoiCount >= 5 && v67Res.BarrierCount >= 1)
                     ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         }
 

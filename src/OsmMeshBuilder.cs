@@ -1728,7 +1728,9 @@ void fragment() {
                  // турникет входа, цепь на столбиках
                  nb == "sliding_beam" || nb == "wicket_gate" ||
                  nb == "entrance" || nb == "chain" ||
-                 nb == "swing_gate" || nb == "sliding_gate");
+                 // v0.67 (Ф15.5): бетонная клумба
+                 nb == "swing_gate" || nb == "sliding_gate" ||
+                 nb == "planter");
             // v0.49 (Ф10.5): лежачие полицейские — точечные узлы на дорогах
             bool isCalming = n.Tags.TryGetValue("traffic_calming", out string tcN) &&
                 (tcN == "bump" || tcN == "hump" || tcN == "cushion" ||
@@ -1762,13 +1764,16 @@ void fragment() {
                 n.Tags.ContainsKey("xmas:feature") ||
                 n.Tags.ContainsKey("traffic_sign") ||
                 (n.Tags.TryGetValue("natural", out string ntN) &&
-                 (ntN == "tree" || ntN == "shrub")) ||
+                 (ntN == "tree" || ntN == "shrub" ||
+                  // v0.67 (Ф15.5): валун
+                  ntN == "stone")) ||
                 (n.Tags.TryGetValue("highway", out string hwN) &&
                  (hwN == "crossing" || hwN == "street_lamp" ||
                   hwN == "bus_stop" || hwN == "traffic_signals" ||
                   hwN == "give_way" || hwN == "stop" ||
-                  hwN == "speed_camera" || hwN == "traffic_signals" || hwN == "give_way" || hwN == "stop" ||
-                  hwN == "traffic_mirror")) ||
+                  hwN == "speed_camera" || hwN == "traffic_mirror" ||
+                  // v0.67 (Ф15.5): лифтовой павильон
+                  hwN == "elevator")) ||
                 (n.Tags.TryGetValue("railway", out string rwN) &&
                  (rwN == "level_crossing" || rwN == "buffer_stop" ||
                   rwN == "subway_entrance" || rwN == "train_station_entrance" ||
@@ -1776,6 +1781,8 @@ void fragment() {
                   rwN == "crossing" || rwN == "railway_crossing" ||
                   rwN == "station" ||
                   rwN == "tram_stop" || rwN == "signal" ||
+                  // v0.67 (Ф15.5): узловая платформа — бетонная площадка
+                  rwN == "platform" ||
                   rwN == "tram_crossing" || rwN == "tram_level_crossing")) ||
                 (n.Tags.TryGetValue("advertising", out string adN) &&
                  (adN == "column" || adN == "totem" ||
@@ -6855,6 +6862,17 @@ void fragment() {
                 EmitBar(grid, acc, cx, cz, bar, 0.6f, 0.45f,
                     0f, 0.8f, BlockColor);
                 break;
+            case "planter":
+                // v0.67 (Ф15.5): бетонная клумба — короб, земля, куст
+                acc.SetMaterial("barriersurface/concrete");
+                EmitBar(grid, acc, cx, cz, bar, 0.65f, 0.65f, 0f, 0.52f,
+                    PlanterConcrete);
+                EmitBar(grid, acc, cx, cz, bar, 0.56f, 0.56f, 0.52f, 0.62f,
+                    PlanterSoil);
+                acc.SetMaterial("barriersurface/hedge");
+                EmitBar(grid, acc, cx, cz, bar, 0.52f, 0.52f, 0.62f, 1.0f,
+                    PlanterGreen);
+                break;
         }
     }
 
@@ -6872,6 +6890,10 @@ void fragment() {
     private static readonly Color TransformerColor = new(0.45f, 0.50f, 0.45f);
     private static readonly Color SubstationColor = new(0.50f, 0.48f, 0.45f);
     private static readonly Color ConcretePadColor = new(0.58f, 0.58f, 0.56f);
+    // v0.67 (Ф15.5): клумба barrier=planter
+    private static readonly Color PlanterConcrete = new(0.72f, 0.71f, 0.68f);
+    private static readonly Color PlanterSoil = new(0.28f, 0.22f, 0.16f);
+    private static readonly Color PlanterGreen = new(0.34f, 0.48f, 0.26f);
 
     /// <summary>Стержень между двумя точками (мачта, растяжка, опора,
     /// стойка) — квадратное сечение r×r.</summary>
@@ -7210,6 +7232,84 @@ void fragment() {
         acc.SetMaterial(null);
         EmitBar(grid, acc, x + perp.X * (d + 0.1f), z + perp.Y * (d + 0.1f),
             dir, 0.6f, 0.14f, 0f, 2.1f, new Color(0.16f, 0.16f, 0.17f));
+    }
+
+    /// <summary>v0.67 (Ф15.5): лифтовой павильон highway=elevator
+    /// (47 в логах Казани/Минска/Красной пл.) — бетонная будка
+    /// 2.8×2.2×3 м с плитой-крышей и дверью на длинной грани
+    /// (рецепт EmitHotelVolume, масштаб павильона).</summary>
+    private static void EmitElevatorPavilion(Acc acc, float x, float z,
+        Vector2 lineDir, TerrainData grid, long seed)
+    {
+        var dir = lineDir.LengthSquared() > 1e-8f
+            ? lineDir
+            : new Vector2(MathF.Cos(Hash01(seed, 91) * MathF.Tau),
+                MathF.Sin(Hash01(seed, 91) * MathF.Tau));
+        var perp = new Vector2(-dir.Y, dir.X);
+        var wall = new Color(0.80f, 0.79f, 0.77f);
+        float hgt = 3.0f;
+        acc.SetMaterial("buildingwall/concrete");
+        EmitBar(grid, acc, x, z, dir, 1.4f, 1.1f, 0f, hgt, wall);
+        acc.SetMaterial("buildingroof/tar_paper");
+        EmitBar(grid, acc, x, z, dir, 1.55f, 1.25f, hgt, hgt + 0.22f,
+            new Color(0.45f, 0.44f, 0.43f));
+        // дверь на длинной грани — тёмный портал
+        acc.SetMaterial(null);
+        EmitBar(grid, acc, x + perp.X * (1.1f + 0.06f),
+            z + perp.Y * (1.1f + 0.06f),
+            dir, 0.5f, 0.06f, 0f, 2.05f, new Color(0.17f, 0.17f, 0.18f));
+    }
+
+    /// <summary>v0.67 (Ф15.5): процедурный валун (natural=stone,
+    /// historic=stone — 25 в логах центров) — деформированная шумом
+    /// сфера на каменном материале; plaque — бронзовая табличка
+    /// памятного камня. winding — как в EmitCylinder.</summary>
+    private static void EmitBoulder(Acc acc, TerrainData grid,
+        float cx, float cz, float gy, long seed, float r, bool plaque)
+    {
+        acc.SetMaterial("barriersurface/stone");
+        float g0 = 0.46f + 0.14f * Hash01(seed, 72);
+        var col = new Color(g0, g0 - 0.02f, g0 - 0.05f);
+        const int Rings = 5, Seg = 8;
+        var verts = new Vector3[Rings + 1, Seg];
+        var norms = new Vector3[Rings + 1, Seg];
+        for (int i = 0; i <= Rings; i++)
+        {
+            float phi = MathF.PI * i / Rings - MathF.PI / 2f;
+            float cp = MathF.Cos(phi), sp = MathF.Sin(phi);
+            for (int j = 0; j < Seg; j++)
+            {
+                float th = MathF.Tau * j / Seg;
+                var dir = new Vector3(MathF.Cos(th) * cp, sp,
+                    MathF.Sin(th) * cp);
+                // шум-деформация радиуса — «неровный камень»
+                float k = 0.78f + 0.44f * Hash01(seed * 31 + i * Seg + j, 71);
+                var v = dir * (r * k);
+                v.Y *= 0.72f;   // приплюснутость
+                verts[i, j] = new Vector3(cx + v.X, gy + r * 0.5f + v.Y,
+                    cz + v.Z);
+                norms[i, j] = dir;
+            }
+        }
+        for (int i = 0; i < Rings; i++)
+            for (int j = 0; j < Seg; j++)
+            {
+                int j1 = (j + 1) % Seg;
+                acc.Tri(verts[i, j], norms[i, j],
+                    verts[i, j1], norms[i, j1],
+                    verts[i + 1, j1], norms[i + 1, j1], col);
+                acc.Tri(verts[i, j], norms[i, j],
+                    verts[i + 1, j1], norms[i + 1, j1],
+                    verts[i + 1, j], norms[i + 1, j], col);
+            }
+        if (plaque)
+        {
+            // бронзовая табличка на южной стороне памятного камня
+            acc.SetMaterial("barriersurface/metal");
+            EmitBar(grid, acc, cx, cz + r * 0.72f, Vector2.Right,
+                0.35f, 0.04f, r * 0.15f, r * 0.15f + 0.35f,
+                new Color(0.52f, 0.38f, 0.20f));
+        }
     }
 
     /// <summary>Точечные man_made-объекты порта и города.</summary>
@@ -8399,6 +8499,17 @@ void fragment() {
             }
             return;
         }
+        // v0.67 (Ф15.5): natural=stone — валун (25 в логах Казани/Минска/
+        // Красной пл.); height узла масштабирует радиус
+        if (nat == "stone")
+        {
+            float rs = TagHeight(tags);
+            if (rs <= 0) rs = 1.4f + Hash01(id, 73) * 1.8f;
+            EmitBoulder(barAcc, grid, x, z, gy, id,
+                Math.Clamp(rs * 0.5f, 0.4f, 3f), false);
+            res.PoiCount++;
+            return;
+        }
         // v0.34 (Ф6): объёмные корпуса отелей/гостевых домов на узлах
         // (узловых объектов без полигона здания); building=* на узле —
         // аннотация на корпусе, дубликат не рисуем
@@ -8543,10 +8654,21 @@ void fragment() {
             res.PoiCount++;
             return;
         }
+        if (hw == "elevator")
+        {
+            // v0.67 (Ф15.5): лифтовой павильон (47 в логах Казани/Минска/
+            // Красной пл.) — бетонная будка 2.8×2.2×3 м с дверью и плитой
+            EmitElevatorPavilion(barAcc, x, z, lineDir, grid, id);
+            res.PoiCount++;
+            return;
+        }
         // v0.60 (заявка №8): остановка МТС — public_transport=platform
-        // рендерится тем же павильоном, что highway=bus_stop
+        // рендерится тем же павильоном, что highway=bus_stop;
+        // v0.67 (Ф15.5): amenity=ferry_terminal — тот же причальный
+        // павильон с табличкой (15 в Казани)
         string ptT = tags.GetValueOrDefault("public_transport");
-        if (hw == "bus_stop" || ptT == "platform")
+        if (hw == "bus_stop" || ptT == "platform" ||
+            tags.GetValueOrDefault("amenity") == "ferry_terminal")
         {
             var dir = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
             // v0.39 (Ф7.3): павильон остановки вдоль дороги (открытый бок —
@@ -8647,6 +8769,18 @@ void fragment() {
             res.PoiCount++;
             return;
         }
+        // v0.67 (Ф15.5): railway=platform на узле (без way-геометрии,
+        // 10 в логах центров) — бетонная площадка 6×3.2 м, +30 см
+        if (tags.GetValueOrDefault("railway") == "platform")
+        {
+            var dirPf = lineDir.LengthSquared() > 1e-8f
+                ? lineDir : Vector2.Right;
+            rAcc.SetMaterial("roadsurface/concrete");
+            EmitBar(grid, rAcc, x, z, dirPf, 3.0f, 1.6f, 0.10f, 0.30f,
+                new Color(0.74f, 0.74f, 0.72f));
+            res.PoiCount++;
+            return;
+        }
         if (tags.ContainsKey("entrance"))
         {
             EmitDoor(barAcc, x, z, lineDir, grid);
@@ -8723,6 +8857,17 @@ void fragment() {
                 .Rotated(Vector3.Up, Hash01(id, 85) * MathF.Tau)
                 .Translated(new Vector3(x, gy, z));
             EmitObj(barAcc, "park/horizontal_bar", tFB);
+            res.PoiCount++;
+            return;
+        }
+        // v0.67 (Ф15.5): historic=stone — памятный камень: валун с
+        // бронзовой табличкой (25 в логах центров вместе natural=stone)
+        if (tags.GetValueOrDefault("historic") == "stone")
+        {
+            float rsH = TagHeight(tags);
+            if (rsH <= 0) rsH = 1.0f + Hash01(id, 74) * 0.8f;
+            EmitBoulder(barAcc, grid, x, z, gy, id,
+                Math.Clamp(rsH * 0.5f, 0.35f, 1.6f), true);
             res.PoiCount++;
             return;
         }
