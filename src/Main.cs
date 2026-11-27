@@ -80,7 +80,17 @@ public partial class Main : Node3D
     private TerrainData _gridRef;
     private float _extentRef;
     private DirectionalLight3D _sunRef;
-    private CpuParticles3D _rainNode;   // для адаптивной дистанции теней
+    private CpuParticles3D _rainNode;
+    private WorldEnvironment _worldEnv;
+    private GfxEnvironment.TimePreset _curTimePreset = GfxEnvironment.ActivePreset;
+    private bool _grassVisible = true;
+    private bool _labelsVisible = true;
+    private Label _compassLabel;
+    private readonly List<FlightSearch.SearchEntry> _searchIndex = new();
+    private PanelContainer _searchPanel;
+    private LineEdit _searchInput;
+    private ItemList _searchList;
+    private List<FlightSearch.SearchEntry> _searchHits = new();   // для адаптивной дистанции теней
     private static readonly bool Night =
         GfxEnvironment.IsLitMode(GfxEnvironment.ActivePreset);   // Ф5.3 + Ф10.8 (dusk|night)
     private static readonly string SceneSaveDir =
@@ -450,6 +460,8 @@ public partial class Main : Node3D
                          (rr.Length > 0 ? $" — {rr}" : "") +
                          "; детальный журнал: GOR_ROOF_LOG=1");
             }
+            if (_fly)
+                _searchIndex.AddRange(FlightSearch.BuildIndex(osm, grid, frame, grid.StepX * (grid.W - 1)));
             if (_pick && _fly)
             {
                 // Вершинные источники — полные acc-буферы: диапазоны записей
@@ -1027,7 +1039,8 @@ public partial class Main : Node3D
         // (GOR_GFX=quality|fast, GOR_TIME, GOR_FOG, GOR_SKY, GOR_BLOOM...).
         var (env, sun) = GfxEnvironment.BuildPreset(GfxEnvironment.ActivePreset, _tonemap, _shadows);
         GfxEnvironment.AddClouds(this, Night);   // v0.31 (Ф9.7)
-        AddChild(new WorldEnvironment { Environment = env });
+        _worldEnv = new WorldEnvironment { Environment = env };
+        AddChild(_worldEnv);
         AddChild(sun);
         _sunRef = sun;
         GfxEnvironment.ApplyViewport(GetTree());
@@ -1051,6 +1064,15 @@ public partial class Main : Node3D
         hud.AddChild(_status);
         hud.AddChild(_info);
         hud.AddChild(_hint);
+        _compassLabel = MakeLabel(20, new Vector2(0, 12));
+        _compassLabel.AnchorLeft = 1f;
+        _compassLabel.AnchorRight = 1f;
+        _compassLabel.OffsetLeft = -180f;
+        _compassLabel.OffsetRight = -16f;
+        _compassLabel.HorizontalAlignment = HorizontalAlignment.Right;
+        _compassLabel.Visible = _fly;
+        hud.AddChild(_compassLabel);
+        BuildSearchOverlay(hud);
         AddChild(hud);
     }
 
@@ -1144,7 +1166,46 @@ public partial class Main : Node3D
 
     public override void _UnhandledInput(InputEvent e)
     {
-        if (!_fly || _picker == null)
+        if (!_fly)
+            return;
+        if (e is InputEventKey k && k.Pressed && !k.Echo)
+        {
+            if (k.Keycode == Key.F && k.CtrlPressed)
+            {
+                OpenSearch();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            if (_searchPanel != null && _searchPanel.Visible)
+            {
+                if (k.Keycode == Key.Escape)
+                {
+                    CloseSearch();
+                    GetViewport().SetInputAsHandled();
+                }
+                return;
+            }
+            if (k.Keycode == Key.T)
+            {
+                CycleTimePreset();
+                return;
+            }
+            if (k.Keycode == Key.G)
+            {
+                _grassVisible = !_grassVisible;
+                GrassLayer.SetVisible(_grassVisible);
+                GD.Print($"[hotkey] трава: {(_grassVisible ? "вкл" : "выкл")}");
+                return;
+            }
+            if (k.Keycode == Key.L)
+            {
+                _labelsVisible = !_labelsVisible;
+                SetLabelsVisible(_labelsVisible);
+                GD.Print($"[hotkey] подписи: {(_labelsVisible ? "вкл" : "выкл")}");
+                return;
+            }
+        }
+        if (_picker == null)
             return;
         if (e is InputEventMouseButton mb && mb.Pressed)
         {
@@ -1230,6 +1291,111 @@ public partial class Main : Node3D
         _panel?.Clear();
     }
 
+    private void BuildSearchOverlay(CanvasLayer hud)
+    {
+        _searchPanel = new PanelContainer
+        {
+            Visible = false,
+            AnchorLeft = 0.5f,
+            AnchorRight = 0.5f,
+            OffsetLeft = -260f,
+            OffsetRight = 260f,
+            OffsetTop = 56f,
+        };
+        var box = new VBoxContainer();
+        _searchInput = new LineEdit
+        {
+            PlaceholderText = "Поиск OSM: название или улица, дом (Enter — перелёт, Esc — закрыть)",
+            CustomMinimumSize = new Vector2(500, 34),
+        };
+        _searchInput.TextChanged += RefreshSearchHits;
+        _searchInput.TextSubmitted += _ => JumpToSearchHit(0);
+        _searchList = new ItemList
+        {
+            CustomMinimumSize = new Vector2(500, 220),
+        };
+        _searchList.ItemActivated += idx => JumpToSearchHit((int)idx);
+        box.AddChild(_searchInput);
+        box.AddChild(_searchList);
+        _searchPanel.AddChild(box);
+        hud.AddChild(_searchPanel);
+    }
+
+    private void OpenSearch()
+    {
+        if (_searchPanel == null) return;
+        ((FreeFlyCamera)_camera).ReleaseMouse();
+        ((FreeFlyCamera)_camera).InputBlocked = true;
+        _searchPanel.Visible = true;
+        _searchInput.Text = "";
+        RefreshSearchHits("");
+        _searchInput.GrabFocus();
+    }
+
+    private void CloseSearch()
+    {
+        if (_searchPanel == null) return;
+        _searchPanel.Visible = false;
+        ((FreeFlyCamera)_camera).InputBlocked = false;
+    }
+
+    private void RefreshSearchHits(string q)
+    {
+        _searchHits = FlightSearch.Query(_searchIndex, q, 10);
+        _searchList.Clear();
+        foreach (var h in _searchHits)
+        {
+            string label = string.IsNullOrEmpty(h.Subtitle)
+                ? h.Title : $"{h.Title} — {h.Subtitle}";
+            _searchList.AddItem(label);
+        }
+        if (_searchHits.Count > 0) _searchList.Select(0);
+    }
+
+    private void JumpToSearchHit(int idx)
+    {
+        if (_searchHits == null || _searchHits.Count == 0) { CloseSearch(); return; }
+        int sel = idx;
+        var selected = _searchList.GetSelectedItems();
+        if (idx == 0 && selected.Length > 0) sel = selected[0];
+        if (sel < 0 || sel >= _searchHits.Count) sel = 0;
+        var hit = _searchHits[sel];
+        CloseSearch();
+        ((FreeFlyCamera)_camera).FlyTo(hit.WorldPos);
+        GD.Print($"[search] перелёт к '{hit.Title}' → {hit.WorldPos}");
+    }
+
+    private void CycleTimePreset()
+    {
+        _curTimePreset = _curTimePreset switch
+        {
+            GfxEnvironment.TimePreset.Day => GfxEnvironment.TimePreset.Dusk,
+            GfxEnvironment.TimePreset.Dusk => GfxEnvironment.TimePreset.Night,
+            _ => GfxEnvironment.TimePreset.Day,
+        };
+        var (env, sun) = GfxEnvironment.BuildPreset(
+            _curTimePreset, GfxEnvironment.ActiveWeather, _tonemap, _shadows);
+        if (_worldEnv != null) _worldEnv.Environment = env;
+        if (_sunRef != null && sun != null)
+        {
+            _sunRef.LightEnergy = sun.LightEnergy;
+            _sunRef.LightColor = sun.LightColor;
+            _sunRef.RotationDegrees = sun.RotationDegrees;
+        }
+        sun?.Free();
+        GD.Print($"[hotkey] время суток: {_curTimePreset}");
+    }
+
+    private void SetLabelsVisible(bool on)
+    {
+        if (GetNodeOrNull<Node3D>("osm_labels") is { } rootL)
+            rootL.Visible = on;
+        foreach (Node ch in GetChildren())
+            if (ch is Node3D n && n.Name.ToString().StartsWith("region_") &&
+                n.GetNodeOrNull<Node3D>("osm_labels") is { } rl)
+                rl.Visible = on;
+    }
+
     private void ClearSelectionMesh()
     {
         if (_selNode != null)
@@ -1251,6 +1417,8 @@ public partial class Main : Node3D
         _prevCaptured = captured;
 
         Vector3 p = _camera.GlobalPosition;
+        if (_compassLabel != null)
+            _compassLabel.Text = FlightSearch.FormatCompass(-_camera.GlobalTransform.Basis.Z);
         if (_rainNode != null)
             _rainNode.GlobalPosition = p + new Vector3(0f, 12f, 0f);
         _streamer?.UpdateCamera(p);
@@ -3901,6 +4069,33 @@ public partial class Main : Node3D
         rainSun?.Free();
         fogSun?.Free();
 
+        // Ф15.4 (v0.66): интерактив полёта — компас и поиск по OSM
+        CheckTag("Ф15.4: FlightSearch.FormatCompass (N/E/S/W)",
+            (FlightSearch.FormatCompass(Vector3.Forward) == "000° N" &&
+             FlightSearch.FormatCompass(Vector3.Right) == "090° E" &&
+             FlightSearch.FormatCompass(Vector3.Back) == "180° S" &&
+             FlightSearch.FormatCompass(Vector3.Left) == "270° W")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var fsOsm = new OsmData();
+        fsOsm.Nodes.Add(new OsmNode
+        {
+            Id = 97001, Lat = 46.7052, Lon = 38.2082,
+            Tags = new() { { "name", "Красная площадь" }, { "place", "square" } },
+        });
+        fsOsm.Ways.Add(new OsmWay
+        {
+            Id = 97002,
+            Geometry = new[] { new[] { 46.7055, 38.2085 }, new[] { 46.7058, 38.2088 } },
+            Tags = new() { { "building", "yes" }, { "addr:street", "Тверская" }, { "addr:housenumber", "12" } },
+        });
+        var fsIdx = FlightSearch.BuildIndex(fsOsm, awGrid, awFrame, 1500f);
+        var q1 = FlightSearch.Query(fsIdx, "Красная");
+        var q2 = FlightSearch.Query(fsIdx, "Тверская, 12");
+        CheckTag("Ф15.4: FlightSearch.BuildIndex + Query (название и адрес)",
+            (fsIdx.Count == 2 && q1.Count == 1 && q2.Count == 1 && q2[0].Title == "Тверская, 12")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 
@@ -4084,6 +4279,12 @@ public partial class Main : Node3D
                     LivingCity.Mount(tileMeshes, root, Night);
 
                     // Ф12.3: подписи Label3D и ночной свет внутри ноды тайла (автовыгрузка вместе с root).
+                    if (_fly)
+                    {
+                        var entries = FlightSearch.BuildIndex(tileOsm, tileGrid, tileFrame,
+                            _streamer.TileMeters, new Vector3(origin.X, 0f, origin.Z));
+                        if (entries.Count > 0) _searchIndex.AddRange(entries);
+                    }
                     var tilePicks = buildPick ? new List<OsmPickInfo>(tileMeshes.Pickables) : null;
                     var tileLabelVerts = buildPick ? new List<Vector3>() : null;
                     if (!_noLabels)

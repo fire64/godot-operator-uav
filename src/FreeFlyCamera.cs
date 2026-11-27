@@ -37,9 +37,15 @@ public partial class FreeFlyCamera : Camera3D
 
     private float _baseSpeed = 80f;
     private Vector3 _velocity = Vector3.Zero;
+    /// <summary>Блокировка полёта и хоткеев на время открытого диалога поиска (Ctrl+F).</summary>
+    public bool InputBlocked;
+
     private float _yaw, _pitch;
     private bool _captured;
     private bool _ped;
+    private bool _flying;
+    private Vector3 _flyStartPos, _flyEndPos, _flyLookAt;
+    private float _flyT;
 
     private const float MouseSens = 0.0025f;   // рад на пиксель
     private const float SpeedMin = 5f;
@@ -54,7 +60,7 @@ public partial class FreeFlyCamera : Camera3D
 
     public override void _UnhandledInput(InputEvent e)
     {
-        if (!FlyEnabled)
+        if (!FlyEnabled || InputBlocked)
             return;
 
         switch (e)
@@ -100,6 +106,20 @@ public partial class FreeFlyCamera : Camera3D
     public override void _Process(double delta)
     {
         float dt = (float)delta;
+
+        if (_flying)
+        {
+            _flyT = MathF.Min(1f, _flyT + dt / 0.85f);
+            float ease = 1f - MathF.Pow(1f - _flyT, 3f);
+            GlobalPosition = _flyStartPos.Lerp(_flyEndPos, ease);
+            LookAt(_flyLookAt, Vector3.Up);
+            SyncAngles();
+            if (_flyT >= 1f) _flying = false;
+            return;
+        }
+
+        if (InputBlocked)
+            return;
 
         if (_ped)
         {
@@ -174,6 +194,39 @@ public partial class FreeFlyCamera : Camera3D
         Vector3 r = Rotation;
         _yaw = r.Y;
         _pitch = r.X;
+    }
+
+    /// <summary>Ф15.4: плавный перелёт камеры к выбранному объекту OSM.</summary>
+    public void FlyTo(Vector3 targetPos, float viewDist = 55f, float viewHeight = 28f)
+    {
+        _velocity = Vector3.Zero;
+        if (_ped)
+        {
+            Vector3 p = targetPos + new Vector3(0f, 0f, 18f);
+            GlobalPosition = new Vector3(p.X, PedGround(p.X, p.Z), p.Z);
+            LookAt(targetPos + new Vector3(0f, 2f, 0f), Vector3.Up);
+            SyncAngles();
+            return;
+        }
+        _flyStartPos = GlobalPosition;
+        Vector3 dir = _flyStartPos - targetPos;
+        dir.Y = 0f;
+        if (dir.LengthSquared() < 1f) dir = new Vector3(0f, 0f, 1f);
+        else dir = dir.Normalized();
+        float gy = GroundAt?.Invoke(targetPos.X, targetPos.Z) ?? targetPos.Y;
+        _flyLookAt = new Vector3(targetPos.X, gy + 4f, targetPos.Z);
+        _flyEndPos = new Vector3(
+            targetPos.X + dir.X * viewDist,
+            MathF.Max(gy + viewHeight, targetPos.Y + viewHeight),
+            targetPos.Z + dir.Z * viewDist);
+        _flyT = 0f;
+        _flying = true;
+    }
+
+    public void ReleaseMouse()
+    {
+        _captured = false;
+        Input.MouseMode = Input.MouseModeEnum.Visible;
     }
 
     private void SetBaseSpeed(float v) =>
