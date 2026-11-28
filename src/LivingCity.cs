@@ -704,21 +704,23 @@ public static partial class LivingCity
     public static LivingCityNode Mount(OsmMeshBuilder.Result res, Node parent,
         bool night)
     {
-        if (!Enabled || res == null || parent == null) return null;
+        if (res == null || parent == null) return null;
 
-        bool hasTraffic = (res.TrafficPaths is { Count: > 0 }) ||
-                          (res.Transit?.Routes is { Count: > 0 });
-        bool hasProps = (res.AnimatedWheels?.Count ?? 0) +
+        bool hasTraffic = Enabled && ((res.TrafficPaths is { Count: > 0 }) ||
+                          (res.Transit?.Routes is { Count: > 0 }));
+        bool hasProps = Enabled && ((res.AnimatedWheels?.Count ?? 0) +
                         (res.AnimatedCranes?.Count ?? 0) +
-                        (res.BeaconTops?.Count ?? 0) > 0;
-        if (!hasTraffic && !hasProps) return null;
+                        (res.BeaconTops?.Count ?? 0) > 0);
+        bool hasPeds = PedsEnabled && ((res.PedPaths is { Count: > 0 }) ||
+                       (res.PedHangouts is { Count: > 0 }));
+        if (!hasTraffic && !hasProps && !hasPeds) return null;
 
         var node = new LivingCityNode { Name = "living_city" };
         node.Initialize(res, night);
         parent.AddChild(node);
 
         GD.Print($"[living] авто:{node.CarCount} автоб:{node.BusCount} тролл:{node.TrolleyCount} " +
-                 $"трамв:{node.TramCount} реч:{node.BoatCount} | колеса:{node.WheelCount} " +
+                 $"трамв:{node.TramCount} реч:{node.BoatCount} пеш:{node.PedCount} | колеса:{node.WheelCount} " +
                  $"краны:{node.CraneCount} маяки:{node.BeaconCount}");
         return node;
     }
@@ -873,6 +875,7 @@ public static partial class LivingCity
                 }
             }
 
+            InitPedestrians(res);
             Step(0f);
         }
 
@@ -1043,6 +1046,8 @@ public static partial class LivingCity
                     mm.SetInstanceTransform(i, new Transform3D(b, pos));
                 }
             }
+
+            StepPedestrians(dt);
 
             for (int i = 0; i < _wheels.Count; i++)
                 _wheels[i].Rotation = new Vector3(0f, 0f, _time * 0.14f);

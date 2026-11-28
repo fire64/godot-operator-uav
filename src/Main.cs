@@ -4956,6 +4956,36 @@ public partial class Main : Node3D
              pFwd.Z > 1.0f && pBwd.Z < -1.0f)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф16.9 (v0.77): жители города — пешеходные маршруты, 4 силуэта и группы у остановок/скамеек
+        var pedSegsT = new List<LivingCity.PedestrianSegment>
+        {
+            new(new[] { new Vector3(0, 0, 0), new Vector3(40, 0, 0) }, false),
+            new(new[] { new Vector3(40.1f, 0, 0), new Vector3(85, 0, 0) }, true),
+        };
+        var pedSigsT = new List<Vector3> { new(42f, 0f, 0f) };
+        var pedPathsT = LivingCity.BuildPedestrianPaths(pedSegsT, pedSigsT);
+        var pedM0 = LivingCity.GetPedestrianMesh(0);
+        var pedM3 = LivingCity.GetPedestrianMesh(3);
+        var pedRes = new OsmMeshBuilder.Result
+        {
+            PedPaths = pedPathsT,
+            PedHangouts = new List<LivingCity.PedHangout>
+            {
+                new(new Vector3(10, 0, 3), Vector3.Forward, LivingCity.PedHangoutKind.BusStop),
+                new(new Vector3(20, 0, 3), Vector3.Right, LivingCity.PedHangoutKind.Bench),
+            },
+        };
+        var pedHost = new Node3D();
+        var pedLc = LivingCity.Mount(pedRes, pedHost, false);
+        pedLc?.Step(0.5f);
+        CheckTag("Ф16.9: пешеходный граф (склейка+сигнал), 4 силуэта и Mount+Step",
+            (pedPathsT.Count == 1 && pedPathsT[0].TotalLen > 80f &&
+             pedPathsT[0].SignalDists is { Length: 1 } &&
+             pedM0 != null && pedM3 != null &&
+             pedLc != null && pedLc.PedCount >= 12)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        pedHost.Free();
+
         return fails;
     }
 

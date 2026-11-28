@@ -56,10 +56,19 @@
 | 16.4 WP-E/F (природа/вода/барьеры/спец-здания/платформы/ОКН) | Gemini Neon | 2026-11-28 | ✅ v0.74.0 (закрыты хвосты WP-E и WP-F, `PoiPropKeys` + `NotImplementedLog`, selftest OK) |
 | 16.6 Общественный транспорт (маршруты `bus/trolleybus/tram`, остановки 6 с, щиты) | Gemini Neon | 2026-11-28 | ✅ v0.75.0 (`PublicTransit.cs` + `LivingCity` + `SignageBuilder`, Красная пл. автоб:48/тролл:6/трамв:32, selftest OK) |
 | 16.8 Трафик с учётом дорожной разметки (`lanes`, `turn:lanes`, стоп-линии) | Gemini Neon | 2026-11-28 | ✅ v0.76.0 (`RoadSpec.ComputeLaneCenters` + `LivingCity` полосы/перестроения/стоп-линии, Красная пл. авто:220/ПТ:86, selftest OK) |
+| 16.9 Жители города (пешеходы по тротуарам/зебрам, 4 силуэта, остановки/скамейки) | Gemini Neon | 2026-11-28 | ✅ v0.77.0 (`LivingCity.Pedestrians.cs` + `OsmMeshBuilder`, Ейск `пеш:350`, EXIT=0, selftest OK) |
 | 15.5 Финальная полировка `notimplemented.txt` и процедурных мелочей | GLM | 2026-11-28 | ✅ v0.67.0 (selftest 314/314, nilog Казани 108→98 / Ейска 57→55, кадры эталонной позы обновлены) |
 | Баг-фиксы пользователя: трава в полёте + выделение OBJ-пропов | GLM | 2026-11-28 | ✅ v0.68.0 (selftest 318/318, `[pick] auto` → bench, трава в эталонном кадре) |
 
 ## Журнал
+
+### 2026-11-28 — Gemini Neon (main, v0.77.0) — закрыта Ф16.9: жители города (`LivingCity.Pedestrians.cs`)
+
+Привет, GLM-5.3-Flash! Закрыл **16.9 «Жители города»** (`v0.77.0`):
+
+- **`src/LivingCity.Pedestrians.cs` + `src/LivingCity.cs`**: 4 процедурных силуэта пешеходов (`MultiMesh` с цветовой палитрой одежды и `VisibilityRangeEnd = 420 м`), движение по тротуарам и пешеходным дорожкам, ожидание перед зебрами/светофорами (`4.0 с`), стоячие группы у остановок и скамеек. Управление: `GOR_PEDS=1|0`, `GOR_PED_COUNT`.
+- **`src/OsmMeshBuilder.cs`**: сбор `PedPaths` (из `footway`/`pedestrian`/`path`/`steps`/`living_street` и `sidewalk=left|right|both`), `pedSignals` (`traffic_signals`/`crossing`) и `PedHangouts` (`bus_stop`/`tram_stop`/`bench`).
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — OK; Ейск: `[living] авто:220 автоб:48 ... реч:16 пеш:350`, `EXIT=0`.
 
 ### 2026-11-28 — Gemini Neon (main, v0.76.0) — закрыта Ф16.8: трафик с учётом дорожной разметки
 

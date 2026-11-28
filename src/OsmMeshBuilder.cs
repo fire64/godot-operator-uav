@@ -72,6 +72,8 @@ public static class OsmMeshBuilder
         public List<Vector3> ChimneyTops = new(); // верха труб (v0.36: дым)
         // Ф15.2: маршруты трафика и динамические ориентиры
         public List<LivingCity.TrafficPath> TrafficPaths = new();
+        public List<LivingCity.TrafficPath> PedPaths = new();
+        public List<LivingCity.PedHangout> PedHangouts = new();
         public List<Transform3D> AnimatedWheels = new();
         public List<Transform3D> AnimatedCranes = new();
         public List<Vector3> BeaconTops = new();
@@ -1437,6 +1439,8 @@ void fragment() {
         var coastWays = new List<OsmWay>();   // море строим после цикла (Ф1.2)
         var trafficSegs = new List<LivingCity.TrafficSegment>();
         var stopNodes = new List<Vector3>();
+        var pedSegs = new List<LivingCity.PedestrianSegment>();
+        var pedSignals = new List<Vector3>();
         // v0.20: вся вода — материал sea.tres (roughness 0.12, метал. 0.05):
         // отражение неба/солнца вместо матовой краски. Цвет остаётся
         // vertex-color (albedo).
@@ -1573,6 +1577,46 @@ void fragment() {
                         trafficSegs.Add(new LivingCity.TrafficSegment(
                             LivingCity.TrafficKind.Car, pts, speedMps, firstLane, rspec.OneWay,
                             fwdLanes, bwdLanes, rspec.TurnLanes));
+                    }
+                    if (LivingCity.PedsEnabled && rspec.Layer >= 0 && run.Count >= 2)
+                    {
+                        float bridgeY = bridge ? BridgeClearance(rspec.Layer) : 0f;
+                        if (hw is "footway" or "pedestrian" or "path" or "steps" or "living_street")
+                        {
+                            var ppts = new Vector3[run.Count];
+                            for (int k = 0; k < run.Count; k++)
+                            {
+                                float px = (float)run[k].X, pz = (float)run[k].Z;
+                                ppts[k] = new Vector3(px, grid.SampleClamped(px, pz) + rspec.Lift + bridgeY + 0.02f, pz);
+                            }
+                            bool isCr = w.Tags.GetValueOrDefault("footway") == "crossing";
+                            pedSegs.Add(new LivingCity.PedestrianSegment(ppts, isCr));
+                        }
+                        else if (!bridge && (rspec.SidewalkLeft || rspec.SidewalkRight))
+                        {
+                            float half = rspec.FullWidth / 2f;
+                            for (int side = -1; side <= 1; side += 2)
+                            {
+                                if (side == 1 && !rspec.SidewalkLeft) continue;
+                                if (side == -1 && !rspec.SidewalkRight) continue;
+                                float swW = side == 1 ? rspec.SwLeftWidth : rspec.SwRightWidth;
+                                float off = half + swW * 0.5f;
+                                var ppts = new Vector3[run.Count];
+                                for (int k = 0; k < run.Count; k++)
+                                {
+                                    int k0 = Math.Max(k - 1, 0), k1 = Math.Min(k + 1, run.Count - 1);
+                                    float dx = (float)(run[k1].X - run[k0].X);
+                                    float dz = (float)(run[k1].Z - run[k0].Z);
+                                    float len = MathF.Sqrt(dx * dx + dz * dz);
+                                    float nx = len > 1e-4f ? -dz / len : 0f;
+                                    float nz = len > 1e-4f ? dx / len : 1f;
+                                    float px = (float)run[k].X + nx * side * off;
+                                    float pz = (float)run[k].Z + nz * side * off;
+                                    ppts[k] = new Vector3(px, grid.SampleClamped(px, pz) + roadLift + 0.14f, pz);
+                                }
+                                pedSegs.Add(new LivingCity.PedestrianSegment(ppts, false));
+                            }
+                        }
                     }
                 }
                 Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "road");
@@ -2286,6 +2330,8 @@ void fragment() {
             var (nx, nz) = frame.ToWorld(n.Lat, n.Lon);
             if (LivingCity.Enabled && n.Tags.GetValueOrDefault("highway") is "traffic_signals" or "stop")
                 stopNodes.Add(new Vector3((float)nx, 0f, (float)nz));
+            if (LivingCity.PedsEnabled && n.Tags.GetValueOrDefault("highway") is "traffic_signals" or "crossing")
+                pedSignals.Add(new Vector3((float)nx, 0f, (float)nz));
             // Ориентация: у дороги — створ поперёк, у забора — вдоль линии;
             // для отдельно стоящих знаков/остановок/скамеек/шлагбаумов — по ближайшей дороге (Ф13.2).
             Vector2 lineDir = Vector2.Right;
@@ -2397,6 +2443,21 @@ void fragment() {
                 }
                 else if (isPoiTag)
                 {
+                    if (LivingCity.PedsEnabled)
+                    {
+                        string hwH = n.Tags.GetValueOrDefault("highway");
+                        string rwH = n.Tags.GetValueOrDefault("railway");
+                        string amH = n.Tags.GetValueOrDefault("amenity");
+                        if (hwH == "bus_stop" || rwH == "tram_stop" || amH == "bench")
+                        {
+                            Vector2 fd = toRoad.LengthSquared() > 1e-4f ? toRoad.Normalized() : lineDir;
+                            float hy = grid.SampleClamped((float)nx, (float)nz) + 0.04f;
+                            res.PedHangouts.Add(new LivingCity.PedHangout(
+                                new Vector3((float)nx, hy, (float)nz),
+                                new Vector3(fd.X, 0f, fd.Y),
+                                amH == "bench" ? LivingCity.PedHangoutKind.Bench : LivingCity.PedHangoutKind.BusStop));
+                        }
+                    }
                     int sP = barAcc.VertCount;
                     int sPInst = res.InstancedPropCount;
                     // Ф16.7: RoadSpec дороги-владельца узла — для выноса
@@ -2652,6 +2713,8 @@ void fragment() {
             lAcc.VertCount + barAcc.VertCount;
         if (LivingCity.Enabled && trafficSegs.Count > 0)
             res.TrafficPaths = LivingCity.BuildTrafficPaths(trafficSegs, stopNodes);
+        if (LivingCity.PedsEnabled && pedSegs.Count > 0)
+            res.PedPaths = LivingCity.BuildPedestrianPaths(pedSegs, pedSignals);
         if (PublicTransit.Enabled)
             res.Transit = PublicTransit.BuildTransitData(osm, grid, frame, extent);
         // v0.68: извлекаем прокси-боксы инстансов ДО Release
