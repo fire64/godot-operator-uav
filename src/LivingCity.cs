@@ -29,15 +29,23 @@ public static partial class LivingCity
         public readonly float SpeedMps;
         public readonly float LaneOffset;
         public readonly bool OneWay;
+        public readonly float[] ForwardLanes;
+        public readonly float[] BackwardLanes;
+        public readonly string TurnLanes;
 
         public TrafficSegment(TrafficKind kind, Vector3[] points,
-            float speedMps, float laneOffset, bool oneWay)
+            float speedMps, float laneOffset, bool oneWay,
+            float[] forwardLanes = null, float[] backwardLanes = null,
+            string turnLanes = null)
         {
             Kind = kind;
             Points = points;
             SpeedMps = speedMps;
             LaneOffset = laneOffset;
             OneWay = oneWay;
+            ForwardLanes = forwardLanes;
+            BackwardLanes = backwardLanes;
+            TurnLanes = turnLanes;
         }
     }
 
@@ -51,6 +59,10 @@ public static partial class LivingCity
         public float LaneOffset;
         public bool OneWay;
         public float[] StopDists;
+        public float[] ForwardLanes;
+        public float[] BackwardLanes;
+        public string TurnLanes;
+        public float[] SignalDists;
     }
 
     private sealed class VehicleState
@@ -62,6 +74,11 @@ public static partial class LivingCity
         public Color Color;
         public float DwellTimer;
         public int NextStopIdx;
+        public int LaneIdx;
+        public float CurLaneOffset;
+        public float TargetLaneOffset;
+        public float CurSpeed;
+        public int NextSignalIdx;
     }
 
     /// <summary>Управление через GOR_TRAFFIC=1|0 (по умолчанию включено).</summary>
@@ -103,7 +120,8 @@ public static partial class LivingCity
 
     // --- построение и слияние маршрутов трафика ---------------------------
 
-    public static List<TrafficPath> BuildTrafficPaths(List<TrafficSegment> raw)
+    public static List<TrafficPath> BuildTrafficPaths(List<TrafficSegment> raw,
+        List<Vector3> stopNodes = null)
     {
         var result = new List<TrafficPath>();
         if (raw == null || raw.Count == 0) return result;
@@ -124,12 +142,49 @@ public static partial class LivingCity
             foreach (var ch in chains)
             {
                 var path = CreatePath(kind, ch.Points, ch.SpeedMps,
-                    ch.LaneOffset, ch.OneWay);
+                    ch.LaneOffset, ch.OneWay, ch.ForwardLanes, ch.BackwardLanes, ch.TurnLanes);
                 if (path != null && path.TotalLen >= minLen)
+                {
+                    if (kind == TrafficKind.Car && stopNodes is { Count: > 0 })
+                        path.SignalDists = ProjectSignals(path, stopNodes);
                     result.Add(path);
+                }
             }
         }
         return result;
+    }
+
+    private static float[] ProjectSignals(TrafficPath path, List<Vector3> stopNodes)
+    {
+        var dists = new List<float>();
+        var pts = path.Points;
+        var cum = path.CumDist;
+        foreach (var sn in stopNodes)
+        {
+            float bestSq = 14f * 14f;
+            float bestD = -1f;
+            for (int i = 1; i < pts.Length; i++)
+            {
+                float dx = pts[i].X - pts[i - 1].X, dz = pts[i].Z - pts[i - 1].Z;
+                float lenSq = dx * dx + dz * dz;
+                float t = lenSq > 1e-4f
+                    ? Math.Clamp(((sn.X - pts[i - 1].X) * dx + (sn.Z - pts[i - 1].Z) * dz) / lenSq, 0f, 1f)
+                    : 0f;
+                float px = pts[i - 1].X + dx * t, pz = pts[i - 1].Z + dz * t;
+                float ex = sn.X - px, ez = sn.Z - pz;
+                float dSq = ex * ex + ez * ez;
+                if (dSq < bestSq) { bestSq = dSq; bestD = cum[i - 1] + (cum[i] - cum[i - 1]) * t; }
+            }
+            if (bestD >= 8f && bestD <= path.TotalLen - 4f)
+                dists.Add(bestD);
+        }
+        if (dists.Count == 0) return null;
+        dists.Sort();
+        var dedup = new List<float>();
+        foreach (float d in dists)
+            if (dedup.Count == 0 || d - dedup[^1] >= 25f)
+                dedup.Add(d);
+        return dedup.ToArray();
     }
 
     private static List<TrafficSegment> MergeConnectedSegments(
@@ -214,7 +269,7 @@ public static partial class LivingCity
             }
 
             outList.Add(new TrafficSegment(s0.Kind, pts.ToArray(),
-                speed, lane, oneWay));
+                speed, lane, oneWay, s0.ForwardLanes, s0.BackwardLanes, s0.TurnLanes));
         }
         return outList;
     }
@@ -292,7 +347,9 @@ public static partial class LivingCity
     }
 
     private static TrafficPath CreatePath(TrafficKind kind, Vector3[] points,
-        float speedMps, float laneOffset, bool oneWay)
+        float speedMps, float laneOffset, bool oneWay,
+        float[] forwardLanes = null, float[] backwardLanes = null,
+        string turnLanes = null)
     {
         if (points == null || points.Length < 2) return null;
         var cum = new float[points.Length];
@@ -312,12 +369,15 @@ public static partial class LivingCity
             SpeedMps = speedMps,
             LaneOffset = laneOffset,
             OneWay = oneWay,
+            ForwardLanes = forwardLanes,
+            BackwardLanes = backwardLanes,
+            TurnLanes = turnLanes,
         };
     }
 
     /// <summary>Сэмплирует позицию и единичный вектор направления вдоль маршрута.</summary>
     public static Vector3 SamplePath(TrafficPath path, float dist,
-        bool reverseDir, out Vector3 forward)
+        bool reverseDir, out Vector3 forward, float? laneOffsetOverride = null)
     {
         float d = dist % path.TotalLen;
         if (d < 0f) d += path.TotalLen;
@@ -342,12 +402,13 @@ public static partial class LivingCity
         if (reverseDir) dir = -dir;
         forward = dir.LengthSquared() > 1e-6f ? dir.Normalized() : Vector3.Forward;
 
-        // Правостороннее смещение по нормали в горизонтальной плоскости.
-        if (path.LaneOffset > 0.01f)
+        // Правостороннее смещение по полосе в горизонтальной плоскости.
+        float laneOff = laneOffsetOverride ?? path.LaneOffset;
+        if (MathF.Abs(laneOff) > 0.01f)
         {
             Vector3 right = new Vector3(-forward.Z, 0f, forward.X);
             if (right.LengthSquared() > 1e-6f)
-                pos += right.Normalized() * path.LaneOffset;
+                pos += right.Normalized() * laneOff;
         }
         return pos;
     }
@@ -849,12 +910,20 @@ public static partial class LivingCity
                 float frac = ((h & 0xFFFF) / 65536f);
                 bool rev = !path.OneWay && ((h >> 16) & 1) == 1;
                 float speedScale = 0.88f + ((h >> 17) & 31) / 31f * 0.24f;
+                float[] laneArr = rev ? path.BackwardLanes : path.ForwardLanes;
+                int laneIdx = laneArr is { Length: > 0 } ? (int)((h >> 22) % (uint)laneArr.Length) : 0;
+                float laneOff = laneArr is { Length: > 0 } ? laneArr[laneIdx] : path.LaneOffset;
+                float spd = path.SpeedMps * speedScale;
                 states.Add(new VehicleState
                 {
                     Path = path,
                     Dist = frac * path.TotalLen,
                     Dir = rev ? -1f : 1f,
-                    Speed = path.SpeedMps * speedScale,
+                    Speed = spd,
+                    CurSpeed = spd,
+                    LaneIdx = laneIdx,
+                    CurLaneOffset = laneOff,
+                    TargetLaneOffset = laneOff,
                     Color = palette[h % (uint)palette.Length],
                 });
             }
@@ -893,14 +962,46 @@ public static partial class LivingCity
                 for (int i = 0; i < states.Count; i++)
                 {
                     var st = states[i];
+                    // Ф16.8: плавное перестроение по turn:lanes ближе к концу маршрута
+                    if (st.Path.Kind == TrafficKind.Car && !string.IsNullOrEmpty(st.Path.TurnLanes) &&
+                        st.Dist > st.Path.TotalLen * 0.78f && st.Dir > 0f &&
+                        st.Path.ForwardLanes is { Length: >= 2 } fl)
+                    {
+                        int targetLane = st.Path.TurnLanes.Contains("right") ? fl.Length - 1
+                            : st.Path.TurnLanes.Contains("left") ? 0 : st.LaneIdx;
+                        st.TargetLaneOffset = fl[Math.Clamp(targetLane, 0, fl.Length - 1)];
+                    }
+                    st.CurLaneOffset = Mathf.Lerp(st.CurLaneOffset, st.TargetLaneOffset,
+                        Math.Clamp(dt * 2.5f, 0f, 1f));
+
+                    // Ф16.8: проверка дистанции до впереди идущего транспорта в той же полосе
+                    float desiredSpeed = st.Speed;
+                    for (int j = 0; j < states.Count; j++)
+                    {
+                        if (j == i) continue;
+                        var other = states[j];
+                        if (other.Path != st.Path || other.Dir != st.Dir || other.LaneIdx != st.LaneIdx)
+                            continue;
+                        float gap = st.Dir > 0f
+                            ? (other.Dist - st.Dist + st.Path.TotalLen) % st.Path.TotalLen
+                            : (st.Dist - other.Dist + st.Path.TotalLen) % st.Path.TotalLen;
+                        if (gap > 0.1f && gap < 10.5f)
+                        {
+                            desiredSpeed = MathF.Min(desiredSpeed, other.CurSpeed * 0.6f);
+                            if (gap < 6.5f) desiredSpeed = 0f;
+                        }
+                    }
+
                     if (st.DwellTimer > 0f)
                     {
                         st.DwellTimer = MathF.Max(0f, st.DwellTimer - dt);
+                        st.CurSpeed = 0f;
                     }
                     else
                     {
+                        st.CurSpeed = Mathf.Lerp(st.CurSpeed, desiredSpeed, Math.Clamp(dt * 4f, 0f, 1f));
                         float prevDist = st.Dist;
-                        st.Dist += st.Dir * st.Speed * dt;
+                        st.Dist += st.Dir * st.CurSpeed * dt;
                         if (st.Path.StopDists is { Length: > 0 } stops && st.Dir > 0f)
                         {
                             float targetStop = stops[st.NextStopIdx % stops.Length];
@@ -908,19 +1009,36 @@ public static partial class LivingCity
                             {
                                 st.Dist = targetStop;
                                 st.DwellTimer = 6.0f;
+                                st.CurSpeed = 0f;
                                 st.NextStopIdx = (st.NextStopIdx + 1) % stops.Length;
+                            }
+                        }
+                        if (st.Path.SignalDists is { Length: > 0 } sigs && st.Dir > 0f)
+                        {
+                            float targetSig = sigs[st.NextSignalIdx % sigs.Length];
+                            if (prevDist < targetSig && st.Dist >= targetSig)
+                            {
+                                st.NextSignalIdx = (st.NextSignalIdx + 1) % sigs.Length;
+                                // Детерминированная фаза светофора/знака stop
+                                if (((int)(_time * 0.25f + st.NextSignalIdx) % 3) == 0)
+                                {
+                                    st.Dist = targetSig;
+                                    st.DwellTimer = 3.5f;
+                                    st.CurSpeed = 0f;
+                                }
                             }
                         }
                         if (st.Dist >= st.Path.TotalLen)
                         {
                             st.Dist -= st.Path.TotalLen;
                             st.NextStopIdx = 0;
+                            st.NextSignalIdx = 0;
                         }
                         else if (st.Dist < 0f) st.Dist += st.Path.TotalLen;
                     }
 
                     Vector3 pos = SamplePath(st.Path, st.Dist, st.Dir < 0f,
-                        out Vector3 fwd);
+                        out Vector3 fwd, st.CurLaneOffset);
                     Basis b = BuildVehicleBasis(fwd);
                     mm.SetInstanceTransform(i, new Transform3D(b, pos));
                 }

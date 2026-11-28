@@ -1436,6 +1436,7 @@ void fragment() {
         int wayIdx = 0;
         var coastWays = new List<OsmWay>();   // море строим после цикла (Ф1.2)
         var trafficSegs = new List<LivingCity.TrafficSegment>();
+        var stopNodes = new List<Vector3>();
         // v0.20: вся вода — материал sea.tres (roughness 0.12, метал. 0.05):
         // отражение неба/солнца вместо матовой краски. Цвет остаётся
         // vertex-color (albedo).
@@ -1567,8 +1568,11 @@ void fragment() {
                             float px = (float)run[k].X, pz = (float)run[k].Z;
                             pts[k] = new Vector3(px, grid.SampleClamped(px, pz) + rspec.Lift + bridgeY + 0.04f, pz);
                         }
+                        var (fwdLanes, bwdLanes) = RoadSpec.ComputeLaneCenters(rspec);
+                        float firstLane = fwdLanes.Length > 0 ? fwdLanes[0] : laneOff;
                         trafficSegs.Add(new LivingCity.TrafficSegment(
-                            LivingCity.TrafficKind.Car, pts, speedMps, laneOff, rspec.OneWay));
+                            LivingCity.TrafficKind.Car, pts, speedMps, firstLane, rspec.OneWay,
+                            fwdLanes, bwdLanes, rspec.TurnLanes));
                     }
                 }
                 Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "road");
@@ -2280,6 +2284,8 @@ void fragment() {
             if (!isBarrier && !isManMade && !isPower && !isPoiTag &&
                 !isAerowayNode && !isCalming && !isSeamark) continue;
             var (nx, nz) = frame.ToWorld(n.Lat, n.Lon);
+            if (LivingCity.Enabled && n.Tags.GetValueOrDefault("highway") is "traffic_signals" or "stop")
+                stopNodes.Add(new Vector3((float)nx, 0f, (float)nz));
             // Ориентация: у дороги — створ поперёк, у забора — вдоль линии;
             // для отдельно стоящих знаков/остановок/скамеек/шлагбаумов — по ближайшей дороге (Ф13.2).
             Vector2 lineDir = Vector2.Right;
@@ -2645,7 +2651,7 @@ void fragment() {
         res.Vertices = bAcc.VertCount + rAcc.VertCount + wAcc.VertCount +
             lAcc.VertCount + barAcc.VertCount;
         if (LivingCity.Enabled && trafficSegs.Count > 0)
-            res.TrafficPaths = LivingCity.BuildTrafficPaths(trafficSegs);
+            res.TrafficPaths = LivingCity.BuildTrafficPaths(trafficSegs, stopNodes);
         if (PublicTransit.Enabled)
             res.Transit = PublicTransit.BuildTransitData(osm, grid, frame, extent);
         // v0.68: извлекаем прокси-боксы инстансов ДО Release

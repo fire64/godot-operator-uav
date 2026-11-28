@@ -25,6 +25,8 @@ internal static class RoadSpec
         public Color SurfaceColor = new(0.36f, 0.36f, 0.38f);
         public string SurfaceKey = "asphalt";  // текстура materials/roadsurface/
         public int Lanes;                 // полос всего (обе стороны), 0 — нет тега
+        public int LanesForward, LanesBackward;
+        public string TurnLanes;
         public bool OneWay;
         public bool Markings;
         public bool SidewalkLeft, SidewalkRight;
@@ -285,6 +287,17 @@ internal static class RoadSpec
             sp.FullWidth > 3f)
             sp.FullWidth = 3f;
 
+        if (tags.TryGetValue("lanes:forward", out string lfRaw))
+        {
+            int lf = (int)Math.Round(ParseLeadingFloat(lfRaw));
+            if (lf > 0) sp.LanesForward = Math.Min(lf, 8);
+        }
+        if (tags.TryGetValue("lanes:backward", out string lbRaw))
+        {
+            int lb = (int)Math.Round(ParseLeadingFloat(lbRaw));
+            if (lb > 0) sp.LanesBackward = Math.Min(lb, 8);
+        }
+        sp.TurnLanes = tags.GetValueOrDefault("turn:lanes") ?? tags.GetValueOrDefault("turn:lanes:forward");
         if (sp.Markings)
             ComputeLines(sp, hw);
         return sp;
@@ -334,5 +347,35 @@ internal static class RoadSpec
             sp.Lines.Add((perDir, false));  // крайняя сплошная, лево
             sp.Lines.Add((-perDir, false)); // крайняя сплошная, право
         }
+    }
+
+    /// <summary>Ф16.8: центры полос движения, согласованные с разметкой ComputeLines.</summary>
+    public static (float[] Forward, float[] Backward) ComputeLaneCenters(Spec sp)
+    {
+        float half = sp.FullWidth / 2f;
+        const float edge = 0.3f;
+        float perDir = Math.Max(0.8f, half - edge);
+        if (sp.OneWay)
+        {
+            int n = Math.Max(1, sp.Lanes);
+            var fwd = new float[n];
+            if (n == 1) fwd[0] = 0f;
+            else
+            {
+                float laneW = (perDir * 2f) / n;
+                for (int k = 0; k < n; k++)
+                    fwd[k] = -perDir + (k + 0.5f) * laneW;
+            }
+            return (fwd, Array.Empty<float>());
+        }
+        int fN = sp.LanesForward > 0 ? sp.LanesForward : Math.Max(1, sp.Lanes / 2);
+        int bN = sp.LanesBackward > 0 ? sp.LanesBackward : Math.Max(1, sp.Lanes / 2);
+        float fW = perDir / fN;
+        float bW = perDir / bN;
+        var fwdArr = new float[fN];
+        var bwdArr = new float[bN];
+        for (int k = 0; k < fN; k++) fwdArr[k] = (k + 0.5f) * fW;
+        for (int k = 0; k < bN; k++) bwdArr[k] = (k + 0.5f) * bW;
+        return (fwdArr, bwdArr);
     }
 }

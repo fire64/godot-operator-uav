@@ -4931,6 +4931,31 @@ public partial class Main : Node3D
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         ptHost.Free();
 
+        // Ф16.8 (v0.76): трафик с учётом разметки полос (lanes/turn:lanes/стоп-линии)
+        var rs2Way = RoadSpec.Parse(new() { { "lanes", "4" }, { "turn:lanes", "left|through;right" } }, "secondary");
+        var (f2, b2) = RoadSpec.ComputeLaneCenters(rs2Way);
+        var rs1Way = RoadSpec.Parse(new() { { "oneway", "yes" }, { "lanes", "2" } }, "primary");
+        var (f1, b1) = RoadSpec.ComputeLaneCenters(rs1Way);
+        CheckTag("Ф16.8: RoadSpec.ComputeLaneCenters (4-пол. двусторонняя и 2-пол. односторонняя)",
+            (f2.Length == 2 && b2.Length == 2 && f2[0] > 0f && f2[1] > f2[0] &&
+             f1.Length == 2 && b1.Length == 0 && f1[0] < 0f && f1[1] > 0f)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        var sigSegs = new List<LivingCity.TrafficSegment>
+        {
+            new(LivingCity.TrafficKind.Car,
+                new[] { new Vector3(0, 0, 0), new Vector3(120, 0, 0) },
+                14f, f2[0], false, f2, b2, "left|right"),
+        };
+        var sigStops = new List<Vector3> { new(60f, 0f, 0f) };
+        var sigPaths = LivingCity.BuildTrafficPaths(sigSegs, sigStops);
+        Vector3 pFwd = LivingCity.SamplePath(sigPaths[0], 30f, false, out _, f2[1]);
+        Vector3 pBwd = LivingCity.SamplePath(sigPaths[0], 30f, true, out _, b2[1]);
+        CheckTag("Ф16.8: полосы встречки разведены (Z_fwd != Z_bwd) и стоп-линия спроецирована",
+            (sigPaths.Count == 1 && sigPaths[0].SignalDists is { Length: 1 } &&
+             pFwd.Z > 1.0f && pBwd.Z < -1.0f)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 

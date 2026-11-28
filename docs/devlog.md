@@ -1,5 +1,15 @@
 # Журнал разработки
 
+## 2026-11-28 — v0.76.0 (Ф16.8): трафик с учётом дорожной разметки (`lanes`, `turn:lanes`, стоп-линии)
+
+- **Парсинг и центры полос (`src/RoadSpec.cs`)**:
+  - В `RoadSpec.Spec` добавлены `LanesForward`, `LanesBackward`, `TurnLanes` (`lanes:forward`, `lanes:backward`, `turn:lanes`, `turn:lanes:forward`).
+  - Реализован `RoadSpec.ComputeLaneCenters(Spec)` для двусторонних и односторонних дорог в точном соответствии с разметкой `ComputeLines` (без смещения относительно осевой и краевых линий).
+- **Lane-граф и поведение (`src/LivingCity.cs`, `src/OsmMeshBuilder.cs`)**:
+  - Расширены `TrafficSegment` и `TrafficPath` (`ForwardLanes`, `BackwardLanes`, `TurnLanes`, `SignalDists`); добавлена проекция `highway=traffic_signals|stop` на пути (`ProjectSignals`, радиус `14 м`, дедупликация `>= 25 м`).
+  - В `LivingCityNode`: распределение машин по полосам, плавное перестроение перед концом сегмента по `turn:lanes` (`Dist > TotalLen * 0.78`), соблюдение дистанции в своей полосе (`< 10.5 м` замедление, `< 6.5 м` остановка) и торможение у стоп-линий светофоров/знаков `stop` (выдержка `3.5 с`).
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **все проверки пройдены** (+2 теста `Ф16.8`: `RoadSpec.ComputeLaneCenters` и разведение встречных полос + стоп-линия); Красная площадь: `[living] авто:220 автоб:48 тролл:6 трамв:32`.
+
 ## 2026-11-28 — v0.75.0 (Ф16.6): общественный транспорт — парсинг route-отношений, движение с остановками и маршруты на щитах
 
 - **Модуль `src/PublicTransit.cs`**:
