@@ -1,0 +1,7 @@
+# Material library for landmark/gravestone_cross
+
+newmtl stone
+Kd 0.4600 0.4700 0.4900
+Ns 30.0
+d 1.0000
+

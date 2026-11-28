@@ -1,0 +1,12 @@
+# Material library for landmark/water_well
+
+newmtl metal
+Kd 0.3600 0.3800 0.4200
+Ns 55.0
+d 1.0000
+
+newmtl wood
+Kd 0.6400 0.4400 0.2600
+Ns 18.0
+d 1.0000
+

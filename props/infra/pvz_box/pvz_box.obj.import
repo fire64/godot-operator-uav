@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://b77b7lorvc8s8"
+path="res://.godot/imported/pvz_box.obj-196f6d769ab56ae6114c1d503b8f7102.mesh"
+
+[deps]
+
+files=["res://.godot/imported/pvz_box.obj-196f6d769ab56ae6114c1d503b8f7102.mesh"]
+
+source_file="res://props/infra/pvz_box/pvz_box.obj"
+dest_files=["res://.godot/imported/pvz_box.obj-196f6d769ab56ae6114c1d503b8f7102.mesh", "res://.godot/imported/pvz_box.obj-196f6d769ab56ae6114c1d503b8f7102.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

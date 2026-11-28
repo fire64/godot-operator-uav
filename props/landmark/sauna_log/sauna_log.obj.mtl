@@ -1,0 +1,13 @@
+# Material library for landmark/sauna_log
+
+newmtl head
+Kd 0.9800 0.8800 0.5800
+Ns 80.0
+d 1.0000
+
+newmtl wood
+Kd 0.9400 0.9200 0.8800
+Ns 20.0
+d 1.0000
+map_Kd logs.png
+

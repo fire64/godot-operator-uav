@@ -1,0 +1,7 @@
+# Material library for park/obstacle_log
+
+newmtl wood
+Kd 0.5600 0.4000 0.2400
+Ns 18.0
+d 1.0000
+

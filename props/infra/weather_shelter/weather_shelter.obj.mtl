@@ -1,0 +1,7 @@
+# Material library for infra/weather_shelter
+
+newmtl wood
+Kd 0.9200 0.9200 0.9000
+Ns 25.0
+d 1.0000
+

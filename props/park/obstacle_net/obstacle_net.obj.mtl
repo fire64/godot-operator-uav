@@ -1,0 +1,13 @@
+# Material library for park/obstacle_net
+
+newmtl metal
+Kd 0.4400 0.4600 0.4800
+Ns 55.0
+d 1.0000
+
+newmtl net
+Kd 0.9200 0.9000 0.8400
+Ns 15.0
+d 1.0000
+map_Kd net.png
+

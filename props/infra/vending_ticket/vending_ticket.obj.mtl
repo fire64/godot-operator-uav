@@ -1,0 +1,12 @@
+# Material library for infra/vending_ticket
+
+newmtl body
+Kd 0.2800 0.3400 0.4200
+Ns 55.0
+d 1.0000
+
+newmtl screen
+Kd 0.2400 0.7200 0.8800
+Ns 95.0
+d 1.0000
+

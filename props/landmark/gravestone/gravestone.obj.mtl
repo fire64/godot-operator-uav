@@ -1,0 +1,7 @@
+# Material library for landmark/gravestone
+
+newmtl stone
+Kd 0.4400 0.4500 0.4700
+Ns 30.0
+d 1.0000
+

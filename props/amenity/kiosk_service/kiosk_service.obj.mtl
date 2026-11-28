@@ -1,0 +1,7 @@
+# Material library for amenity/kiosk_service
+
+newmtl body
+Kd 0.8200 0.8400 0.8600
+Ns 35.0
+d 1.0000
+

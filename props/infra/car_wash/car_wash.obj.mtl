@@ -1,0 +1,12 @@
+# Material library for infra/car_wash
+
+newmtl body
+Kd 0.8400 0.8600 0.9000
+Ns 45.0
+d 1.0000
+
+newmtl head
+Kd 0.9800 0.9600 0.8500
+Ns 90.0
+d 1.0000
+

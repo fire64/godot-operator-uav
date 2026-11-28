@@ -1,0 +1,13 @@
+# Material library for industry/target_board
+
+newmtl tex
+Kd 0.9500 0.9500 0.9500
+Ns 25.0
+d 1.0000
+map_Kd target.png
+
+newmtl wood
+Kd 0.6600 0.4800 0.3000
+Ns 20.0
+d 1.0000
+

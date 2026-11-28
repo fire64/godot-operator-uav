@@ -1,0 +1,12 @@
+# Material library for infra/vending_water
+
+newmtl body
+Kd 0.2400 0.5800 0.8400
+Ns 60.0
+d 1.0000
+
+newmtl glass
+Kd 0.6400 0.8600 0.9600
+Ns 105.0
+d 1.0000
+

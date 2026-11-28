@@ -1,0 +1,7 @@
+# Material library for trees/tree_stump
+
+newmtl wood
+Kd 0.4600 0.3400 0.2200
+Ns 15.0
+d 1.0000
+

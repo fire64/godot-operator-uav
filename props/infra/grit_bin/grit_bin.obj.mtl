@@ -1,0 +1,7 @@
+# Material library for infra/grit_bin
+
+newmtl body
+Kd 0.9200 0.7400 0.1400
+Ns 50.0
+d 1.0000
+

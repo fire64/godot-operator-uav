@@ -1,0 +1,17 @@
+# Material library for infra/vending_coffee
+
+newmtl body
+Kd 0.3800 0.2400 0.1800
+Ns 50.0
+d 1.0000
+
+newmtl glass
+Kd 0.1200 0.1600 0.2000
+Ns 100.0
+d 1.0000
+
+newmtl screen
+Kd 0.9400 0.7800 0.3200
+Ns 90.0
+d 1.0000
+

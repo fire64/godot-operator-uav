@@ -1,0 +1,12 @@
+# Material library for infra/air_compressor
+
+newmtl body
+Kd 0.2000 0.4800 0.7800
+Ns 55.0
+d 1.0000
+
+newmtl metal
+Kd 0.7200 0.7400 0.7800
+Ns 85.0
+d 1.0000
+

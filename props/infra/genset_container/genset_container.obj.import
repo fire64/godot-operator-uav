@@ -1,0 +1,25 @@
+[remap]
+
+importer="wavefront_obj"
+importer_version=1
+type="Mesh"
+uid="uid://cwt2a0ogcxehx"
+path="res://.godot/imported/genset_container.obj-c21fb7dcc5b2fed01d83566c7b3700cc.mesh"
+
+[deps]
+
+files=["res://.godot/imported/genset_container.obj-c21fb7dcc5b2fed01d83566c7b3700cc.mesh"]
+
+source_file="res://props/infra/genset_container/genset_container.obj"
+dest_files=["res://.godot/imported/genset_container.obj-c21fb7dcc5b2fed01d83566c7b3700cc.mesh", "res://.godot/imported/genset_container.obj-c21fb7dcc5b2fed01d83566c7b3700cc.mesh"]
+
+[params]
+
+generate_tangents=true
+generate_lods=true
+generate_shadow_mesh=true
+generate_lightmap_uv2=false
+generate_lightmap_uv2_texel_size=0.2
+scale_mesh=Vector3(1, 1, 1)
+offset_mesh=Vector3(0, 0, 0)
+force_disable_mesh_compression=false

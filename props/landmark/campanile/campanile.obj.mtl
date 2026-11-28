@@ -1,0 +1,12 @@
+# Material library for landmark/campanile
+
+newmtl head
+Kd 0.9800 0.9000 0.6200
+Ns 85.0
+d 1.0000
+
+newmtl stone
+Kd 0.8800 0.8600 0.8200
+Ns 20.0
+d 1.0000
+

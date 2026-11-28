@@ -1,0 +1,12 @@
+# Material library for infra/luggage_lockers
+
+newmtl body
+Kd 0.4600 0.5200 0.5800
+Ns 50.0
+d 1.0000
+
+newmtl metal
+Kd 0.7800 0.8000 0.8400
+Ns 80.0
+d 1.0000
+

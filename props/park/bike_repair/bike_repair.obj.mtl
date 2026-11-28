@@ -1,0 +1,12 @@
+# Material library for park/bike_repair
+
+newmtl body
+Kd 0.2000 0.5600 0.7600
+Ns 55.0
+d 1.0000
+
+newmtl metal
+Kd 0.7200 0.7500 0.7800
+Ns 85.0
+d 1.0000
+

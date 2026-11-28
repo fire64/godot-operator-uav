@@ -1,0 +1,7 @@
+# Material library for landmark/dovecote
+
+newmtl wood
+Kd 0.7600 0.5800 0.3600
+Ns 20.0
+d 1.0000
+

@@ -1,0 +1,12 @@
+# Material library for beach/houseboat
+
+newmtl body
+Kd 0.8600 0.8400 0.7800
+Ns 35.0
+d 1.0000
+
+newmtl glass
+Kd 0.1400 0.1800 0.2400
+Ns 100.0
+d 1.0000
+

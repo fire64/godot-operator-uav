@@ -1,0 +1,8 @@
+# Material library for infra/heritage_plaque
+
+newmtl gold
+Kd 0.9400 0.8800 0.7200
+Ns 75.0
+d 1.0000
+map_Kd plaque.png
+

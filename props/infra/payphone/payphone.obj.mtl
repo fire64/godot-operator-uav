@@ -1,0 +1,12 @@
+# Material library for infra/payphone
+
+newmtl body
+Kd 0.2400 0.4400 0.7200
+Ns 55.0
+d 1.0000
+
+newmtl head
+Kd 0.9800 0.9500 0.8200
+Ns 85.0
+d 1.0000
+

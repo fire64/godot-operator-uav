@@ -1,0 +1,12 @@
+# Material library for infra/railway_car_ground
+
+newmtl glass
+Kd 0.1400 0.1800 0.2400
+Ns 100.0
+d 1.0000
+
+newmtl metal
+Kd 0.3400 0.5200 0.4400
+Ns 50.0
+d 1.0000
+

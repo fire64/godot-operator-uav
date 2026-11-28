@@ -1,0 +1,7 @@
+# Material library for port/mooring_bollard
+
+newmtl metal
+Kd 0.2200 0.2400 0.2700
+Ns 55.0
+d 1.0000
+

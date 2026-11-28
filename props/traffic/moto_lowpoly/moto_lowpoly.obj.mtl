@@ -1,0 +1,12 @@
+# Material library for traffic/moto_lowpoly
+
+newmtl body
+Kd 0.8200 0.2200 0.1800
+Ns 75.0
+d 1.0000
+
+newmtl metal
+Kd 0.2000 0.2200 0.2500
+Ns 65.0
+d 1.0000
+

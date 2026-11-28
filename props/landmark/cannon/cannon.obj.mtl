@@ -1,0 +1,12 @@
+# Material library for landmark/cannon
+
+newmtl metal
+Kd 0.2400 0.2600 0.2400
+Ns 65.0
+d 1.0000
+
+newmtl wood
+Kd 0.4800 0.3400 0.2000
+Ns 20.0
+d 1.0000
+

@@ -1,0 +1,7 @@
+# Material library for landmark/obelisk
+
+newmtl stone
+Kd 0.7200 0.7000 0.6800
+Ns 30.0
+d 1.0000
+

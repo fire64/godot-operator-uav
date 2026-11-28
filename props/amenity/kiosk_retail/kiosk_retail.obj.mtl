@@ -1,0 +1,13 @@
+# Material library for amenity/kiosk_retail
+
+newmtl body
+Kd 0.8800 0.8600 0.8200
+Ns 30.0
+d 1.0000
+
+newmtl sign
+Kd 0.9500 0.9500 0.9500
+Ns 45.0
+d 1.0000
+map_Kd retail_sign.png
+

@@ -1,0 +1,12 @@
+# Material library for beach/caravan_trailer
+
+newmtl body
+Kd 0.9200 0.9100 0.8800
+Ns 50.0
+d 1.0000
+
+newmtl glass
+Kd 0.1400 0.1800 0.2400
+Ns 100.0
+d 1.0000
+

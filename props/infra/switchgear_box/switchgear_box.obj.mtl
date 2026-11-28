@@ -1,0 +1,13 @@
+# Material library for infra/switchgear_box
+
+newmtl metal
+Kd 0.6400 0.6700 0.7000
+Ns 45.0
+d 1.0000
+
+newmtl sign
+Kd 0.9500 0.9500 0.9500
+Ns 35.0
+d 1.0000
+map_Kd hv_sign.png
+
