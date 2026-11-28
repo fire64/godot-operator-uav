@@ -4760,6 +4760,53 @@ public partial class Main : Node3D
                 string.Join(", ", namesWPC) + "] пиклы: " +
                 resWPC.Pickables.Count);
 
+        // Ф16.4/WP-D: бани/надгробия/колодцы/голубятни/звонницы/метео/
+        // обелиски + кемпинг — сквозной Build
+        var osmWPD = new OsmData();
+        osmWPD.Nodes.Add(new OsmNode { Id = 164001, Lat = 46.7051, Lon = 38.2081,
+            Tags = new() { { "leisure", "sauna" } } });
+        osmWPD.Nodes.Add(new OsmNode { Id = 164002, Lat = 46.7052, Lon = 38.2082,
+            Tags = new() { { "historic", "tomb" }, { "religion", "christian" } } });
+        osmWPD.Nodes.Add(new OsmNode { Id = 164003, Lat = 46.7053, Lon = 38.2083,
+            Tags = new() { { "man_made", "water_well" } } });
+        osmWPD.Nodes.Add(new OsmNode { Id = 164004, Lat = 46.7054, Lon = 38.2084,
+            Tags = new() { { "man_made", "dovecote" } } });
+        osmWPD.Nodes.Add(new OsmNode { Id = 164005, Lat = 46.7055, Lon = 38.2085,
+            Tags = new() { { "man_made", "campanile" } } });
+        osmWPD.Nodes.Add(new OsmNode { Id = 164006, Lat = 46.7056, Lon = 38.2086,
+            Tags = new() { { "man_made", "weather_station" } } });
+        osmWPD.Nodes.Add(new OsmNode { Id = 164007, Lat = 46.7057, Lon = 38.2087,
+            Tags = new() { { "historic", "obelisk" } } });
+        osmWPD.Ways.Add(new OsmWay
+        {
+            Id = 164008,
+            Geometry = new[]
+            {
+                new[] { 46.7058, 38.2080 }, new[] { 46.7058, 38.2085 },
+                new[] { 46.7060, 38.2085 }, new[] { 46.7060, 38.2080 },
+                new[] { 46.7058, 38.2080 },
+            },
+            Tags = new() { { "leisure", "caravan_site" } },
+        });
+        var resWPD = OsmMeshBuilder.Build(osmWPD, awGrid, awFrame);
+        var namesWPD = new HashSet<string>();
+        foreach (var pg in resWPD.Poi) namesWPD.Add(pg.Name);
+        bool wpdBuilt =
+            namesWPD.Contains("obj_landmark_sauna_log") &&
+            (namesWPD.Contains("obj_landmark_gravestone") ||
+             namesWPD.Contains("obj_landmark_gravestone_cross")) &&
+            namesWPD.Contains("obj_landmark_water_well") &&
+            namesWPD.Contains("obj_landmark_dovecote") &&
+            namesWPD.Contains("obj_landmark_campanile") &&
+            namesWPD.Contains("obj_infra_weather_shelter") &&
+            namesWPD.Contains("obj_landmark_obelisk") &&
+            namesWPD.Contains("obj_beach_caravan_trailer");
+        CheckTag("Ф16.4/WP-D: баня/надгробие/колодец/голубятня/звонница/метео/обелиск/кемпинг",
+            wpdBuilt ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        if (!wpdBuilt)
+            GD.PrintErr("[selftest] WP-D группы: [" +
+                string.Join(", ", namesWPD) + "]");
+
         return fails;
     }
 

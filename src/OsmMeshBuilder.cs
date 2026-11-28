@@ -2071,6 +2071,15 @@ void fragment() {
                 EmitLanduseInventory(w.Tags, w.Id, ring, grid, barAcc, res);
                 Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
             }
+            // Ф16.4/WP-D: кемпинг — прицепы-дачи (полигон не красится)
+            else if (w.Tags.GetValueOrDefault("leisure") == "caravan_site")
+            {
+                var ringCV = PolygonToWorld(EnsureClosed(w.Geometry),
+                    frame, extent, res, out _);
+                if (ringCV != null)
+                    EmitLanduseInventory(w.Tags, w.Id, ringCV, grid,
+                        barAcc, res);
+            }
             }
             finally { NotImplementedLog.End(); }
         }
@@ -2129,7 +2138,11 @@ void fragment() {
                  mmN == "surveillance" || mmN == "street_cabinet" || mmN == "cross" ||
                  mmN == "ventilation_shaft" || mmN == "video_wall" ||
                  // v0.61 (заявка №9): люк и сити-формат (man_made=advertising)
-                 mmN == "manhole" || mmN == "advertising");
+                 mmN == "manhole" || mmN == "advertising" ||
+                 // Ф16.4/WP-D: колодец, голубятня, колокольня, метео-будка
+                 mmN == "water_well" || mmN == "dovecote" ||
+                 mmN == "campanile" || mmN == "weather_station" ||
+                 mmN == "monitoring_station");
             bool isPower = n.Tags.TryGetValue("power", out string pwN) &&
                 (pwN == "transformer" || pwN == "substation" ||
                  // v0.60 (заявка №8): опоры ЛЭП на узлах (pylon_35/pole_power)
@@ -5915,7 +5928,10 @@ void fragment() {
         long id, List<P2> ring, TerrainData grid, Acc acc, Result res)
     {
         string lu = tags.GetValueOrDefault("landuse");
-        if (lu is not ("garages" or "construction" or "commercial"
+        string le = tags.GetValueOrDefault("leisure");
+        bool caravan = le == "caravan_site";
+        if (!caravan &&
+            lu is not ("garages" or "construction" or "commercial"
                 or "retail" or "industrial"))
             return;
         double minX = 1e18, minZ = 1e18, maxX = -1e18, maxZ = -1e18;
@@ -5925,6 +5941,31 @@ void fragment() {
             if (p.X > maxX) maxX = p.X;
             if (p.Z < minZ) minZ = p.Z;
             if (p.Z > maxZ) maxZ = p.Z;
+        }
+
+        if (caravan)
+        {
+            // автокемпинг: 1–3 прицепа-дачи рядком по хешу
+            if (ObjLoader.Get("beach/caravan_trailer") == null) return;
+            double areaC = Math.Abs(PolyMath.Shoelace(ring)) / 2.0;
+            if (areaC < 200) return;
+            int wantC = Math.Clamp((int)(areaC / 2500) + 1, 1, 3);
+            var alongC = new Vector2(1, 0);
+            for (int c = 0; c < wantC; c++)
+            {
+                float fx = (float)(minX + (maxX - minX) *
+                    (0.3f + 0.18f * c) * (0.9f + 0.1f * Hash01(id + c, 82)));
+                float fz = (float)(minZ + (maxZ - minZ) *
+                    Hash01(id * 3 + c, 83));
+                if (!PolyMath.PointInRing(new P2(fx, fz), ring)) continue;
+                float gyC = grid.SampleClamped(fx, fz);
+                var tC = Transform3D.Identity
+                    .Rotated(Vector3.Up,
+                        MathF.Atan2(-alongC.Y, alongC.X))
+                    .Translated(new Vector3(fx, gyC - 0.05f, fz));
+                EmitObj(acc, "beach/caravan_trailer", tC);
+            }
+            return;
         }
 
         if (lu == "garages")
@@ -8139,6 +8180,51 @@ void fragment() {
                     EmitObj(acc, "infra/manhole", tMH);
                 }
                 break;
+            case "water_well":
+                // Ф16.4/WP-D: колодец-сруб с воротом
+                if (ObjLoader.Get("landmark/water_well") != null)
+                {
+                    var tWW = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 41f + cz * 43f), 96) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy - 0.02f, cz));
+                    EmitObj(acc, "landmark/water_well", tWW);
+                }
+                break;
+            case "dovecote":
+                // Ф16.4/WP-D: голубятня-башенка
+                if (ObjLoader.Get("landmark/dovecote") != null)
+                {
+                    var tDC = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 47f + cz * 53f), 97) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy - 0.02f, cz));
+                    EmitObj(acc, "landmark/dovecote", tDC);
+                }
+                break;
+            case "campanile":
+                // Ф16.4/WP-D: звонница (узкая колокольня)
+                if (ObjLoader.Get("landmark/campanile") != null)
+                {
+                    var tCM = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 59f + cz * 61f), 98) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy - 0.05f, cz));
+                    EmitObj(acc, "landmark/campanile", tCM);
+                }
+                break;
+            case "weather_station":
+            case "monitoring_station":
+                // Ф16.4/WP-D: метео-будка с жалюзи
+                if (ObjLoader.Get("infra/weather_shelter") != null)
+                {
+                    var tWS = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            Hash01((long)(cx * 67f + cz * 71f), 99) * MathF.Tau)
+                        .Translated(new Vector3(cx, gy - 0.02f, cz));
+                    EmitObj(acc, "infra/weather_shelter", tWS);
+                }
+                break;
             case "advertising":
                 // v0.61 (заявка №9): man_made=advertising — сити-формат
                 // (та же модель poster_box, лицом к дороге)
@@ -9754,6 +9840,23 @@ void fragment() {
             res.PoiCount++;
             return;
         }
+        // Ф16.4/WP-D: historic=tomb — надгробие; крест по religion+хешу
+        if (tags.TryGetValue("historic", out string histT) && histT == "tomb")
+        {
+            string tombModel =
+                tags.GetValueOrDefault("religion") == "christian" &&
+                Hash01(id, 91) < 0.5f
+                ? "landmark/gravestone_cross" : "landmark/gravestone";
+            if (ObjLoader.Get(tombModel) != null)
+            {
+                var tTB = Transform3D.Identity
+                    .Rotated(Vector3.Up, Hash01(id, 92) * MathF.Tau)
+                    .Translated(new Vector3(x, gy - 0.02f, z));
+                EmitObj(barAcc, tombModel, tTB);
+                res.PoiCount++;
+                return;
+            }
+        }
         // v0.39 (Ф7.3): стела из OBJ (мемориалы и монументы); v0.40:
         // memorial=bust/statue — фигура вместо стелы. Без моделей —
         // процедурный памятник
@@ -9998,6 +10101,9 @@ void fragment() {
         ["amenity\u0001grit_bin"] = ("infra/grit_bin", 0),
         ["amenity\u0001money_transfer"] = ("infra/payment_terminal", 2),
         ["shop\u0001fuel"] = ("infra/fuel_pump", 0),
+        // Ф16.4/WP-D: баня-сруб и обелиск (узлы)
+        ["leisure\u0001sauna"] = ("landmark/sauna_log", 0),
+        ["historic\u0001obelisk"] = ("landmark/obelisk", 0),
     };
 
     /// <summary>«Зебра» на дороге: 6 полос поперёк пешеходного пути.</summary>

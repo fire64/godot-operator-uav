@@ -85,7 +85,10 @@ public static class NotImplementedLog
                     or "antenna" or "beacon" or "storage_tank"
                     or "water_tower" or "surveillance" or "street_cabinet"
                     or "cross" or "ventilation_shaft" or "video_wall"
-                    or "manhole" or "advertising",
+                    or "manhole" or "advertising"
+                    // Ф16.4/WP-D: колодец/голубятня/звонница/метео-будка
+                    or "water_well" or "dovecote" or "campanile"
+                    or "weather_station" or "monitoring_station",
                 // transformer/substation — короб; tower/pole — опоры ЛЭП
                 // (v0.60); catenary_mast — контактная сеть (v0.61).
                 "power" => v is "transformer" or "substation"
@@ -147,12 +150,17 @@ public static class NotImplementedLog
                 "leisure" => v is "outdoor_seating" or "slipway"
                     or "playground" or "fitness_station" or "picnic_table"
                     or "bandstand"
+                    // Ф16.4/WP-D: баня, автокемпинг
+                    or "sauna" or "caravan_site"
+                    // подписи названий (POI-лейблы)
                     || hasName && v is "beach_resort" or "fitness_centre"
                     or "sports_centre" or "water_park" or "stadium"
                     or "marina" or "swimming_pool",
-                // v0.67 (Ф15.5): historic=stone — памятный камень (валун)
+                // v0.67 (Ф15.5): historic=stone — памятный камень (валун);
+                // Ф16.4/WP-D: tomb/obelisk — надгробия и обелиск моделями
                 "historic" => v is "memorial" or "monument"
-                    or "wayside_cross" or "stone" || hasName,
+                    or "wayside_cross" or "stone" or "tomb" or "obelisk"
+                    || hasName,
                 "tourism" => v is "hotel" or "guest_house" or "hostel"
                     or "artwork" or "attraction" or "information"
                     or "viewpoint" || hasName,
