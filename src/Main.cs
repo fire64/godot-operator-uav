@@ -3219,9 +3219,9 @@ public partial class Main : Node3D
             OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
                 { ["building"] = "yes", ["amenity"] = "parking" }),
             OsmMeshBuilder.AreaRelKind.Building);
-        CheckKind("Ф10.2: МП landuse=industrial → None (не красим)",
+        CheckKind("Ф16.4/WP-B: МП landuse=industrial → Landuse (подложка)",
             OsmMeshBuilder.ClassifyAreaRel(new Dictionary<string, string>
-                { ["landuse"] = "industrial" }), OsmMeshBuilder.AreaRelKind.None);
+                { ["landuse"] = "industrial" }), OsmMeshBuilder.AreaRelKind.Landuse);
 
         // Ф10.8 (v0.46): пресеты времени суток (GOR_TIME=dusk|night) и витрины
         CheckTag("Ф10.8: ParseTimePreset dusk → Dusk",
@@ -4651,6 +4651,58 @@ public partial class Main : Node3D
         if (!wpaBuilt)
             GD.PrintErr("[selftest] WP-A группы: [" +
                 string.Join(", ", namesWPA) + "]");
+
+        // Ф16.4/WP-B: подложки зон (LanduseStyle) + инвентарь — павильоны
+        // коммерции и пром-объекты сквозным Build
+        bool wpbColorsOk =
+            OsmMeshBuilder.LanduseStyle(
+                new Dictionary<string, string> { ["landuse"] = "residential" },
+                out Color colRes) && colRes.R > 0.55f && colRes.B < 0.50f &&
+            OsmMeshBuilder.LanduseStyle(
+                new Dictionary<string, string> { ["landuse"] = "garages" }, out _) &&
+            OsmMeshBuilder.LanduseStyle(
+                new Dictionary<string, string> { ["landuse"] = "construction" }, out _) &&
+            OsmMeshBuilder.LanduseStyle(
+                new Dictionary<string, string> { ["landuse"] = "religious" }, out _) &&
+            OsmMeshBuilder.LanduseStyle(
+                new Dictionary<string, string> { ["landuse"] = "plant_nursery" }, out _) &&
+            !OsmMeshBuilder.LanduseStyle(
+                new Dictionary<string, string> { ["landuse"] = "zzz_unknown" }, out _);
+        var osmWPB = new OsmData();
+        osmWPB.Ways.Add(new OsmWay
+        {
+            Id = 162001,
+            Geometry = new[]
+            {
+                new[] { 46.7050, 38.2080 }, new[] { 46.7050, 38.2094 },
+                new[] { 46.7059, 38.2094 }, new[] { 46.7059, 38.2080 },
+                new[] { 46.7050, 38.2080 },
+            },
+            Tags = new() { { "landuse", "commercial" } },
+        });
+        osmWPB.Ways.Add(new OsmWay
+        {
+            Id = 162002,
+            Geometry = new[]
+            {
+                new[] { 46.7060, 38.2080 }, new[] { 46.7060, 38.2092 },
+                new[] { 46.7064, 38.2092 }, new[] { 46.7064, 38.2080 },
+                new[] { 46.7060, 38.2080 },
+            },
+            Tags = new() { { "landuse", "industrial" } },
+        });
+        var resWPB = OsmMeshBuilder.Build(osmWPB, awGrid, awFrame);
+        var namesWPB = new HashSet<string>();
+        foreach (var pg in resWPB.Poi) namesWPB.Add(pg.Name);
+        bool wpbBuilt = namesWPB.Contains("obj_amenity_kiosk_retail") &&
+            (namesWPB.Contains("obj_infra_genset_container") ||
+             namesWPB.Contains("obj_infra_switchgear_box"));
+        CheckTag("Ф16.4/WP-B: подложки residential/garages/construction/religious + Build павильон/пром",
+            (wpbColorsOk && wpbBuilt) ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+        if (!(wpbColorsOk && wpbBuilt))
+            GD.PrintErr("[selftest] WP-B: colors=" + wpbColorsOk +
+                        " группы: [" + string.Join(", ", namesWPB) + "]");
 
         return fails;
     }

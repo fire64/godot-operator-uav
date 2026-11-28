@@ -2054,6 +2054,9 @@ void fragment() {
                 else if (w.Tags.TryGetValue("attraction", out string atW) &&
                          atW == "amusement_ride")
                     EmitAmusementRide(barAcc, ring, grid, w.Id, res);
+                // Ф16.4/WP-B: инвентарь зон — гаражные сетки, стройплощадки,
+                // павильоны коммерции, пром-объекты
+                EmitLanduseInventory(w.Tags, w.Id, ring, grid, barAcc, res);
                 Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
             }
             }
@@ -5835,7 +5838,7 @@ void fragment() {
         return AreaRelKind.None;
     }
 
-    private static bool LanduseStyle(Dictionary<string, string> tags, out Color col)
+    internal static bool LanduseStyle(Dictionary<string, string> tags, out Color col)
     {
         col = default;
         string v = null;
@@ -5867,6 +5870,15 @@ void fragment() {
             "recreation_ground" => new Color(0.45f, 0.60f, 0.28f),
             "brownfield" => new Color(0.46f, 0.42f, 0.36f),
             "military" => new Color(0.52f, 0.52f, 0.48f),
+            // Ф16.4/WP-B: зонирование кварталов — подложки застройки
+            "residential" => new Color(0.58f, 0.54f, 0.47f),
+            "commercial" or "retail" => new Color(0.53f, 0.54f, 0.56f),
+            "industrial" => new Color(0.48f, 0.45f, 0.42f),
+            "garages" => new Color(0.55f, 0.52f, 0.48f),
+            "construction" => new Color(0.60f, 0.53f, 0.42f),
+            "religious" => new Color(0.58f, 0.56f, 0.52f),
+            "institutional" => new Color(0.55f, 0.55f, 0.53f),
+            "plant_nursery" => new Color(0.40f, 0.50f, 0.28f),
             "pitch" => PitchColor(tags),
             "playground" => new Color(0.66f, 0.50f, 0.32f),
             "track" => new Color(0.70f, 0.42f, 0.30f),
@@ -5875,9 +5887,100 @@ void fragment() {
             "fitness_centre" or "sports_centre" or "outdoor_seating" or
             "water_park" or "beach_resort" or "resort" =>
                 new Color(0.58f, 0.55f, 0.50f),
-            _ => default, // застройку (residential/...) и неизвестное не красим
+            _ => default, // неизвестное не красим
         };
         return col != default;
+    }
+
+    // ------------------------------------------------------------------
+    // Ф16.4/WP-B: инвентарь зон landuse — гаражные сетки, стройплощадки,
+    // торговые павильоны в коммерческих зонах, пром-объекты.
+    // ------------------------------------------------------------------
+    private static void EmitLanduseInventory(Dictionary<string, string> tags,
+        long id, List<P2> ring, TerrainData grid, Acc acc, Result res)
+    {
+        string lu = tags.GetValueOrDefault("landuse");
+        if (lu is not ("garages" or "construction" or "commercial"
+                or "retail" or "industrial"))
+            return;
+        double minX = 1e18, minZ = 1e18, maxX = -1e18, maxZ = -1e18;
+        foreach (var p in ring)
+        {
+            if (p.X < minX) minX = p.X;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Z < minZ) minZ = p.Z;
+            if (p.Z > maxZ) maxZ = p.Z;
+        }
+
+        if (lu == "garages")
+        {
+            // сетка гаражных боксов 3.4×5.6×2.4 м, шаг 7×6.2 м, ориентация
+            // рядов по хешу полигона; 12% ячеек пустые (проезды)
+            acc.SetMaterial("buildingwall/metal");
+            float yawG = Hash01(id, 34) < 0.5f ? 0f : MathF.PI / 2f;
+            var dirG = Vector3.Forward.Rotated(Vector3.Up, yawG);
+            int placed = 0;
+            for (float gx = (float)minX + 3.5f; gx < maxX; gx += 7f)
+                for (float gz = (float)minZ + 3.1f; gz < maxZ; gz += 6.2f)
+                {
+                    if (placed >= 120) return;
+                    float jx = gx + (Hash01(id ^ (long)gx, 31) - 0.5f) * 0.7f;
+                    float jz = gz + (Hash01(id ^ (long)gz, 32) - 0.5f) * 0.6f;
+                    if (!PolyMath.PointInRing(new P2(jx, jz), ring)) continue;
+                    if (Hash01(id ^ (long)(jx * 7 + jz * 13), 33) < 0.12f)
+                        continue;
+                    float gyG = grid.SampleClamped(jx, jz);
+                    EmitBox(acc, new Vector3(jx, gyG, jz), dirG, 5.6f, 3.4f,
+                        2.4f, gyG,
+                        new Color(0.70f + 0.08f * Hash01(id ^ (long)jx, 35),
+                            0.68f, 0.64f));
+                    placed++;
+                }
+            return;
+        }
+
+        if (lu == "construction")
+        {
+            // стройка: сетчатый забор по периметру (плита — сама подложка)
+            var fsp = BarrierSpec.Parse(new Dictionary<string, string>
+            {
+                ["barrier"] = "fence",
+                ["fence_type"] = "chain_link",
+            });
+            var fpts = new List<Vector3>(ring.Count + 1);
+            foreach (var p in ring)
+                fpts.Add(new Vector3((float)p.X, 0, (float)p.Z));
+            if (fpts.Count > 2)
+                fpts.Add(fpts[0]);   // замкнуть контур
+            acc.SetMaterial(fsp.MatKey == null
+                ? null : "barriersurface/" + fsp.MatKey);
+            BuildBarrierRun(fpts, fsp, grid, acc);
+            return;
+        }
+
+        // коммерция: 1–2 торговых павильона-киоска на пустых местах;
+        // промзона: дизель-генератор / РТП-будка по хешу
+        string model = lu == "industrial"
+            ? (Hash01(id, 41) < 0.5f
+                ? "infra/genset_container" : "infra/switchgear_box")
+            : "amenity/kiosk_retail";
+        if (ObjLoader.Get(model) == null) return;
+        double area = Math.Abs(PolyMath.Shoelace(ring)) / 2.0;
+        if (area < 400) return;   // павильоны — только на крупных лотах
+        int want = area > 3000 ? 2 : 1;
+        int placedInv = 0;
+        for (int t = 0; t < 14 && placedInv < want; t++)
+        {
+            float fx = (float)(minX + (maxX - minX) * Hash01(id * 7 + t, 43));
+            float fz = (float)(minZ + (maxZ - minZ) * Hash01(id * 11 + t, 44));
+            if (!PolyMath.PointInRing(new P2(fx, fz), ring)) continue;
+            float gyI = grid.SampleClamped(fx, fz);
+            var tI = Transform3D.Identity
+                .Rotated(Vector3.Up, Hash01(id + t, 45) * MathF.Tau)
+                .Translated(new Vector3(fx, gyI - 0.05f, fz));
+            EmitObj(acc, model, tI);
+            placedInv++;
+        }
     }
 
     private const float LanduseStep = 30f;      // шаг уплотнения рёбер, м
