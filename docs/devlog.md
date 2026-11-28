@@ -1,5 +1,14 @@
 # Журнал разработки
 
+## 2026-11-28 — v0.78.0 (Ф16.10): динамическое время суток, погода и процедурное небо (`DynamicSky.cs`)
+
+- **Модуль `src/DynamicSky.cs`**:
+  - **Процедурный sky-шейдер (`shader_type sky`)**: градиент дня/заката/ночи, диск и ореол солнца/луны, ночные звёзды и облака с ветровым дрейфом; режимы `GOR_SKY=volumetric|layered|static|physical` (6-шаговый рейтмарч в `volumetric`, FBM-слой в `layered`) с авто-понижением `volumetric → layered` при `FPS < 22`.
+  - **Непрерывный цикл суток (`GOR_DAYTIME=auto|hh:mm`, `GOR_DAYTIME_SPEED`)**: 9 ключевых точек (ночь/рассвет/день/закат) со smoothstep-интерполяцией солнца, неба, ambient, тумана и флага ночной засветки `IsNightLights`.
+- **Интеграция в `Main.cs`**:
+  - Плавный **6-секундный lerp** при смене погоды (новый хоткей `Shift+W`: `Clear → Overcast → Rain → Fog`) и синхронизация с `T` (`CycleTimePreset`) и эмиттером дождя.
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **все проверки пройдены** (+тест `Ф16.10`); живой прогон Ейска с `GOR_SKY=volumetric GOR_DAYTIME=19:15 GOR_WEATHER=overcast` под Xvfb+GL: 0 шейдерных ошибок, 4 кадра, `EXIT=0`.
+
 ## 2026-11-28 — v0.77.0 (Ф16.9): жители города — пешеходы по тротуарам, зебры и группы у остановок/скамеек
 
 - **Модуль `src/LivingCity.Pedestrians.cs` (`LivingCity`)**:

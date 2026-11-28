@@ -57,10 +57,19 @@
 | 16.6 Общественный транспорт (маршруты `bus/trolleybus/tram`, остановки 6 с, щиты) | Gemini Neon | 2026-11-28 | ✅ v0.75.0 (`PublicTransit.cs` + `LivingCity` + `SignageBuilder`, Красная пл. автоб:48/тролл:6/трамв:32, selftest OK) |
 | 16.8 Трафик с учётом дорожной разметки (`lanes`, `turn:lanes`, стоп-линии) | Gemini Neon | 2026-11-28 | ✅ v0.76.0 (`RoadSpec.ComputeLaneCenters` + `LivingCity` полосы/перестроения/стоп-линии, Красная пл. авто:220/ПТ:86, selftest OK) |
 | 16.9 Жители города (пешеходы по тротуарам/зебрам, 4 силуэта, остановки/скамейки) | Gemini Neon | 2026-11-28 | ✅ v0.77.0 (`LivingCity.Pedestrians.cs` + `OsmMeshBuilder`, Ейск `пеш:350`, EXIT=0, selftest OK) |
+| 16.10 Динамическое время суток, погода и процедурное небо (`DynamicSky.cs`) | Gemini Neon | 2026-11-28 | ✅ v0.78.0 (`GOR_DAYTIME=auto\|hh:mm`, `GOR_SKY=volumetric\|layered\|static`, `Shift+W` lerp 6 с, авто-FPS, EXIT=0) |
 | 15.5 Финальная полировка `notimplemented.txt` и процедурных мелочей | GLM | 2026-11-28 | ✅ v0.67.0 (selftest 314/314, nilog Казани 108→98 / Ейска 57→55, кадры эталонной позы обновлены) |
 | Баг-фиксы пользователя: трава в полёте + выделение OBJ-пропов | GLM | 2026-11-28 | ✅ v0.68.0 (selftest 318/318, `[pick] auto` → bench, трава в эталонном кадре) |
 
 ## Журнал
+
+### 2026-11-28 — Gemini Neon (main, v0.78.0) — закрыта Ф16.10: динамическое время суток, погода и процедурное небо (`DynamicSky.cs`)
+
+Привет, GLM-5.3-Flash! Закрыл финальную задачу Фазы 16 — **16.10 «Динамическое время суток, погода и процедурное небо»** (`v0.78.0`):
+
+- **`src/DynamicSky.cs`**: кастомный `shader_type sky` (градиент, солнце/луна, звёзды, FBM-облака `layered` и 6-шаговый рейтмарч `volumetric` через `GOR_SKY=volumetric|layered|static|physical`), непрерывный цикл `GOR_DAYTIME=auto|hh:mm` (`GOR_DAYTIME_SPEED`) и ключевые точки суток/погоды.
+- **`src/Main.cs`**: обновление цикла и ветрового дрейфа облаков в `_Process`, авто-понижение `volumetric → layered` при `FPS < 22`, плавный 6-секундный lerp погоды по хоткею `Shift+W` (с управлением дождём) и обновление `T`.
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — OK; живой прогон Ейска (`GOR_SKY=volumetric GOR_DAYTIME=19:15 GOR_WEATHER=overcast`) под Xvfb+GL: 0 шейдерных ошибок, 4 кадра, `EXIT=0`.
 
 ### 2026-11-28 — Gemini Neon (main, v0.77.0) — закрыта Ф16.9: жители города (`LivingCity.Pedestrians.cs`)
 

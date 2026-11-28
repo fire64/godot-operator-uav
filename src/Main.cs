@@ -88,6 +88,15 @@ public partial class Main : Node3D
     private CpuParticles3D _rainNode;
     private WorldEnvironment _worldEnv;
     private GfxEnvironment.TimePreset _curTimePreset = GfxEnvironment.ActivePreset;
+    private DynamicSky.SkyMode _skyMode = DynamicSky.SkyMode.Layered;
+    private float _daytimeHour = 15.0f;
+    private bool _daytimeAuto;
+    private float _daytimeSpeed = 0.25f;
+    private float _skyTimeSec;
+    private float _lowFpsSec;
+    private GfxEnvironment.WeatherPreset _curWeather = GfxEnvironment.ActiveWeather;
+    private GfxEnvironment.WeatherPreset _targetWeather = GfxEnvironment.ActiveWeather;
+    private float _weatherLerp = 1.0f;
     private bool _grassVisible = true;
     private bool _labelsVisible = true;
     private Label _compassLabel;
@@ -1111,6 +1120,27 @@ public partial class Main : Node3D
         // v0.20: небо/солнце/постобработка вынесены в GfxEnvironment
         // (GOR_GFX=quality|fast, GOR_TIME, GOR_FOG, GOR_SKY, GOR_BLOOM...).
         var (env, sun) = GfxEnvironment.BuildPreset(GfxEnvironment.ActivePreset, _tonemap, _shadows);
+        string skyEnv = System.Environment.GetEnvironmentVariable("GOR_SKY");
+        _skyMode = string.IsNullOrEmpty(skyEnv)
+            ? (System.Environment.GetEnvironmentVariable("GOR_GFX") == "fast"
+                ? DynamicSky.SkyMode.Static : DynamicSky.SkyMode.Layered)
+            : DynamicSky.ParseSkyMode(skyEnv);
+        _daytimeHour = DynamicSky.PresetToHour(_curTimePreset);
+        if (DynamicSky.ParseDaytime(System.Environment.GetEnvironmentVariable("GOR_DAYTIME"),
+            out float parsedH, out bool autoCycle))
+        {
+            _daytimeHour = parsedH;
+            _daytimeAuto = autoCycle;
+        }
+        if (float.TryParse(System.Environment.GetEnvironmentVariable("GOR_DAYTIME_SPEED"),
+            System.Globalization.NumberStyles.Any,
+            System.Globalization.CultureInfo.InvariantCulture, out float spd) && spd >= 0f)
+            _daytimeSpeed = spd;
+        var stInit = DynamicSky.Evaluate(_daytimeHour, _curWeather, _targetWeather, _weatherLerp);
+        if (_skyMode is DynamicSky.SkyMode.Layered or DynamicSky.SkyMode.Volumetric)
+            env.Sky = new Sky { SkyMaterial = DynamicSky.CreateSkyMaterial(_skyMode, stInit) };
+        if (DynamicSky.ParseDaytime(System.Environment.GetEnvironmentVariable("GOR_DAYTIME"), out _, out _))
+            DynamicSky.ApplyToScene(env, sun, _skyMode, stInit, 0f);
         GfxEnvironment.AddClouds(this, Night);   // v0.31 (Ф9.7)
         _worldEnv = new WorldEnvironment { Environment = env };
         AddChild(_worldEnv);
@@ -1315,6 +1345,11 @@ public partial class Main : Node3D
                 CycleTimePreset();
                 return;
             }
+            if (k.Keycode == Key.W && k.ShiftPressed)
+            {
+                CycleWeatherPreset();
+                return;
+            }
             if (k.Keycode == Key.G)
             {
                 _grassVisible = !_grassVisible;
@@ -1498,17 +1533,34 @@ public partial class Main : Node3D
             GfxEnvironment.TimePreset.Dusk => GfxEnvironment.TimePreset.Night,
             _ => GfxEnvironment.TimePreset.Day,
         };
-        var (env, sun) = GfxEnvironment.BuildPreset(
-            _curTimePreset, GfxEnvironment.ActiveWeather, _tonemap, _shadows);
-        if (_worldEnv != null) _worldEnv.Environment = env;
-        if (_sunRef != null && sun != null)
+        _daytimeAuto = false;
+        _daytimeHour = DynamicSky.PresetToHour(_curTimePreset);
+        var st = DynamicSky.Evaluate(_daytimeHour, _curWeather, _targetWeather, _weatherLerp);
+        if (_worldEnv?.Environment != null)
+            DynamicSky.ApplyToScene(_worldEnv.Environment, _sunRef, _skyMode, st, _skyTimeSec);
+        GD.Print($"[hotkey] время суток: {_curTimePreset} ({_daytimeHour:F1} ч)");
+    }
+
+    private void CycleWeatherPreset()
+    {
+        if (_weatherLerp >= 1f)
+            _curWeather = _targetWeather;
+        _targetWeather = _targetWeather switch
         {
-            _sunRef.LightEnergy = sun.LightEnergy;
-            _sunRef.LightColor = sun.LightColor;
-            _sunRef.RotationDegrees = sun.RotationDegrees;
+            GfxEnvironment.WeatherPreset.Clear => GfxEnvironment.WeatherPreset.Overcast,
+            GfxEnvironment.WeatherPreset.Overcast => GfxEnvironment.WeatherPreset.Rain,
+            GfxEnvironment.WeatherPreset.Rain => GfxEnvironment.WeatherPreset.Fog,
+            _ => GfxEnvironment.WeatherPreset.Clear,
+        };
+        _weatherLerp = 0f;
+        if (_targetWeather == GfxEnvironment.WeatherPreset.Rain && _rainNode == null)
+        {
+            _rainNode = GfxEnvironment.CreateRainEmitter();
+            AddChild(_rainNode);
         }
-        sun?.Free();
-        GD.Print($"[hotkey] время суток: {_curTimePreset}");
+        if (_rainNode != null)
+            _rainNode.Emitting = _targetWeather == GfxEnvironment.WeatherPreset.Rain;
+        GD.Print($"[hotkey] погода (Shift+W): {_curWeather} → {_targetWeather}");
     }
 
     private void SetLabelsVisible(bool on)
@@ -1546,6 +1598,45 @@ public partial class Main : Node3D
         GrassFollowUpdate();
         if (_compassLabel != null)
             _compassLabel.Text = FlightSearch.FormatCompass(-_camera.GlobalTransform.Basis.Z);
+        float dt = (float)delta;
+        _skyTimeSec += dt;
+        bool skyDirty = false;
+        if (_daytimeAuto)
+        {
+            _daytimeHour = (_daytimeHour + dt * _daytimeSpeed) % 24f;
+            skyDirty = true;
+        }
+        if (_weatherLerp < 1f)
+        {
+            _weatherLerp = MathF.Min(1f, _weatherLerp + dt / 6.0f);
+            if (_weatherLerp >= 1f) _curWeather = _targetWeather;
+            skyDirty = true;
+        }
+        if (_skyMode == DynamicSky.SkyMode.Volumetric)
+        {
+            double fps = Engine.GetFramesPerSecond();
+            if (fps > 0.1 && fps < 22.0)
+            {
+                _lowFpsSec += dt;
+                if (_lowFpsSec >= 2.0f)
+                {
+                    _skyMode = DynamicSky.SkyMode.Layered;
+                    _lowFpsSec = 0f;
+                    skyDirty = true;
+                    GD.Print("[sky] авто-понижение volumetric -> layered (FPS < 22)");
+                }
+            }
+            else _lowFpsSec = 0f;
+        }
+        if (skyDirty && _worldEnv?.Environment != null)
+        {
+            var st = DynamicSky.Evaluate(_daytimeHour, _curWeather, _targetWeather, _weatherLerp);
+            DynamicSky.ApplyToScene(_worldEnv.Environment, _sunRef, _skyMode, st, _skyTimeSec);
+        }
+        else if (_worldEnv?.Environment?.Sky?.SkyMaterial is ShaderMaterial smSky)
+        {
+            smSky.SetShaderParameter("time_sec", _skyTimeSec);
+        }
         if (_rainNode != null)
             _rainNode.GlobalPosition = p + new Vector3(0f, 12f, 0f);
         _streamer?.UpdateCamera(p);
@@ -4985,6 +5076,21 @@ public partial class Main : Node3D
              pedLc != null && pedLc.PedCount >= 12)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         pedHost.Free();
+
+        // Ф16.10 (v0.78): динамическое время суток, погода lerp и процедурный sky-шейдер
+        bool okAuto = DynamicSky.ParseDaytime("auto", out _, out bool isAuto) && isAuto;
+        bool okHhmm = DynamicSky.ParseDaytime("19:30", out float h1930, out bool isAuto2) &&
+                      !isAuto2 && MathF.Abs(h1930 - 19.5f) < 0.01f;
+        var stDay = DynamicSky.Evaluate(13.0f, GfxEnvironment.WeatherPreset.Clear, GfxEnvironment.WeatherPreset.Clear, 1f);
+        var stNight = DynamicSky.Evaluate(23.5f, GfxEnvironment.WeatherPreset.Clear, GfxEnvironment.WeatherPreset.Clear, 1f);
+        var stRain = DynamicSky.Evaluate(13.0f, GfxEnvironment.WeatherPreset.Clear, GfxEnvironment.WeatherPreset.Rain, 1f);
+        var skyMatT = DynamicSky.CreateSkyMaterial(DynamicSky.SkyMode.Volumetric, stDay);
+        CheckTag("Ф16.10: DynamicSky (auto/hh:mm, день/ночь/дождь lerp и SkyShader)",
+            (okAuto && okHhmm &&
+             stDay.SunEnergy > stNight.SunEnergy && !stDay.IsNightLights && stNight.IsNightLights &&
+             stRain.CloudCoverage > stDay.CloudCoverage && stRain.FogDensity > stDay.FogDensity &&
+             skyMatT != null && skyMatT.Shader != null)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         return fails;
     }
