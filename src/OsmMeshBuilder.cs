@@ -2163,7 +2163,10 @@ void fragment() {
                 (n.Tags.TryGetValue("information", out string infN) &&
                  (infN == "guidepost" || infN == "map" || infN == "board")) ||
                 (n.Tags.TryGetValue("sport", out string spN) &&
-                 spN == "table_tennis");
+                 spN == "table_tennis") ||
+                // Ф16.4/WP-A: узлы магазинов без полигона здания (ПВЗ 295,
+                // shop=* 4 889 в кешах) — киоск-боксы и павильоны
+                n.Tags.ContainsKey("shop");
             bool isAerowayNode = n.Tags.TryGetValue("aeroway", out string aeroN) &&
                 (aeroN == "helipad" || aeroN == "parking_position");
             bool isSeamark = n.Tags.TryGetValue("seamark:type", out string smType) &&
@@ -9036,8 +9039,9 @@ void fragment() {
             // v0.39 (Ф7.3): киоск на мороженое; терраса у кафе (50%).
             // v0.47 (Ф10.3): vending-автоматы — модель из заявки №6
             // (фолбэк — киоск, если партия не поставлена)
-            "vending_machine" => ObjLoader.Get("infra/vending_machine") != null
-                ? "infra/vending_machine" : "kiosk",
+            // Ф16.4/WP-A: подтипы vending=* — кофейный автомат, паркомат,
+            // кулер (фолбэк — базовый автомат, затем киоск)
+            "vending_machine" => VendingModel(tags),
             "ice_cream" => "kiosk",
             "cafe" => Hash01(id, 23) < 0.5f ? "cafe_set" : null,
             "shelter" => tags.GetValueOrDefault("shelter_type") == "gazebo"
@@ -9054,7 +9058,8 @@ void fragment() {
             var t = Transform3D.Identity;
             bool orient = cat is "bench" or "lounger" or "chair"
                 or "bbq" or "binoculars" or "drinking_water" or "cafe_set"
-                or "infra/vending_machine";
+                or "infra/vending_machine" or "infra/vending_coffee"
+                or "infra/vending_ticket" or "infra/vending_water";
             if (cat == "bench" &&
                 tags.TryGetValue("direction", out string dirB) &&
                 float.TryParse(dirB, NumberStyles.Float,
@@ -9102,6 +9107,52 @@ void fragment() {
                 }
                 EmitBar(grid, barAcc, x, z, dir2, 1.35f, 1.05f,
                     2.15f, 2.3f, md);
+            }
+            res.PoiCount++;
+            return;
+        }
+        // Ф16.4/WP-A: shop=outpost — ПВЗ-павильон (295 в кешах: Wildberries/
+        // Ozon/Яндекс). Тинт группы body по brand=*, фронт (−Z) к проезду.
+        if (tags.GetValueOrDefault("shop") == "outpost" &&
+            ObjLoader.Get("infra/pvz_box") != null)
+        {
+            var tPVZ = Transform3D.Identity
+                .Rotated(Vector3.Up, FrontYaw(toRoad, id))
+                .Translated(new Vector3(x, gy - 0.05f, z));
+            EmitObj(barAcc, "infra/pvz_box", tPVZ, PoiBrandTint(tags), "body");
+            res.PoiCount++;
+            return;
+        }
+        // Ф16.4/WP-A: магазин-узел без полигона здания (4 889 из 134 значений
+        // shop) — киоск-бокс семейства: еда / ритейл / услуги. building на
+        // узле — аннотация корпуса, не дублируем.
+        if (tags.TryGetValue("shop", out string shopN) &&
+            shopN != "outpost" && shopN != "fuel" &&
+            !tags.ContainsKey("building") &&
+            ObjLoader.Get(KioskFamily(shopN)) != null)
+        {
+            var tK = Transform3D.Identity
+                .Rotated(Vector3.Up, FrontYaw(toRoad, id))
+                .Translated(new Vector3(x, gy - 0.05f, z));
+            EmitObj(barAcc, KioskFamily(shopN), tK);
+            res.PoiCount++;
+            return;
+        }
+        // Ф16.4/WP-A: мотопарковка — 1–2 силуэта мотоциклов рамкой вдоль
+        // линии (второй — по хешу, 60%)
+        if (tags.GetValueOrDefault("amenity") == "motorcycle_parking" &&
+            ObjLoader.Get("traffic/moto_lowpoly") != null)
+        {
+            var dirM = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
+            var perpM = new Vector2(-dirM.Y, dirM.X);
+            for (int m = 0; m < 2; m++)
+            {
+                if (m == 1 && Hash01(id, 71) < 0.4f) break;
+                var tM = Transform3D.Identity
+                    .Rotated(Vector3.Up, MathF.Atan2(-dirM.X, -dirM.Y))
+                    .Translated(new Vector3(x + perpM.X * 0.6f * m,
+                        gy, z + perpM.Y * 0.6f * m));
+                EmitObj(barAcc, "traffic/moto_lowpoly", tM);
             }
             res.PoiCount++;
             return;
@@ -9490,6 +9541,68 @@ void fragment() {
         _ => null,
     };
 
+    // Ф16.4/WP-A: yaw «лицом» (−Z) к проезду (toRoad — вектор к дороге);
+    // нет данных — хеш-разворот. Формула как у фонаря (−Z вдоль dir).
+    private static float FrontYaw(Vector2 toRoad, long id) =>
+        toRoad.LengthSquared() > 1e-6f
+            ? MathF.Atan2(-toRoad.X, -toRoad.Y)
+            : Hash01(id, 83) * MathF.Tau;
+
+    // Ф16.4/WP-A: брендовый тинт ПВЗ по brand=*/operator=*; unknown →
+    // default (белый, альбедо .mtl модели)
+    internal static Color PoiBrandTint(Dictionary<string, string> tags)
+    {
+        string b = tags.GetValueOrDefault("brand");
+        if (string.IsNullOrEmpty(b)) b = tags.GetValueOrDefault("operator");
+        if (string.IsNullOrEmpty(b)) return default;
+        string bl = b.ToLowerInvariant();
+        if (bl.Contains("wildberries") || bl.Contains("вайлдберриз"))
+            return new Color(0.839f, 0f, 0.11f);            // WB #d6001c
+        if (bl.Contains("ozon") || bl.Contains("озон"))
+            return new Color(0f, 0.357f, 1f);               // Ozon #005bff
+        if (bl.Contains("яндекс") || bl.Contains("yandex"))
+            return new Color(1f, 0.8f, 0f);                 // Яндекс #ffcc00
+        return default;
+    }
+
+    // Ф16.4/WP-A: подтип vending=* → модель партии Ф16.4; отсутствие
+    // модели — фолбэк на базовый автомат, затем киоск
+    private static string VendingModel(Dictionary<string, string> tags)
+    {
+        string def = ObjLoader.Get("infra/vending_machine") != null
+            ? "infra/vending_machine" : "kiosk";
+        string v = tags.GetValueOrDefault("vending");
+        if (v == null) return def;
+        if (v.Contains("coffee") && ObjLoader.Get("infra/vending_coffee") != null)
+            return "infra/vending_coffee";
+        if (v.Contains("ticket") && ObjLoader.Get("infra/vending_ticket") != null)
+            return "infra/vending_ticket";
+        if (v.Contains("water") && ObjLoader.Get("infra/vending_water") != null)
+            return "infra/vending_water";
+        return def;
+    }
+
+    // Ф16.4/WP-A: семейство киоска для узла shop=* без полигона здания;
+    // internal — проверки selftest
+    internal static string KioskFamily(string shop) => shop switch
+    {
+        // еда: бакалея, напитки, гастрономия
+        "bakery" or "convenience" or "confectionery" or "pastry"
+            or "greengrocer" or "dairy" or "cheese" or "deli" or "seafood"
+            or "butcher" or "alcohol" or "beverages" or "coffee" or "tea"
+            or "chocolate" or "ice_cream" or "fast_food" or "food" or "farm"
+            or "honey" or "pasta" or "bread" or "wine" or "beer"
+            => "amenity/kiosk_food",
+        // услуги: бьюти, ремонт, документы
+        "hairdresser" or "beauty" or "tailor" or "repair" or "dry_cleaning"
+            or "laundry" or "massage" or "tattoo" or "funeral_directors"
+            or "optician" or "hearing_aids" or "medical_supply"
+            or "pet_grooming" or "photo" or "copyshop" or "travel_agency"
+            or "insurance" or "ticket" or "money_lender" or "pawnbroker"
+            or "locksmith" => "amenity/kiosk_service",
+        _ => "amenity/kiosk_retail",
+    };
+
     // v0.40 (Ф8): ключи и таблица простых пропов (заявка №4, партия 2);
     // v0.60 (заявка №8): + traffic_sign/public_transport/xmas:feature
     private static readonly string[] PoiPropKeys =
@@ -9497,6 +9610,8 @@ void fragment() {
         "highway", "railway", "advertising", "amenity", "leisure",
         "sport", "information", "tourism", "emergency", "attraction",
         "historic", "traffic_sign", "public_transport", "xmas:feature",
+        // Ф16.4/WP-A: узловая колонка АЗС (shop=fuel без полигона)
+        "shop",
     };
     private static readonly Dictionary<string, (string model, int mode)>
         PoiPropTable = new()
@@ -9566,6 +9681,18 @@ void fragment() {
         ["amenity\u0001clock"] = ("infra/street_clock", 0),
         ["amenity\u0001kick-scooter_parking"] = ("infra/kick_scooter_dock", 0),
         ["amenity\u0001fuel"] = ("infra/fuel_pump", 0),
+        // Ф16.4/WP-A: уличная мини-инфраструктура (партия yeysk_props_f16)
+        ["amenity\u0001car_wash"] = ("infra/car_wash", 2),
+        ["amenity\u0001bicycle_repair_station"] = ("park/bike_repair", 0),
+        ["amenity\u0001security_booth"] = ("infra/guard_booth", 2),
+        ["amenity\u0001luggage_locker"] = ("infra/luggage_lockers", 0),
+        ["amenity\u0001luggage_lockers"] = ("infra/luggage_lockers", 0),
+        ["amenity\u0001telephone"] = ("infra/payphone", 2),
+        ["amenity\u0001photo_booth"] = ("infra/photo_booth", 0),
+        ["amenity\u0001compressed_air"] = ("infra/air_compressor", 0),
+        ["amenity\u0001grit_bin"] = ("infra/grit_bin", 0),
+        ["amenity\u0001money_transfer"] = ("infra/payment_terminal", 2),
+        ["shop\u0001fuel"] = ("infra/fuel_pump", 0),
     };
 
     /// <summary>«Зебра» на дороге: 6 полос поперёк пешеходного пути.</summary>

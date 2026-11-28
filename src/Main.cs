@@ -2717,14 +2717,15 @@ public partial class Main : Node3D
             NotImplementedLog.Has("place", "hamlet") ? 1 : 0, 1, 0.1);
         Check("nilog: entrance=main → не журнал",
             !NotImplementedLog.Has("entrance", "main") ? 1 : 0, 1, 0.1);
-        // shop/office без name — подписи не будет, значение игнорируется.
+        // Ф16.4/WP-A: shop без name рендерится киоском — в журнал не попадает;
+        // office без name — подписи не будет, значение игнорируется.
         NotImplementedLog.Reset();
         NotImplementedLog.LogIgnoredPointTags(new Dictionary<string, string>
         {
             ["shop"] = "kiosk", ["office"] = "insurance",
         }, 5555);
-        Check("nilog: shop=kiosk без name → журнал",
-            NotImplementedLog.Has("shop", "kiosk") ? 1 : 0, 1, 0.1);
+        Check("nilog: shop=kiosk без name → не журнал (WP-A: киоск)",
+            !NotImplementedLog.Has("shop", "kiosk") ? 1 : 0, 1, 0.1);
         Check("nilog: office=insurance без name → журнал",
             NotImplementedLog.Has("office", "insurance") ? 1 : 0, 1, 0.1);
         // но с name подпись рисуется — значение используется.
@@ -4581,6 +4582,75 @@ public partial class Main : Node3D
         CheckTag("Ф16.3: все 19 форм wiki roof:shape + фолбэк asciishape + атлас BuildDemoBuildings",
             (allShapesOk && asciiFallbackOk && atlasMesh != null && atlasMesh.GetSurfaceCount() > 0)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // Ф16.4/WP-A: модели партии yeysk_props_f16 + тинт брендов ПВЗ +
+        // семейства киосков shop=*
+        bool wpaModelsOk = true;
+        foreach (string m in new[] {
+                     "infra/pvz_box", "amenity/kiosk_food", "amenity/kiosk_retail",
+                     "amenity/kiosk_service", "infra/car_wash", "infra/vending_ticket",
+                     "infra/vending_coffee", "infra/vending_water", "park/bike_repair",
+                     "infra/guard_booth", "infra/luggage_lockers", "infra/payphone",
+                     "infra/photo_booth", "infra/air_compressor", "infra/grit_bin",
+                     "traffic/moto_lowpoly" })
+            if (ObjLoader.Get(m) == null)
+            {
+                GD.PrintErr($"[selftest] WP-A: модель '{m}' не найдена");
+                wpaModelsOk = false;
+            }
+        Color TintOf(string brand) => OsmMeshBuilder.PoiBrandTint(
+            new Dictionary<string, string> { ["brand"] = brand });
+        bool wpaLogicOk =
+            TintOf("Wildberries") is { R: > 0.8f, G: < 0.05f } &&
+            TintOf("OZON") is { B: > 0.9f, R: < 0.05f } &&
+            TintOf("Яндекс Маркет") is { G: > 0.7f, B: < 0.1f } &&
+            TintOf("Ромашка") == default &&
+            OsmMeshBuilder.PoiBrandTint(new Dictionary<string, string>()) == default &&
+            OsmMeshBuilder.KioskFamily("bakery") == "amenity/kiosk_food" &&
+            OsmMeshBuilder.KioskFamily("hairdresser") == "amenity/kiosk_service" &&
+            OsmMeshBuilder.KioskFamily("electronics") == "amenity/kiosk_retail" &&
+            OsmMeshBuilder.KioskFamily("supermarket") == "amenity/kiosk_retail";
+        CheckTag("Ф16.4/WP-A: 16 моделей партии + тинт WB/Ozon/Яндекс + семейства shop=*",
+            (wpaModelsOk && wpaLogicOk) ? new Color(0, 1, 0) : new Color(1, 0, 0),
+            new Color(0, 1, 0));
+
+        // Ф16.4/WP-A: сквозной Build — ветки ПВЗ (с тинтом body), киоск-
+        // семейств shop=*, vending-подтип, мотопарковка и таблица аменити
+        var osmWPA = new OsmData();
+        osmWPA.Nodes.Add(new OsmNode { Id = 161001, Lat = 46.7051, Lon = 38.2081,
+            Tags = new() { { "shop", "outpost" }, { "brand", "Wildberries" } } });
+        osmWPA.Nodes.Add(new OsmNode { Id = 161002, Lat = 46.7052, Lon = 38.2082,
+            Tags = new() { { "shop", "electronics" } } });
+        osmWPA.Nodes.Add(new OsmNode { Id = 161003, Lat = 46.7053, Lon = 38.2083,
+            Tags = new() { { "shop", "hairdresser" } } });
+        osmWPA.Nodes.Add(new OsmNode { Id = 161004, Lat = 46.7054, Lon = 38.2084,
+            Tags = new() { { "amenity", "vending_machine" }, { "vending", "coffee" } } });
+        osmWPA.Nodes.Add(new OsmNode { Id = 161005, Lat = 46.7055, Lon = 38.2085,
+            Tags = new() { { "amenity", "motorcycle_parking" } } });
+        osmWPA.Nodes.Add(new OsmNode { Id = 161006, Lat = 46.7056, Lon = 38.2086,
+            Tags = new() { { "amenity", "car_wash" } } });
+        osmWPA.Nodes.Add(new OsmNode { Id = 161007, Lat = 46.7057, Lon = 38.2087,
+            Tags = new() { { "amenity", "grit_bin" } } });
+        osmWPA.Nodes.Add(new OsmNode { Id = 161008, Lat = 46.7058, Lon = 38.2088,
+            Tags = new() { { "shop", "fuel" } } });
+        var resWPA = OsmMeshBuilder.Build(osmWPA, awGrid, awFrame);
+        var namesWPA = new HashSet<string>();
+        foreach (var pg in resWPA.Poi) namesWPA.Add(pg.Name);
+        bool wpaBuilt =
+            namesWPA.Contains("obj_infra_pvz_box_base") &&
+            namesWPA.Contains("obj_infra_pvz_box_body") &&
+            namesWPA.Contains("obj_amenity_kiosk_retail") &&
+            namesWPA.Contains("obj_amenity_kiosk_service") &&
+            namesWPA.Contains("obj_infra_vending_coffee") &&
+            namesWPA.Contains("obj_traffic_moto_lowpoly") &&
+            namesWPA.Contains("obj_infra_car_wash") &&
+            namesWPA.Contains("obj_infra_grit_bin") &&
+            namesWPA.Contains("obj_infra_fuel_pump");
+        CheckTag("Ф16.4/WP-A: Build — ПВЗ(тинт)/киоски/vending/мото/таблица/АЗС",
+            wpaBuilt ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        if (!wpaBuilt)
+            GD.PrintErr("[selftest] WP-A группы: [" +
+                string.Join(", ", namesWPA) + "]");
 
         return fails;
     }

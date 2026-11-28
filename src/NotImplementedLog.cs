@@ -132,6 +132,11 @@ public static class NotImplementedLog
                     // v0.67 (Ф15.5): причальный павильон парома
                     // (без name тоже рендерится — павильон остановки)
                     or "ferry_terminal"
+                    // Ф16.4/WP-A: мини-инфраструктура улицы
+                    or "car_wash" or "bicycle_repair_station"
+                    or "security_booth" or "luggage_locker"
+                    or "luggage_lockers" or "telephone" or "photo_booth"
+                    or "compressed_air" or "grit_bin" or "money_transfer"
                     // подписи названий (POI-лейблы)
                     || hasName && v is "cafe" or "restaurant" or "fast_food"
                     or "bar" or "pub" or "bank" or "ferry_terminal"
@@ -151,8 +156,10 @@ public static class NotImplementedLog
                 "tourism" => v is "hotel" or "guest_house" or "hostel"
                     or "artwork" or "attraction" or "information"
                     or "viewpoint" || hasName,
-                // shop/office — только подпись названия; place — не все типы.
-                "shop" or "office" => hasName,
+                // Ф16.4/WP-A: узлы shop=* рендерятся киосками/ПВЗ всегда
+                // (без имени — тоже геометрия); office — только подпись.
+                "office" => hasName,
+                "shop" => true,
                 "place" => hasName && v is "city" or "town" or "village"
                     or "square" or "suburb" or "quarter" or "neighbourhood",
                 // дверь/якорь адресной таблички — любое значение.
