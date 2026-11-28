@@ -1,5 +1,13 @@
 # Журнал разработки
 
+## 2026-11-28 — v0.73.0 (Ф16.5): 3D-таблички и вывески (`SignageBuilder.cs`)
+
+- **Модуль `src/SignageBuilder.cs`**:
+  - Генерация 3D-подложек (`MultiMeshInstance3D` по 4 стилям материалов: `ShopLit` с ночной эмиссией, `Wood`, `BlueEnamel`, `BronzeGranite`) + `Label3D` поверх геометрии.
+  - Типы: вывески магазинов/кафе/сервисов (`shop=*`, `office=*`, `amenity=cafe|restaurant|bank|pharmacy|...` с `name`), памятные доски (`historic=memorial` + `memorial=plaque`), таблички на памятниках (`historic=monument|memorial`), таблички остановок (`bus_stop`/`tram_stop`), сине-белые адресные подложки в `BuildAddressLabels`.
+  - Ориентация к ближайшей дороге через `RoadSpatialIndex.FindNearest`, бюджет `GOR_MAX_SIGNS=240`, отключение `GOR_SIGNS=0`, совместимость с `GOR_NO_LABELS` и хоткеем `L` (внутри `osm_labels`), подключение в sync и async стример (`LoadStreamTileSync` / `LoadStreamTileAsyncBg`).
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **все проверки пройдены** (+тест `Ф16.5: SignageBuilder`), Ейск (`GOR_TIME=dusk`): `вывесок 240 + адресных 500 за 42 мс`, `EXIT=0`.
+
 ## 2026-11-28 — v0.72.1 (Ф16.3-fix): визуальное соответствие Mansard / HalfHipped эталонам OSM Wiki и текстурированный атлас крыш
 
 - **`BuildMansardRoof` + `BuildPolygonRoof` (`Mansard`)**: переведены с острого конька на классический профиль OSM Wiki — 4 крутых нижних ската до вложенного контура (`28%`) и плоская верхняя площадка.

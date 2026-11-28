@@ -75,6 +75,7 @@ public static class OsmMeshBuilder
         public List<Transform3D> AnimatedWheels = new();
         public List<Transform3D> AnimatedCranes = new();
         public List<Vector3> BeaconTops = new();
+        internal RoadSpatialIndex RoadIndex;
         public int RoadLampCount;                 // фонари lit=yes (v0.36)
         public List<PoiGroup> Poi = new();
         internal readonly Dictionary<string, PoiGroup> PoiMap = new();
@@ -2097,6 +2098,7 @@ void fragment() {
         // Ф13.2: пространственный индекс ближайших дорог для ориентации знаков,
         // шлагбаумов, остановок и скамеек, стоящих рядом с проезжей частью.
         var roadIndex = BuildRoadSpatialIndex(osm.Ways, frame);
+        res.RoadIndex = roadIndex;
         int nodeIdx = 0;
         foreach (OsmNode n in osm.Nodes)
         {
@@ -5272,7 +5274,7 @@ void fragment() {
         }
     }
 
-    private static RoadSpatialIndex BuildRoadSpatialIndex(List<OsmWay> ways, OsmGeoFrame frame)
+    internal static RoadSpatialIndex BuildRoadSpatialIndex(List<OsmWay> ways, OsmGeoFrame frame)
     {
         var idx = new RoadSpatialIndex();
         if (ways == null) return idx;

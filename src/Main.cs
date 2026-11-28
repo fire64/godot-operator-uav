@@ -539,9 +539,10 @@ public partial class Main : Node3D
             {
                 var lc = BuildOsmLabels(osm, grid, frame, _pick && _fly ? _picks : null, labelVerts, initParent);
                 int addrCount = BuildAddressLabels(osm, grid, frame, initParent);
+                int signCount = SignageBuilder.Build(osm, grid, frame, osmMeshes?.RoadIndex, initParent, Night);
                 labelCount = lc.Place + lc.Poi + lc.Street + addrCount;
                 GD.Print($"[9] подписи: place {lc.Place} + POI {lc.Poi} + " +
-                         $"улиц {lc.Street} + адресных {addrCount} " +
+                         $"улиц {lc.Street} + адресных {addrCount} + вывесок {signCount} " +
                          $"за {sw.ElapsedMilliseconds - t0} мс");
             }
             catch (Exception ex)
@@ -1876,6 +1877,7 @@ public partial class Main : Node3D
             parent = new Node3D { Name = "osm_labels" };
             owner.AddChild(parent);
         }
+        var addrPlates = new List<(Vector3 Pos, float YawRad, float Width, float Height)>();
         int maxAddrLabels = EnvI("GOR_MAX_ADDR_LABELS", 500);
         foreach (OsmWay w in addrWays)
         {
@@ -1931,8 +1933,12 @@ public partial class Main : Node3D
             };
             lb.Set("visibility_range_end", 300f);
             parent.AddChild(lb);
+            var fwdA = new Vector3(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
+            addrPlates.Add((new Vector3(x, y, z) - fwdA * 0.035f, yaw,
+                Math.Clamp(0.45f + hn.Length * 0.24f, 0.55f, 1.5f), 0.52f));
             placed++;
         }
+        SignageBuilder.MountAddressPlates(addrPlates, parent, Night);
         return placed;
     }
 
@@ -4807,6 +4813,28 @@ public partial class Main : Node3D
             GD.PrintErr("[selftest] WP-D группы: [" +
                 string.Join(", ", namesWPD) + "]");
 
+        // Ф16.5 (v0.73): таблички и вывески (shop/memorial=plaque/monument/bus_stop)
+        var sgOsm = new OsmData();
+        sgOsm.Ways.Add(new OsmWay
+        {
+            Id = 99100,
+            Geometry = new[] { new[] { 46.7050, 38.2080 }, new[] { 46.7060, 38.2080 } },
+            Tags = new() { { "highway", "residential" } },
+        });
+        sgOsm.Nodes.Add(new OsmNode { Id = 99101, Lat = 46.7055, Lon = 38.2081, Tags = new() { { "shop", "bakery" }, { "name", "Булочная №1" } } });
+        sgOsm.Nodes.Add(new OsmNode { Id = 99102, Lat = 46.7056, Lon = 38.2081, Tags = new() { { "historic", "memorial" }, { "memorial", "plaque" }, { "name", "Дом Гоголя" } } });
+        sgOsm.Nodes.Add(new OsmNode { Id = 99103, Lat = 46.7057, Lon = 38.2081, Tags = new() { { "historic", "monument" }, { "name", "Памятник" } } });
+        sgOsm.Nodes.Add(new OsmNode { Id = 99104, Lat = 46.7058, Lon = 38.2081, Tags = new() { { "highway", "bus_stop" }, { "name", "Порт" } } });
+        var sgRoadIdx = OsmMeshBuilder.BuildRoadSpatialIndex(sgOsm.Ways, awFrame);
+        var sgSpecs = SignageBuilder.ExtractSigns(sgOsm, awGrid, awFrame, sgRoadIdx, 1500f);
+        var sgHost = new Node3D();
+        int sgBuilt = SignageBuilder.Build(sgOsm, awGrid, awFrame, sgRoadIdx, sgHost, true);
+        var sgContainer = sgHost.GetNodeOrNull<Node3D>("osm_labels/osm_signs");
+        CheckTag("Ф16.5: SignageBuilder вывески/доски/памятники/остановки + батчинг MultiMesh",
+            (sgSpecs.Count == 4 && sgBuilt == 4 && sgContainer != null && sgContainer.GetChildCount() >= 6)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        sgHost.Free();
+
         return fails;
     }
 
@@ -5043,6 +5071,7 @@ public partial class Main : Node3D
                         {
                             BuildOsmLabels(tileOsm, tileGrid, tileFrame, tilePicks, tileLabelVerts, root);
                             BuildAddressLabels(tileOsm, tileGrid, tileFrame, root);
+                            SignageBuilder.Build(tileOsm, tileGrid, tileFrame, tileMeshes?.RoadIndex, root, Night);
                         }
                         catch (Exception lex)
                         {
@@ -5293,6 +5322,7 @@ public partial class Main : Node3D
                         {
                             BuildOsmLabels(tileOsm, tileGrid, tileFrame, tilePicks, tileLabelVerts, root);
                             BuildAddressLabels(tileOsm, tileGrid, tileFrame, root);
+                            SignageBuilder.Build(tileOsm, tileGrid, tileFrame, tileMeshes?.RoadIndex, root, Night);
                         }
                         catch (Exception lex)
                         {

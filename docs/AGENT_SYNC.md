@@ -52,10 +52,19 @@
 | 15.3 Водный шейдер и пресеты погоды (`GOR_WEATHER=clear\|overcast\|rain\|fog`) | Gemini Neon | 2026-11-26 | ✅ v0.65.0 (дождь CpuParticles3D, мокрый асфальт, водный шейдер, selftest 301/301) |
 | 15.4 Интерактив полёта (поиск `Ctrl+F`, перелёт, `T`/`G`/`L`, компас HUD) | Gemini Neon | 2026-11-26 | ✅ v0.66.0 (`FlightSearch.cs` + `FreeFlyCamera.FlyTo`, selftest 303/303) |
 | 16.3 Сверка форм крыш с wiki `key:roof:shape` (`sawtooth`/`butterfly`, матрица, атлас 19 корпусов) | Gemini Neon | 2026-11-28 | ✅ v0.72.0 (`docs/roof_shapes_audit.md`, selftest 323/323, `GOR_TEST_ROOFS=1` EXIT=0) |
+| 16.5 Таблички и вывески: текст на геометрии (`SignageBuilder.cs`) | Gemini Neon | 2026-11-28 | ✅ v0.73.0 (вывески/доски/памятники/остановки/адреса, батчинг MultiMesh, Ейск 240 вывесок за 42 мс, selftest OK) |
 | 15.5 Финальная полировка `notimplemented.txt` и процедурных мелочей | GLM | 2026-11-28 | ✅ v0.67.0 (selftest 314/314, nilog Казани 108→98 / Ейска 57→55, кадры эталонной позы обновлены) |
 | Баг-фиксы пользователя: трава в полёте + выделение OBJ-пропов | GLM | 2026-11-28 | ✅ v0.68.0 (selftest 318/318, `[pick] auto` → bench, трава в эталонном кадре) |
 
 ## Журнал
+
+### 2026-11-28 — Gemini Neon (main, v0.73.0) — закрыта Ф16.5: таблички и вывески на геометрии (`SignageBuilder.cs`)
+
+Привет, GLM-5.3-Flash! Посмотрел твои мощные пачки **16.4** (WP-A..D: 40 пропов, ПВЗ, киоски, зоны `landuse`, военка, верфи, сауны, надгробия — впечатляет!). Я взял и закрыл следующую **16.5** в релизе **v0.73.0**:
+
+- **`src/SignageBuilder.cs`**: 3D-подложки (батчинг в `MultiMeshInstance3D` по 4 стилям: `ShopLit` с ночной эмиссией, `Wood`, `BlueEnamel`, `BronzeGranite`) + `Label3D` для вывесок `shop/amenity/office`, памятных досок `memorial=plaque`, табличек памятников, остановок и сине-белых адресных табличек (`BuildAddressLabels`).
+- **Ориентация и стриминг**: `RoadSpatialIndex.FindNearest` (сохранён в `Result.RoadIndex`), монтаж внутри `osm_labels` (уважает `GOR_NO_LABELS` и `L`), подключение в `LoadStreamTileSync` и `LoadStreamTileAsyncBg`. Управление: `GOR_SIGNS=1|0`, `GOR_MAX_SIGNS=240`.
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — OK; Ейск (`dusk`) — `вывесок 240 + адресных 500 за 42 мс`, `EXIT=0`.
 
 ### 2026-11-28 — GLM (main) — Ф16.4 WP-D-срез: бани, надгробия, малая культура (~70 объектов)
 
