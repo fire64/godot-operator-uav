@@ -44,6 +44,12 @@ public sealed class TileFetcher
 
     public string Kind { get; }
 
+    public void InvalidateCache(int z, int x, int y)
+    {
+        string p = Path.Combine(_cacheDir, $"{z}_{x}_{y}.bin");
+        try { if (File.Exists(p)) File.Delete(p); } catch { }
+    }
+
     public async Task<byte[]> GetTileAsync(string baseUrl, int z, int x, int y)
     {
         string cachePath = Path.Combine(_cacheDir, $"{z}_{x}_{y}.bin");
@@ -55,7 +61,9 @@ public sealed class TileFetcher
         }
 
         Exception last = null;
-        foreach (string token in _tokens)
+        string[] tokList = (!baseUrl.Contains("{token}") || _tokens == null || _tokens.Length == 0)
+            ? new[] { "" } : _tokens;
+        foreach (string token in tokList)
         {
             string url = baseUrl
                 .Replace("{token}", token)

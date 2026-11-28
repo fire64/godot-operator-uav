@@ -40,7 +40,7 @@ public partial class Main : Node3D
     private readonly string _tonemap = EnvS("GOR_TONEMAP", "aces");
     private readonly string _cull = EnvS("GOR_CULL", "back");
     private readonly bool _noTex = EnvS("GOR_NOTEX", "0") == "1";
-    private readonly bool _shadows = EnvS("GOR_SHADOWS", "1") == "1";
+    private bool _shadows = EnvS("GOR_SHADOWS", "1") == "1";
     // v0.21: терраин — спутниковый снимок | тайловая трава (Фаза 7.1)
     private readonly string _terrain = EnvS("GOR_TERRAIN", "satellite");
 
@@ -105,8 +105,10 @@ public partial class Main : Node3D
     private LineEdit _searchInput;
     private ItemList _searchList;
     private List<FlightSearch.SearchEntry> _searchHits = new();   // для адаптивной дистанции теней
-    private static readonly bool Night =
-        GfxEnvironment.IsLitMode(GfxEnvironment.ActivePreset);   // Ф5.3 + Ф10.8 (dusk|night)
+    private bool Night => GfxEnvironment.IsLitMode(_curTimePreset);   // Ф5.3 + Ф10.8 (dusk|night)
+    private SettingsMenu _settingsMenu;
+    private RenderSettings _renderSettings;
+    private bool _infoWasVisible;
     private static readonly string SceneSaveDir =
         NormSceneDir(SysEnv("GOR_SCENE_SAVE", ""));          // Ф5.2
     private static readonly string SceneLoadDir =
@@ -193,6 +195,15 @@ public partial class Main : Node3D
         else if (mapTest == "done")
             GD.Print($"[map] test: сцена построена на {_centerLat:F5},{_centerLon:F5} " +
                 $"(GOR_TERRAIN_RADIUS={_terrainRadius}) — перезапуск из карты работает");
+
+        string initCacheDir = SysEnv("GOR_CACHE_DIR",
+            Path.Combine(ProjectSettings.GlobalizePath("res://"), ".cache", "tiles"));
+        _cacheDirRef = initCacheDir;
+        _renderSettings = RenderSettings.Load(RenderSettings.DefaultPath(initCacheDir));
+        _renderSettings.ApplyToEnv(overwrite: false);
+        _curTimePreset = GfxEnvironment.ActivePreset;
+        _curWeather = GfxEnvironment.ActiveWeather;
+        _targetWeather = _curWeather;
 
         BuildStaticScene();
         await WaitFrames(2);
@@ -732,12 +743,8 @@ public partial class Main : Node3D
                 Vector3.Up);
             fly.SyncAngles();
 
-            _hint.Text =
-                "ЛКМ — обзор мышью / в прицеле — выделить OSM-объект · ПКМ — снять выделение\n" +
-                "WASD — полёт · Space/C — вверх/вниз · Shift — ускорение · колесо — скорость · " +
-                "P — скриншот · Esc — отпустить мышь (повторно — выход)\n" +
-                "M — карта выбора региона (Ф16.2)";
-            _hint.Visible = true;
+            _hint.Text = "";
+            _hint.Visible = false;
 
             _gridRef = grid;
             _extentRef = extent;
@@ -1175,6 +1182,22 @@ public partial class Main : Node3D
         _compassLabel.HorizontalAlignment = HorizontalAlignment.Right;
         _compassLabel.Visible = _fly;
         hud.AddChild(_compassLabel);
+        if (_fly)
+        {
+            var btnSet = new Button
+            {
+                Text = "Настройки (O)",
+                FocusMode = Control.FocusModeEnum.None,
+            };
+            btnSet.AnchorLeft = 1f;
+            btnSet.AnchorRight = 1f;
+            btnSet.OffsetLeft = -160f;
+            btnSet.OffsetRight = -16f;
+            btnSet.OffsetTop = 44f;
+            btnSet.OffsetBottom = 72f;
+            btnSet.Pressed += ToggleSettingsMenu;
+            hud.AddChild(btnSet);
+        }
         BuildSearchOverlay(hud);
         AddChild(hud);
     }
@@ -1270,13 +1293,36 @@ public partial class Main : Node3D
     // Ф16.2: клавиша M — карта выбора центра/радиуса (свободная камера)
     public override void _Input(InputEvent e)
     {
-        if (e is InputEventKey k && k.Pressed && !k.Echo &&
-            k.Keycode is Key.M or Key.Escape &&
-            (_fly || _mapOverlay is { Visible: true }))
+        if (e is not InputEventKey k || !k.Pressed || k.Echo) return;
+        if (k.Keycode == Key.Escape)
         {
-            if (k.Keycode == Key.Escape && _mapOverlay is { Visible: false })
-                return; // Esc в камере обрабатывает FreeFlyCamera
+            if (_settingsMenu is { Visible: true })
+            {
+                CloseSettingsMenu();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            if (_mapOverlay is { Visible: true })
+            {
+                ToggleMapOverlay();
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            return; // Esc при закрытых оверлеях не открывает карту — передаём FreeFlyCamera
+        }
+        if (!_fly) return;
+        if (k.Keycode == Key.M && _settingsMenu is not { Visible: true } &&
+            _searchPanel is not { Visible: true })
+        {
             ToggleMapOverlay();
+            GetViewport().SetInputAsHandled();
+            return;
+        }
+        if ((k.Keycode == Key.O || k.Keycode == Key.F10) &&
+            _mapOverlay is not { Visible: true } &&
+            _searchPanel is not { Visible: true })
+        {
+            ToggleSettingsMenu();
             GetViewport().SetInputAsHandled();
         }
     }
@@ -1288,6 +1334,7 @@ public partial class Main : Node3D
         if (_mapOverlay is { Visible: true })
         {
             _mapOverlay.Visible = false;
+            if (_info != null) _info.Visible = _infoWasVisible;
             GetTree().Paused = false;
             if (_fly) Input.MouseMode = Input.MouseModeEnum.Captured;
             return;
@@ -1301,10 +1348,97 @@ public partial class Main : Node3D
             { OnLoad = OnMapLoad };
             AddChild(_mapOverlay);
         }
+        _infoWasVisible = _info?.Visible ?? false;
+        if (_info != null) _info.Visible = false;
+        if (_crosshair != null) _crosshair.Visible = false;
         _mapOverlay.Visible = true;
         if (_fly) GetTree().Paused = true; // в автоматизации (FLY=0) пауза не нужна
         Input.MouseMode = Input.MouseModeEnum.Visible;
-        GD.Print("[map] оверлей открыт (M — закрыть)");
+        GD.Print("[map] оверлей открыт (M — скрыть)");
+    }
+
+    private void ToggleSettingsMenu()
+    {
+        if (_settingsMenu is { Visible: true })
+        {
+            CloseSettingsMenu();
+            return;
+        }
+        _renderSettings ??= RenderSettings.Load(RenderSettings.DefaultPath(_cacheDirRef));
+        if (_settingsMenu == null)
+        {
+            _settingsMenu = new SettingsMenu(_renderSettings, OnApplySettings, CloseSettingsMenu);
+            _hud?.AddChild(_settingsMenu);
+        }
+        else
+        {
+            _settingsMenu.SyncFromSettings();
+        }
+        _settingsMenu.Visible = true;
+        if (_fly) GetTree().Paused = true;
+        Input.MouseMode = Input.MouseModeEnum.Visible;
+    }
+
+    private void CloseSettingsMenu()
+    {
+        if (_settingsMenu != null) _settingsMenu.Visible = false;
+        GetTree().Paused = false;
+        if (_fly) Input.MouseMode = Input.MouseModeEnum.Captured;
+    }
+
+    private void OnApplySettings(RenderSettings s, bool reload)
+    {
+        string path = RenderSettings.DefaultPath(_cacheDirRef);
+        s.Save(path);
+        s.ApplyToEnv(overwrite: true);
+
+        _grassBudget = s.GrassBudget;
+        GrassLayer.SetVisible(s.GrassEnabled);
+        _grassVisible = s.GrassEnabled;
+        _labelsVisible = s.LabelsEnabled;
+        SetLabelsVisible(s.LabelsEnabled);
+
+        if (_sunRef != null) _sunRef.ShadowEnabled = s.ShadowsEnabled;
+        _shadows = s.ShadowsEnabled;
+
+        _targetWeather = GfxEnvironment.ParseWeatherPreset(s.Weather);
+        _weatherLerp = 0f;
+        if (_targetWeather == GfxEnvironment.WeatherPreset.Rain && _rainNode == null)
+        {
+            _rainNode = GfxEnvironment.CreateRainEmitter();
+            AddChild(_rainNode);
+        }
+        if (_rainNode != null) _rainNode.Emitting = _targetWeather == GfxEnvironment.WeatherPreset.Rain;
+
+        _skyMode = DynamicSky.ParseSkyMode(s.SkyMode);
+        if (DynamicSky.ParseDaytime(s.TimeMode == "auto" ? "auto" : "", out _, out bool auto))
+        {
+            _daytimeAuto = auto;
+        }
+        else
+        {
+            _daytimeAuto = false;
+            _curTimePreset = GfxEnvironment.ParseTimePreset(s.TimeMode, s.TimeMode == "night");
+            _daytimeHour = DynamicSky.PresetToHour(_curTimePreset);
+        }
+        if (_worldEnv?.Environment != null)
+        {
+            _worldEnv.Environment.FogEnabled = s.FogEnabled || _targetWeather != GfxEnvironment.WeatherPreset.Clear;
+            var st = DynamicSky.Evaluate(_daytimeHour, _curWeather, _targetWeather, 1f);
+            if (_skyMode is DynamicSky.SkyMode.Layered or DynamicSky.SkyMode.Volumetric)
+                _worldEnv.Environment.Sky = new Sky { SkyMaterial = DynamicSky.CreateSkyMaterial(_skyMode, st) };
+            else
+                _worldEnv.Environment.Sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() };
+            DynamicSky.ApplyToScene(_worldEnv.Environment, _sunRef, _skyMode, st, _skyTimeSec);
+        }
+
+        GD.Print($"[settings] сохранены в {path} (reload={reload})");
+        CloseSettingsMenu();
+        if (reload)
+        {
+            GetTree().Paused = false;
+            Callable.From(ReloadNow).CallDeferred();
+        }
     }
 
     private bool OnMapLoad(double lat, double lon, double km)
@@ -1659,7 +1793,8 @@ public partial class Main : Node3D
                 ? $" · подгрузка ({inf.X},{inf.Y}) [{_streamer.LoadedCount}]"
                 : $" · тайлов: {_streamer.LoadedCount}";
         }
-        SetStatus($"{modeTag}скорость {((FreeFlyCamera)_camera).Speed:F0} м/с · " +
+        double fpsNow = Engine.GetFramesPerSecond();
+        SetStatus($"{fpsNow:F0} FPS · {modeTag}скорость {((FreeFlyCamera)_camera).Speed:F0} м/с · " +
                   $"высота над рельефом {alt:F0} м · " +
                   $"{Math.Abs(lat):F3}°{(lat >= 0 ? "N" : "S")} " +
                   $"{Math.Abs(lon):F3}°{(lon >= 0 ? "E" : "W")}{streamTag}");
@@ -5090,6 +5225,26 @@ public partial class Main : Node3D
              stDay.SunEnergy > stNight.SunEnergy && !stDay.IsNightLights && stNight.IsNightLights &&
              stRain.CloudCoverage > stDay.CloudCoverage && stRain.FogDensity > stDay.FogDensity &&
              skyMatT != null && skyMatT.Shader != null)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // UI & RenderSettings (v0.79): сохранение/загрузка и неперезаписывающий ApplyToEnv
+        string tmpSetPath = Path.Combine(Path.GetTempPath(), $"gor_test_settings_{System.Environment.ProcessId}.json");
+        var rsOut = new RenderSettings
+        {
+            StreamingEnabled = false,
+            GrassEnabled = false,
+            GrassBudget = 5000,
+            LabelsEnabled = false,
+            Weather = "rain",
+            SkyMode = "volumetric",
+        };
+        bool savedOk = rsOut.Save(tmpSetPath);
+        var rsLoaded = RenderSettings.Load(tmpSetPath);
+        try { if (File.Exists(tmpSetPath)) File.Delete(tmpSetPath); } catch { }
+        CheckTag("UI/Settings: RenderSettings Save/Load roundtrip",
+            (savedOk && !rsLoaded.StreamingEnabled && !rsLoaded.GrassEnabled &&
+             rsLoaded.GrassBudget == 5000 && !rsLoaded.LabelsEnabled &&
+             rsLoaded.Weather == "rain" && rsLoaded.SkyMode == "volumetric")
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         return fails;

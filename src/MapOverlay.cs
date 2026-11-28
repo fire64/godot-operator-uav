@@ -221,13 +221,19 @@ public sealed partial class MapOverlay : Control
             int ok = 0;
             for (int i = 0; i < batch.Count && i < res.Length; i++)
             {
-                var (tz, tx, ty) = batch[i];
-                if (tz != zoom) continue;
-                var img = ImageLoader.LoadFromBytes(res[i]);
+                var key = batch[i];
+                var (tz, tx, ty) = key;
+                var img = res[i] != null ? ImageLoader.LoadFromBytes(res[i]) : null;
                 if (img != null)
                 {
-                    _tex[(zoom, tx, ty)] = ImageTexture.CreateFromImage(img);
+                    _tex[key] = ImageTexture.CreateFromImage(img);
                     ok++;
+                }
+                else
+                {
+                    // Битый/пустой ответ не должен застревать в _queued и дисковом кэше
+                    _fetcher.InvalidateCache(tz, tx, ty);
+                    _queued.Remove(key);
                 }
             }
             if (ok * 2 < batch.Count && !_osmFailed && _baseUrl == OsmUrl)
@@ -236,6 +242,8 @@ public sealed partial class MapOverlay : Control
                 _osmFailed = true;
                 _baseUrl = SatUrl;
                 _fetcher = new TileFetcher(_tokens, Path.Combine(_cacheDir, "map_sat"), "map_sat");
+                foreach (var k in batch)
+                    if (!_tex.ContainsKey(k)) _queued.Remove(k);
             }
             _status = $"тайлов в кэше {ok}/{batch.Count}" +
                 (_osmFailed ? " · OSM недоступен → спутник Mapbox" : "");
