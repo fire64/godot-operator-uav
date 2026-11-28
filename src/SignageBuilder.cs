@@ -96,7 +96,7 @@ public static class SignageBuilder
 
     internal static List<SignSpec> ExtractSigns(OsmData osm, TerrainData grid,
         OsmGeoFrame frame, OsmMeshBuilder.RoadSpatialIndex roadIdx,
-        float extent, int maxCount = -1)
+        float extent, int maxCount = -1, Dictionary<long, List<string>> stopRoutes = null)
     {
         var list = new List<SignSpec>();
         if (osm == null || grid == null) return list;
@@ -178,7 +178,11 @@ public static class SignageBuilder
             var (wx, wz) = frame.ToWorld(n.Lat, n.Lon);
             if (wx < 0f || wz < 0f || wx > extent || wz > extent) continue;
 
-            string text = ClipText(prefix + rawName);
+            string routeSuffix = (kind == SignKind.TransitStop && stopRoutes != null &&
+                                  stopRoutes.TryGetValue(n.Id, out var rList) && rList.Count > 0)
+                ? " (" + string.Join(", ", rList.Count > 4 ? rList.GetRange(0, 4) : rList) + ")"
+                : "";
+            string text = ClipText(prefix + rawName + routeSuffix, 34);
             string dedup = $"{(int)kind}|{text}|{(int)(wx / 20f)}|{(int)(wz / 20f)}";
             if (!seen.Add(dedup)) continue;
 
@@ -240,11 +244,12 @@ public static class SignageBuilder
     }
 
     internal static int Build(OsmData osm, TerrainData grid, OsmGeoFrame frame,
-        OsmMeshBuilder.RoadSpatialIndex roadIdx, Node host, bool night)
+        OsmMeshBuilder.RoadSpatialIndex roadIdx, Node host, bool night,
+        Dictionary<long, List<string>> stopRoutes = null)
     {
         if (!Enabled || osm == null || grid == null || host == null) return 0;
         float extent = grid.StepX * (grid.W - 1);
-        var signs = ExtractSigns(osm, grid, frame, roadIdx, extent);
+        var signs = ExtractSigns(osm, grid, frame, roadIdx, extent, -1, stopRoutes);
         if (signs.Count == 0) return 0;
 
         var labelsRoot = host.GetNodeOrNull<Node3D>("osm_labels");

@@ -76,6 +76,7 @@ public static class OsmMeshBuilder
         public List<Transform3D> AnimatedCranes = new();
         public List<Vector3> BeaconTops = new();
         internal RoadSpatialIndex RoadIndex;
+        public PublicTransit.TransitData Transit;
         public int RoadLampCount;                 // фонари lit=yes (v0.36)
         public List<PoiGroup> Poi = new();
         internal readonly Dictionary<string, PoiGroup> PoiMap = new();
@@ -2645,6 +2646,8 @@ void fragment() {
             lAcc.VertCount + barAcc.VertCount;
         if (LivingCity.Enabled && trafficSegs.Count > 0)
             res.TrafficPaths = LivingCity.BuildTrafficPaths(trafficSegs);
+        if (PublicTransit.Enabled)
+            res.Transit = PublicTransit.BuildTransitData(osm, grid, frame, extent);
         // v0.68: извлекаем прокси-боксы инстансов ДО Release
         if (CollectPicks && res.PickProxyAcc is { VertCount: > 0 })
         {

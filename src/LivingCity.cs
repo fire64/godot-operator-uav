@@ -18,6 +18,8 @@ public static partial class LivingCity
         Car = 0,
         Tram = 1,
         RiverBoat = 2,
+        Bus = 3,
+        Trolleybus = 4,
     }
 
     public readonly struct TrafficSegment
@@ -48,6 +50,7 @@ public static partial class LivingCity
         public float SpeedMps;
         public float LaneOffset;
         public bool OneWay;
+        public float[] StopDists;
     }
 
     private sealed class VehicleState
@@ -57,6 +60,8 @@ public static partial class LivingCity
         public float Dir; // +1f или -1f
         public float Speed;
         public Color Color;
+        public float DwellTimer;
+        public int NextStopIdx;
     }
 
     /// <summary>Управление через GOR_TRAFFIC=1|0 (по умолчанию включено).</summary>
@@ -365,6 +370,8 @@ public static partial class LivingCity
     private static ArrayMesh _carMeshDay, _carMeshNight;
     private static ArrayMesh _tramMeshDay, _tramMeshNight;
     private static ArrayMesh _boatMeshDay, _boatMeshNight;
+    private static ArrayMesh _busMeshDay, _busMeshNight;
+    private static ArrayMesh _trolleyMeshDay, _trolleyMeshNight;
 
     public static ArrayMesh GetVehicleMesh(TrafficKind kind, bool night)
     {
@@ -372,6 +379,8 @@ public static partial class LivingCity
         {
             TrafficKind.Car => "traffic/car",
             TrafficKind.Tram => "traffic/tram",
+            TrafficKind.Bus => "traffic/bus",
+            TrafficKind.Trolleybus => "traffic/trolleybus",
             _ => "traffic/riverboat",
         };
         if (ObjLoader.Exists(objName) && ObjLoader.Get(objName) != null)
@@ -385,6 +394,12 @@ public static partial class LivingCity
             TrafficKind.Tram => night
                 ? (_tramMeshNight ??= BuildTramMesh(true))
                 : (_tramMeshDay ??= BuildTramMesh(false)),
+            TrafficKind.Bus => night
+                ? (_busMeshNight ??= BuildBusMesh(true, false))
+                : (_busMeshDay ??= BuildBusMesh(false, false)),
+            TrafficKind.Trolleybus => night
+                ? (_trolleyMeshNight ??= BuildBusMesh(true, true))
+                : (_trolleyMeshDay ??= BuildBusMesh(false, true)),
             _ => night
                 ? (_boatMeshNight ??= BuildRiverBoatMesh(true))
                 : (_boatMeshDay ??= BuildRiverBoatMesh(false)),
@@ -470,6 +485,52 @@ public static partial class LivingCity
             Emission = new Color(1.0f, 0.80f, 0.45f),
             EmissionEnergyMultiplier = night ? 1.8f : 0f,
             Roughness = 0.2f,
+        });
+        AddSurfaceTo(mesh, win);
+        return mesh;
+    }
+
+    private static ArrayMesh BuildBusMesh(bool night, bool trolleybus)
+    {
+        // Автобус/троллейбус ~11.2 м длиной, 2.5 м шириной; штанги до 5.55 м.
+        var body = new SurfaceTool();
+        body.Begin(Mesh.PrimitiveType.Triangles);
+        Color w = Colors.White;
+        Color skirt = new Color(0.16f, 0.17f, 0.20f);
+        Color roof = new Color(0.84f, 0.85f, 0.86f);
+        Box(body, 0f, 0f, 0.34f, 1.05f, 1.22f, 5.5f, w);
+        Box(body, 0f, 0f, 2.55f, 3.00f, 1.18f, 5.4f, w);
+        Box(body, 0f, 0f, 3.00f, 3.12f, 1.04f, 5.1f, roof);
+        foreach (float sx in new[] { -1.10f, 1.10f })
+            foreach (float sz in new[] { -3.4f, 3.2f })
+                Box(body, sx, sz, 0f, 0.48f, 0.15f, 0.46f, skirt);
+        if (trolleybus)
+        {
+            // Две токоприёмные штанги к контактной сети 5.6 м
+            Box(body, -0.35f, 1.5f, 3.12f, 5.55f, 0.04f, 0.04f, skirt);
+            Box(body, 0.35f, 1.5f, 3.12f, 5.55f, 0.04f, 0.04f, skirt);
+        }
+        body.SetMaterial(new StandardMaterial3D
+        {
+            VertexColorUseAsAlbedo = true,
+            Roughness = 0.44f,
+            Metallic = 0.15f,
+        });
+        ArrayMesh mesh = body.Commit();
+
+        var win = new SurfaceTool();
+        win.Begin(Mesh.PrimitiveType.Triangles);
+        Color winCol = night ? new Color(1.0f, 0.86f, 0.56f) : new Color(0.16f, 0.24f, 0.34f);
+        Box(win, 0f, 0f, 1.05f, 2.55f, 1.23f, 5.25f, winCol);
+        Box(win, -0.82f, -5.52f, 0.52f, 0.72f, 0.20f, 0.04f, new Color(1f, 0.96f, 0.82f));
+        Box(win, 0.82f, -5.52f, 0.52f, 0.72f, 0.20f, 0.04f, new Color(1f, 0.96f, 0.82f));
+        Box(win, 0f, -5.52f, 2.65f, 2.90f, 0.75f, 0.04f, new Color(1.0f, 0.65f, 0.15f)); // табло маршрута
+        win.SetMaterial(new StandardMaterial3D
+        {
+            VertexColorUseAsAlbedo = true,
+            EmissionEnabled = night,
+            Emission = new Color(1.0f, 0.82f, 0.48f),
+            EmissionEnergyMultiplier = night ? 1.8f : 0f,
         });
         AddSurfaceTo(mesh, win);
         return mesh;
@@ -584,7 +645,8 @@ public static partial class LivingCity
     {
         if (!Enabled || res == null || parent == null) return null;
 
-        bool hasTraffic = res.TrafficPaths is { Count: > 0 };
+        bool hasTraffic = (res.TrafficPaths is { Count: > 0 }) ||
+                          (res.Transit?.Routes is { Count: > 0 });
         bool hasProps = (res.AnimatedWheels?.Count ?? 0) +
                         (res.AnimatedCranes?.Count ?? 0) +
                         (res.BeaconTops?.Count ?? 0) > 0;
@@ -594,8 +656,8 @@ public static partial class LivingCity
         node.Initialize(res, night);
         parent.AddChild(node);
 
-        GD.Print($"[living] авто:{node.CarCount} трамв:{node.TramCount} " +
-                 $"реч:{node.BoatCount} | колеса:{node.WheelCount} " +
+        GD.Print($"[living] авто:{node.CarCount} автоб:{node.BusCount} тролл:{node.TrolleyCount} " +
+                 $"трамв:{node.TramCount} реч:{node.BoatCount} | колеса:{node.WheelCount} " +
                  $"краны:{node.CraneCount} маяки:{node.BeaconCount}");
         return node;
     }
@@ -609,6 +671,8 @@ public static partial class LivingCity
         private float _time;
 
         public int CarCount { get; private set; }
+        public int BusCount { get; private set; }
+        public int TrolleyCount { get; private set; }
         public int TramCount { get; private set; }
         public int BoatCount { get; private set; }
         public int WheelCount => _wheels.Count;
@@ -621,7 +685,43 @@ public static partial class LivingCity
                 EnvInt("GOR_TRAFFIC_CARS", 220), CarPalette, night, "traffic_cars");
             CarCount = cars;
 
-            var trams = SpawnVehicles(res.TrafficPaths, TrafficKind.Tram,
+            var ptPaths = new List<TrafficPath>();
+            if (PublicTransit.Enabled && res.Transit?.Routes is { Count: > 0 })
+            {
+                foreach (var r in res.Transit.Routes)
+                {
+                    ptPaths.Add(new TrafficPath
+                    {
+                        Kind = r.Kind switch
+                        {
+                            PublicTransit.TransitKind.Bus => TrafficKind.Bus,
+                            PublicTransit.TransitKind.Trolleybus => TrafficKind.Trolleybus,
+                            _ => TrafficKind.Tram,
+                        },
+                        Points = r.Points,
+                        CumDist = r.CumDist,
+                        TotalLen = r.TotalLen,
+                        SpeedMps = r.SpeedMps,
+                        LaneOffset = r.LaneOffset,
+                        OneWay = true,
+                        StopDists = r.StopDists,
+                    });
+                }
+            }
+
+            var busPalette = new Color[]
+            {
+                new(0.14f, 0.44f, 0.78f),
+                new(0.88f, 0.88f, 0.90f),
+                new(0.18f, 0.56f, 0.34f),
+            };
+            BusCount = SpawnVehicles(ptPaths, TrafficKind.Bus,
+                EnvInt("GOR_PT_BUSES", 48), busPalette, night, "pt_buses");
+            TrolleyCount = SpawnVehicles(ptPaths, TrafficKind.Trolleybus,
+                EnvInt("GOR_PT_TROLLEYS", 24), busPalette, night, "pt_trolleys");
+
+            var tramSource = ptPaths.Exists(p => p.Kind == TrafficKind.Tram) ? ptPaths : res.TrafficPaths;
+            var trams = SpawnVehicles(tramSource, TrafficKind.Tram,
                 EnvInt("GOR_TRAFFIC_TRAMS", 32), TramPalette, night, "traffic_trams");
             TramCount = trams;
 
@@ -793,9 +893,31 @@ public static partial class LivingCity
                 for (int i = 0; i < states.Count; i++)
                 {
                     var st = states[i];
-                    st.Dist += st.Dir * st.Speed * dt;
-                    if (st.Dist >= st.Path.TotalLen) st.Dist -= st.Path.TotalLen;
-                    else if (st.Dist < 0f) st.Dist += st.Path.TotalLen;
+                    if (st.DwellTimer > 0f)
+                    {
+                        st.DwellTimer = MathF.Max(0f, st.DwellTimer - dt);
+                    }
+                    else
+                    {
+                        float prevDist = st.Dist;
+                        st.Dist += st.Dir * st.Speed * dt;
+                        if (st.Path.StopDists is { Length: > 0 } stops && st.Dir > 0f)
+                        {
+                            float targetStop = stops[st.NextStopIdx % stops.Length];
+                            if (prevDist < targetStop && st.Dist >= targetStop)
+                            {
+                                st.Dist = targetStop;
+                                st.DwellTimer = 6.0f;
+                                st.NextStopIdx = (st.NextStopIdx + 1) % stops.Length;
+                            }
+                        }
+                        if (st.Dist >= st.Path.TotalLen)
+                        {
+                            st.Dist -= st.Path.TotalLen;
+                            st.NextStopIdx = 0;
+                        }
+                        else if (st.Dist < 0f) st.Dist += st.Path.TotalLen;
+                    }
 
                     Vector3 pos = SamplePath(st.Path, st.Dist, st.Dir < 0f,
                         out Vector3 fwd);

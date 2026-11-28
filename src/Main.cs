@@ -539,7 +539,7 @@ public partial class Main : Node3D
             {
                 var lc = BuildOsmLabels(osm, grid, frame, _pick && _fly ? _picks : null, labelVerts, initParent);
                 int addrCount = BuildAddressLabels(osm, grid, frame, initParent);
-                int signCount = SignageBuilder.Build(osm, grid, frame, osmMeshes?.RoadIndex, initParent, Night);
+                int signCount = SignageBuilder.Build(osm, grid, frame, osmMeshes?.RoadIndex, initParent, Night, osmMeshes?.Transit?.StopRoutes);
                 labelCount = lc.Place + lc.Poi + lc.Street + addrCount;
                 GD.Print($"[9] подписи: place {lc.Place} + POI {lc.Poi} + " +
                          $"улиц {lc.Street} + адресных {addrCount} + вывесок {signCount} " +
@@ -4878,6 +4878,59 @@ public partial class Main : Node3D
              !NotImplementedLog.Has("barrier", "metal_detector"))
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф16.6 (v0.75): общественный транспорт (route=bus|trolleybus|tram + стоянка + щиты остановок)
+        var ptOsm = new OsmData();
+        ptOsm.Nodes.Add(new OsmNode { Id = 99601, Lat = 46.7053, Lon = 38.2080, Tags = new() { { "highway", "bus_stop" }, { "name", "Вокзал" } } });
+        ptOsm.Ways.Add(new OsmWay
+        {
+            Id = 99610,
+            Geometry = new[] { new[] { 46.7050, 38.2080 }, new[] { 46.7055, 38.2080 } },
+            Tags = new() { { "highway", "secondary" } },
+        });
+        ptOsm.Ways.Add(new OsmWay
+        {
+            Id = 99611,
+            Geometry = new[] { new[] { 46.7055, 38.2080 }, new[] { 46.7062, 38.2080 } },
+            Tags = new() { { "highway", "secondary" } },
+        });
+        ptOsm.Relations.Add(new OsmRelation
+        {
+            Id = 99620,
+            Tags = new() { { "type", "route" }, { "route", "bus" }, { "ref", "7" } },
+            Members = new()
+            {
+                new OsmMember { Type = "node", Ref = 99601, Role = "stop" },
+                new OsmMember { Type = "way", Ref = 99610, Role = "" },
+                new OsmMember { Type = "way", Ref = 99611, Role = "" },
+            },
+        });
+        ptOsm.Relations.Add(new OsmRelation
+        {
+            Id = 99621,
+            Tags = new() { { "type", "route" }, { "route", "trolleybus" }, { "ref", "3" } },
+            Members = new()
+            {
+                new OsmMember { Type = "node", Ref = 99601, Role = "stop" },
+                new OsmMember { Type = "way", Ref = 99610, Role = "" },
+                new OsmMember { Type = "way", Ref = 99611, Role = "" },
+            },
+        });
+        var ptData = PublicTransit.BuildTransitData(ptOsm, awGrid, awFrame, 1500f);
+        var ptRes = new OsmMeshBuilder.Result { Transit = ptData };
+        var ptHost = new Node3D();
+        var ptNode = LivingCity.Mount(ptRes, ptHost, false);
+        ptNode?.Step(1.0f);
+        var ptSigns = SignageBuilder.ExtractSigns(ptOsm, awGrid, awFrame, null, 1500f, -1, ptData.StopRoutes);
+        var busM = LivingCity.GetVehicleMesh(LivingCity.TrafficKind.Bus, false);
+        var trolleyM = LivingCity.GetVehicleMesh(LivingCity.TrafficKind.Trolleybus, true);
+        CheckTag("Ф16.6: маршруты ПТ (bus+trolleybus), остановки, щит с маршрутами и меши",
+            (ptData.Routes.Count == 2 && ptData.Routes[0].StopDists.Length == 1 &&
+             ptNode != null && ptNode.BusCount >= 1 && ptNode.TrolleyCount >= 1 &&
+             ptSigns.Count == 1 && ptSigns[0].Text.Contains("7") && ptSigns[0].Text.Contains("Тб3") &&
+             busM != null && trolleyM != null)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        ptHost.Free();
+
         return fails;
     }
 
@@ -5114,7 +5167,7 @@ public partial class Main : Node3D
                         {
                             BuildOsmLabels(tileOsm, tileGrid, tileFrame, tilePicks, tileLabelVerts, root);
                             BuildAddressLabels(tileOsm, tileGrid, tileFrame, root);
-                            SignageBuilder.Build(tileOsm, tileGrid, tileFrame, tileMeshes?.RoadIndex, root, Night);
+                            SignageBuilder.Build(tileOsm, tileGrid, tileFrame, tileMeshes?.RoadIndex, root, Night, tileMeshes?.Transit?.StopRoutes);
                         }
                         catch (Exception lex)
                         {
@@ -5365,7 +5418,7 @@ public partial class Main : Node3D
                         {
                             BuildOsmLabels(tileOsm, tileGrid, tileFrame, tilePicks, tileLabelVerts, root);
                             BuildAddressLabels(tileOsm, tileGrid, tileFrame, root);
-                            SignageBuilder.Build(tileOsm, tileGrid, tileFrame, tileMeshes?.RoadIndex, root, Night);
+                            SignageBuilder.Build(tileOsm, tileGrid, tileFrame, tileMeshes?.RoadIndex, root, Night, tileMeshes?.Transit?.StopRoutes);
                         }
                         catch (Exception lex)
                         {
