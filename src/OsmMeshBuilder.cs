@@ -2877,7 +2877,7 @@ void fragment() {
         }
         GD.Print($"[demo] зданий-демо: {res.BuildingCount}, " +
                  $"фолбэков: {res.TriFallbacks}");
-        return acc.Commit();
+        return CommitTextured(acc) ?? acc.Commit();
     }
 
     /// <summary>Демо-сцена барьеров (GOR_TEST_BARRIERS=1): параллельные
@@ -3240,7 +3240,7 @@ void fragment() {
                     break;
                 case BuildingSpec.RoofShape.HalfHipped:
                     if (!hasHoles && outer.Count == 4)
-                        BuildHalfHippedRoof(outer, topY, spec, roofCol, acc);
+                        BuildHalfHippedRoof(outer, topY, spec, roofCol, spec.WallColor, acc);
                     else
                         BuildPolygonRoof(spec.Shape, outer, topY, spec,
                             roofCol, spec.WallColor, acc);
@@ -4346,7 +4346,7 @@ void fragment() {
     /// вальмом (u = 0.3·торца); над каждым торцом — скат до конца конька
     /// и два «ушка» к вершине фронтона.</summary>
     private static void BuildHalfHippedRoof(List<P2> pts, float topY,
-        BuildingSpec.Spec spec, Color roofCol, Acc acc)
+        BuildingSpec.Spec spec, Color roofCol, Color wallCol, Acc acc)
     {
         int side = PickRidgeSide(pts, spec);
         Vector2 mA, mB;
@@ -4362,45 +4362,61 @@ void fragment() {
             endLen = (float)(Math.Min(Len(1, 2, pts), Len(3, 0, pts)) / 2);
         }
         float ridgeLen = (mB - mA).Length();
-        float u = Math.Min(endLen * 0.3f, ridgeLen / 2 - 0.01f);
+        float u = Math.Min(endLen * 0.55f, ridgeLen / 2 - 0.01f);
         float h = BuildingSpec.ResolveRoofHeight(spec,
             BuildingSpec.RoofShape.HalfHipped, spec.Height, endLen);
         float ridgeY = topY + h;
+        const float wallFrac = 0.45f;
+        float hipEaveY = topY + h * wallFrac;
         var dir = ridgeLen > 1e-6f ? (mB - mA) / ridgeLen : Vector2.Right;
         var R1 = mA + dir * u;
         var R2 = mB - dir * u;
 
         Vector3 P(int i) => new((float)pts[i].X, topY, (float)pts[i].Z);
         Vector3 R(Vector2 r) => new(r.X, ridgeY, r.Y);
-        Vector3 Gable(int i) => new((i == 0 ? mA : mB).X, ridgeY,
-            (i == 0 ? mA : mB).Y);
+        Vector3 HipCorner(int i, Vector2 m) => new(
+            (float)(pts[i].X + (m.X - pts[i].X) * wallFrac), hipEaveY,
+            (float)(pts[i].Z + (m.Y - pts[i].Z) * wallFrac));
 
+        // Классический OSM half-hipped: нижние 45% торца — вертикальная трапеция стены,
+        // верхние 55% — малый вальмовый треугольник к укороченному коньку.
         if (side == 0)
         {
+            var h0 = HipCorner(0, mA); var h1 = HipCorner(1, mA);
+            var h2 = HipCorner(2, mB); var h3 = HipCorner(3, mB);
             acc.TriUpN(P(1), P(2), R(R2), roofCol);
             acc.TriUpN(P(1), R(R2), R(R1), roofCol);
+            acc.TriUpN(P(1), R(R1), h1, roofCol);
+            acc.TriUpN(P(2), h2, R(R2), roofCol);
             acc.TriUpN(P(3), P(0), R(R1), roofCol);
             acc.TriUpN(P(3), R(R1), R(R2), roofCol);
-            // торцы: скат до конца конька + ушки к вершине фронтона.
-            acc.TriUpN(P(0), P(1), R(R1), roofCol);
-            acc.TriUpN(P(0), R(R1), Gable(0), roofCol);
-            acc.TriUpN(P(1), Gable(0), R(R1), roofCol);
-            acc.TriUpN(P(2), P(3), R(R2), roofCol);
-            acc.TriUpN(P(2), R(R2), Gable(1), roofCol);
-            acc.TriUpN(P(3), Gable(1), R(R2), roofCol);
+            acc.TriUpN(P(3), R(R2), h3, roofCol);
+            acc.TriUpN(P(0), h0, R(R1), roofCol);
+            acc.TriUpN(h0, h1, R(R1), roofCol);
+            acc.TriUpN(h2, h3, R(R2), roofCol);
+            AddWallTri(P(0), P(1), h1, wallCol, acc);
+            AddWallTri(P(0), h1, h0, wallCol, acc);
+            AddWallTri(P(2), P(3), h3, wallCol, acc);
+            AddWallTri(P(2), h3, h2, wallCol, acc);
         }
         else
         {
+            var h1 = HipCorner(1, mA); var h2 = HipCorner(2, mA);
+            var h3 = HipCorner(3, mB); var h0 = HipCorner(0, mB);
             acc.TriUpN(P(0), P(1), R(R1), roofCol);
             acc.TriUpN(P(0), R(R1), R(R2), roofCol);
+            acc.TriUpN(P(0), R(R2), h0, roofCol);
+            acc.TriUpN(P(1), h1, R(R1), roofCol);
             acc.TriUpN(P(2), P(3), R(R2), roofCol);
             acc.TriUpN(P(2), R(R2), R(R1), roofCol);
-            acc.TriUpN(P(1), P(2), R(R1), roofCol);
-            acc.TriUpN(P(1), R(R1), Gable(0), roofCol);
-            acc.TriUpN(P(2), Gable(0), R(R1), roofCol);
-            acc.TriUpN(P(3), P(0), R(R2), roofCol);
-            acc.TriUpN(P(3), R(R2), Gable(1), roofCol);
-            acc.TriUpN(P(0), Gable(1), R(R2), roofCol);
+            acc.TriUpN(P(2), R(R1), h2, roofCol);
+            acc.TriUpN(P(3), h3, R(R2), roofCol);
+            acc.TriUpN(h1, h2, R(R1), roofCol);
+            acc.TriUpN(h3, h0, R(R2), roofCol);
+            AddWallTri(P(1), P(2), h2, wallCol, acc);
+            AddWallTri(P(1), h2, h1, wallCol, acc);
+            AddWallTri(P(3), P(0), h0, wallCol, acc);
+            AddWallTri(P(3), h0, h3, wallCol, acc);
         }
     }
 
@@ -4483,86 +4499,32 @@ void fragment() {
     private static void BuildMansardRoof(List<P2> pts, float topY,
         BuildingSpec.Spec spec, Color roofCol, Acc acc)
     {
-        int side = PickRidgeSide(pts, spec);
-        Vector2 mA, mB;
-        float endLen;
-        if (side == 0)
-        {
-            mA = Mid(0, 1, pts); mB = Mid(2, 3, pts);
-            endLen = (float)(Math.Min(Len(0, 1, pts), Len(2, 3, pts)) / 2);
-        }
-        else
-        {
-            mA = Mid(1, 2, pts); mB = Mid(3, 0, pts);
-            endLen = (float)(Math.Min(Len(1, 2, pts), Len(3, 0, pts)) / 2);
-        }
-        float ridgeLen = (mB - mA).Length();
-        float u = Math.Min(endLen, ridgeLen / 2 - 0.01f);
+        float endLen = (float)(Math.Min(Len(0, 1, pts), Len(1, 2, pts)) * 0.5);
         float h = BuildingSpec.ResolveRoofHeight(spec,
             BuildingSpec.RoofShape.Mansard, spec.Height, endLen);
-        float ridgeY = topY + h;
-        float shelfY = topY + h * 0.4f;
-        var dir = ridgeLen > 1e-6f ? (mB - mA) / ridgeLen : Vector2.Right;
-        var R1 = mA + dir * u;
-        var R2 = mB - dir * u;
+        float deckY = topY + h;
 
+        double cx = 0, cz = 0;
+        for (int i = 0; i < 4; i++) { cx += pts[i].X; cz += pts[i].Z; }
+        cx *= 0.25; cz *= 0.25;
+
+        // Классическая мансарда OSM Wiki: 4 крутых ската от карниза к
+        // вложенному контуру (сдвиг 28% к центру) + плоская верхняя площадка.
+        const float inset = 0.28f;
         Vector3 P(int i) => new((float)pts[i].X, topY, (float)pts[i].Z);
-        Vector3 S(Vector2 p) => new(p.X, shelfY, p.Y);
-        Vector3 R(Vector2 r) => new(r.X, ridgeY, r.Y);
-        Vector2 L(Vector2 a, Vector2 b, float t) => a + (b - a) * t;
-        Vector2 Pa(int i) => new((float)pts[i].X, (float)pts[i].Z);
+        Vector3 S(int i) => new(
+            (float)(pts[i].X + (cx - pts[i].X) * inset),
+            deckY,
+            (float)(pts[i].Z + (cz - pts[i].Z) * inset));
 
-        // Полка каждого угла — к концу конька на СМЕЖНОМ ребре (как в
-        // gambrel): side=0: mA на 01 (P0,P1), mB на 23 (P2,P3);
-        // side=1: mA на 12 (P1,P2), mB на 30 (P3,P0).
-        var S1 = L(Pa(1), mA, 0.35f);
-        var S2 = L(Pa(2), side == 0 ? mB : mA, 0.35f);
-        var S3 = L(Pa(3), mB, 0.35f);
-        var S0 = L(Pa(0), side == 0 ? mA : mB, 0.35f);
-
-        if (side == 0)
+        for (int i = 0; i < 4; i++)
         {
-            acc.TriUpN(P(1), P(2), S(S2), roofCol);
-            acc.TriUpN(P(1), S(S2), S(S1), roofCol);
-            acc.TriUpN(S(S1), S(S2), R(R2), roofCol);
-            acc.TriUpN(S(S1), R(R2), R(R1), roofCol);
-            acc.TriUpN(P(3), P(0), S(S0), roofCol);
-            acc.TriUpN(P(3), S(S0), S(S3), roofCol);
-            acc.TriUpN(S(S3), S(S0), R(R1), roofCol);
-            acc.TriUpN(S(S3), R(R1), R(R2), roofCol);
-            acc.TriUpN(P(0), P(1), S(S1), roofCol);
-            acc.TriUpN(P(0), S(S1), S(S0), roofCol);
-            acc.TriUpN(P(0), S(S0), R(R1), roofCol);
-            acc.TriUpN(P(1), R(R1), S(S1), roofCol);
-            acc.TriUpN(P(2), P(3), S(S3), roofCol);
-            acc.TriUpN(P(2), S(S3), S(S2), roofCol);
-            acc.TriUpN(P(2), S(S2), R(R2), roofCol);
-            acc.TriUpN(P(3), R(R2), S(S3), roofCol);
-            // Торцы над полкой: нижние половины (верхние уже покрыты
-            // верхними ярусами — дубль давал бы Z-файт).
-            acc.TriUpN(R(R1), S(S0), S(S1), roofCol);
-            acc.TriUpN(R(R2), S(S3), S(S2), roofCol);
+            int j = (i + 1) & 3;
+            acc.TriUpN(P(i), P(j), S(j), roofCol);
+            acc.TriUpN(P(i), S(j), S(i), roofCol);
         }
-        else
-        {
-            // Квады длинных ярусов — одной диагональю; торцы — стенка до
-            // полки + клин от полки до конца конька. Угловые колпаки
-            // прежней версии перекрывали ярусы (Z-файт) и оставляли дыры.
-            acc.TriUpN(P(0), P(1), S(S0), roofCol);
-            acc.TriUpN(P(1), S(S1), S(S0), roofCol);
-            acc.TriUpN(S(S1), S(S0), R(R1), roofCol);
-            acc.TriUpN(S(S0), R(R1), R(R2), roofCol);
-            acc.TriUpN(P(2), P(3), S(S3), roofCol);
-            acc.TriUpN(P(2), S(S3), S(S2), roofCol);
-            acc.TriUpN(S(S2), S(S3), R(R2), roofCol);
-            acc.TriUpN(S(S2), R(R2), R(R1), roofCol);
-            acc.TriUpN(P(1), P(2), S(S2), roofCol);
-            acc.TriUpN(P(1), S(S2), S(S1), roofCol);
-            acc.TriUpN(S(S1), S(S2), R(R1), roofCol);
-            acc.TriUpN(P(3), P(0), S(S0), roofCol);
-            acc.TriUpN(P(3), S(S0), S(S3), roofCol);
-            acc.TriUpN(S(S3), S(S0), R(R2), roofCol);
-        }
+        acc.TriUpN(S(0), S(1), S(2), roofCol);
+        acc.TriUpN(S(0), S(2), S(3), roofCol);
     }
 
     /// <summary>Круглая крыша (round): полуцилиндр вдоль конька — ленты
@@ -4835,7 +4797,7 @@ void fragment() {
         (double sf, double hf)[] knees = shape switch
         {
             BuildingSpec.RoofShape.Gambrel => new[] { (0.55, 0.5) },
-            BuildingSpec.RoofShape.Mansard => new[] { (0.65, 0.4) },
+            BuildingSpec.RoofShape.Mansard => new[] { (0.28, 0.94) },
             _ => Array.Empty<(double, double)>(),
         };
 

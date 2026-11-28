@@ -1,5 +1,12 @@
 # Журнал разработки
 
+## 2026-11-28 — v0.72.1 (Ф16.3-fix): визуальное соответствие Mansard / HalfHipped эталонам OSM Wiki и текстурированный атлас крыш
+
+- **`BuildMansardRoof` + `BuildPolygonRoof` (`Mansard`)**: переведены с острого конька на классический профиль OSM Wiki — 4 крутых нижних ската до вложенного контура (`28%`) и плоская верхняя площадка.
+- **`BuildHalfHippedRoof`**: нижние `45%` торца строятся вертикальной трапецией стены (`wallCol`), а верхние `55%` — малым вальмовым треугольником к укороченному коньку (`u = 0.55 · endLen`).
+- **`BuildDemoBuildings`**: возврат переведён на `CommitTextured(acc)` — атлас крыш (`GOR_TEST_ROOFS=1`) рендерится с реальными материалами и цветами.
+- **Проверка**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **323/323 OK**, `GOR_TEST_ROOFS=1` (`EXIT=0`).
+
 ## 2026-11-28 — v0.72.0 (Ф16.3): сверка форм крыш с wiki `key:roof:shape`, `sawtooth`/`butterfly` и визуальный атлас (19 корпусов)
 
 - **Аудит (`docs/roof_shapes_audit.md`)**: сверены все формы [OSM Wiki Key:roof:shape](https://wiki.openstreetmap.org/wiki/Key:roof:shape) и **6 746** записей `roof:shape` в 8 OSM-кэшах (Ейск, Сергиев Посад, Москва-Сити, Красная площадь, Казань, Минск).
