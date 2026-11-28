@@ -2285,8 +2285,15 @@ void fragment() {
                 {
                     int sP = barAcc.VertCount;
                     int sPInst = res.InstancedPropCount;
+                    // Ф16.7: RoadSpec дороги-владельца узла — для выноса
+                    // светофоров/знаков за кромку проезда на обеих сторонах
+                    RoadSpec.Spec poiRoad = null;
+                    if (ownerWay.TryGetValue(n.Id, out OsmWay rw16) &&
+                        rw16.Tags != null &&
+                        rw16.Tags.TryGetValue("highway", out string rw16Hw))
+                        poiRoad = RoadSpec.Parse(rw16.Tags, rw16Hw);
                     BuildPoiNode(n.Tags, n.Id, (float)nx, (float)nz, lineDir,
-                        grid, barAcc, rAcc, res, toRoad, roadDist);
+                        grid, barAcc, rAcc, res, toRoad, roadDist, poiRoad);
                     // v0.68: инстансированные OBJ-пропы не растят VertCount —
                     // Record нужен и ради прокси-пикера
                     if (barAcc.VertCount > sP ||
@@ -8893,7 +8900,7 @@ void fragment() {
     private static void BuildPoiNode(Dictionary<string, string> tags,
         long id, float x, float z, Vector2 lineDir, TerrainData grid,
         Acc barAcc, Acc rAcc, Result res, Vector2 toRoad = default,
-        float roadDist = float.MaxValue)
+        float roadDist = float.MaxValue, RoadSpec.Spec roadSpec = null)
     {
         float gy = grid.SampleClamped(x, z) + LanduseLiftAt(res, x, z);
         if (tags.TryGetValue("natural", out string nat) && nat == "tree")
@@ -9128,12 +9135,28 @@ void fragment() {
         {
             if (ObjLoader.Get("infra/traffic_light") != null)
             {
+                // Ф16.7: дубль на обе стороны проезда (обочина/тротуар:
+                // half-width из RoadSpec + 0.7 м) — стойка+консоль над своей
+                // полосой, дубль для встречного направления. yaw = side·dir:
+                // консоль (-Z) от обочины к центру проезда, головы (±X,
+                // двусторонние) видны потоку своей стороны.
                 var dirS = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
-                var tTS = Transform3D.Identity
-                    .Rotated(Vector3.Up, MathF.Atan2(-dirS.Y, dirS.X))
-                    .Translated(new Vector3(x, gy, z));
-                EmitObj(barAcc, "infra/traffic_light", tTS);
-                res.PoiCount++;
+                float halfTS = (roadSpec?.FullWidth ?? 6f) * 0.5f;
+                float offTS = halfTS + 0.7f;
+                var perpTS = new Vector2(-dirS.Y, dirS.X);
+                for (int side = 1; side >= -1; side -= 2)
+                {
+                    float fx = x + perpTS.X * offTS * side;
+                    float fz = z + perpTS.Y * offTS * side;
+                    float fy = grid.SampleClamped(fx, fz)
+                        + LanduseLiftAt(res, fx, fz);
+                    var tTS = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            MathF.Atan2(-dirS.Y * side, dirS.X * side))
+                        .Translated(new Vector3(fx, fy, fz));
+                    EmitObj(barAcc, "infra/traffic_light", tTS);
+                }
+                res.PoiCount += 2;
             }
             return;
         }
@@ -9141,12 +9164,26 @@ void fragment() {
         {
             if (ObjLoader.Get("infra/sign_give_way") != null)
             {
+                // Ф16.7: знак на каждую сторону проезда, лицом навстречу
+                // потоку своей стороны (пластина ±Z двусторонняя):
+                // нормаль (-Z) ∥ -side·dir → yaw atan2(side·dir.X, side·dir.Y).
                 var dirS = lineDir.LengthSquared() > 1e-8f ? lineDir : Vector2.Right;
-                var tGW = Transform3D.Identity
-                    .Rotated(Vector3.Up, MathF.Atan2(-dirS.Y, dirS.X))
-                    .Translated(new Vector3(x, gy, z));
-                EmitObj(barAcc, "infra/sign_give_way", tGW);
-                res.PoiCount++;
+                float halfGW = (roadSpec?.FullWidth ?? 6f) * 0.5f;
+                float offGW = halfGW + 0.7f;
+                var perpGW = new Vector2(-dirS.Y, dirS.X);
+                for (int side = 1; side >= -1; side -= 2)
+                {
+                    float sx = x + perpGW.X * offGW * side;
+                    float sz = z + perpGW.Y * offGW * side;
+                    float sy = grid.SampleClamped(sx, sz)
+                        + LanduseLiftAt(res, sx, sz);
+                    var tGW = Transform3D.Identity
+                        .Rotated(Vector3.Up,
+                            MathF.Atan2(dirS.X * side, dirS.Y * side))
+                        .Translated(new Vector3(sx, sy, sz));
+                    EmitObj(barAcc, "infra/sign_give_way", tGW);
+                }
+                res.PoiCount += 2;
             }
             return;
         }

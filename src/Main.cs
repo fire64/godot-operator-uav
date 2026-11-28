@@ -3535,6 +3535,77 @@ public partial class Main : Node3D
         try { Directory.Delete(v3DirG, true); } catch { }
         OsmMeshBuilder.DropDeferredBufs(defRes16);
 
+        // Ф16.7 (v0.70): светофоры/знаки — дубли на обе стороны проезда
+        // (2 направления × 2 стороны = 4 позиции), ориентация по потоку
+        var x7Osm = new OsmData();
+        x7Osm.Ways.Add(new OsmWay
+        {
+            Id = 16701,
+            NodeIds = new long[] { 16711, 16712, 16713, 16714, 16715 },
+            Geometry = new[] { new[] { 46.7040, 38.2070 }, new[] { 46.7046, 38.2078 },
+                new[] { 46.7052, 38.2086 }, new[] { 46.7058, 38.2094 },
+                new[] { 46.7064, 38.2102 } },
+            Tags = new Dictionary<string, string>
+                { { "highway", "secondary" }, { "lanes", "2" } },
+        });
+        x7Osm.Nodes.Add(new OsmNode
+        {
+            Id = 16713, Lat = 46.7052, Lon = 38.2086,
+            Tags = new Dictionary<string, string> { { "highway", "traffic_signals" } },
+        });
+        x7Osm.Nodes.Add(new OsmNode
+        {
+            Id = 16714, Lat = 46.7058, Lon = 38.2094,
+            Tags = new Dictionary<string, string> { { "highway", "give_way" } },
+        });
+        var resX7 = OsmMeshBuilder.Build(x7Osm, awGrid, awFrame);
+        var (x7nx, x7nz) = awFrame.ToWorld(46.7052, 38.2086);
+        var (x7sx, x7sz) = awFrame.ToWorld(46.7058, 38.2094);
+        // тангенс дороги у узла 16713 (соседние вершины geometry[1]/[3])
+        var (x7a, x7b) = awFrame.ToWorld(46.7046, 38.2078);
+        var (x7c, x7d) = awFrame.ToWorld(46.7058, 38.2094);
+        var x7d2 = new Vector2((float)(x7c - x7a), (float)(x7d - x7b)).Normalized();
+        resX7.PoiMap.TryGetValue("obj_infra_traffic_light", out var x7TL);
+        resX7.PoiMap.TryGetValue("obj_infra_sign_give_way", out var x7GW);
+        bool x7ok = x7TL is { Xforms.Count: 2 } && x7GW is { Xforms.Count: 2 };
+        if (x7ok)
+        {
+            var o0 = x7TL.Xforms[0].Origin;
+            var o1 = x7TL.Xforms[1].Origin;
+            var v0 = new Vector2(o0.X - (float)x7nx, o0.Z - (float)x7nz);
+            var v1 = new Vector2(o1.X - (float)x7nx, o1.Z - (float)x7nz);
+            // симметрия: обе стороны, дистанция half-width + 0.5..1 м
+            x7ok = v0.Dot(v1) < 0f &&
+                MathF.Abs(v0.Length() - v1.Length()) < 0.2f &&
+                v0.Length() > 4.5f && v0.Length() < 5.0f;
+            // ориентация: локальная X светофора ∥ ±тангенсу (головы вдоль дороги)
+            if (x7ok)
+            {
+                float d0 = x7TL.Xforms[0].Basis.Column0.X * x7d2.X +
+                           x7TL.Xforms[0].Basis.Column0.Z * x7d2.Y;
+                float d1 = x7TL.Xforms[1].Basis.Column0.X * x7d2.X +
+                           x7TL.Xforms[1].Basis.Column0.Z * x7d2.Y;
+                x7ok = d0 > 0.9f && d1 < -0.9f;
+            }
+            // знак: нормаль пластины (локальная Z) ∥ ±тангенсу (лицом к потоку)
+            if (x7ok)
+            {
+                var s0 = x7GW.Xforms[0].Origin;
+                var s1 = x7GW.Xforms[1].Origin;
+                var w0 = new Vector2(s0.X - (float)x7sx, s0.Z - (float)x7sz);
+                var w1 = new Vector2(s1.X - (float)x7sx, s1.Z - (float)x7sz);
+                x7ok = w0.Dot(w1) < 0f && w0.Length() > 4.5f;
+                float n0 = x7GW.Xforms[0].Basis.Column2.X * x7d2.X +
+                           x7GW.Xforms[0].Basis.Column2.Z * x7d2.Y;
+                float n1 = x7GW.Xforms[1].Basis.Column2.X * x7d2.X +
+                           x7GW.Xforms[1].Basis.Column2.Z * x7d2.Y;
+                x7ok &= MathF.Abs(n0) > 0.9f && MathF.Abs(n1) > 0.9f &&
+                    n0 * n1 < 0f;
+            }
+        }
+        CheckTag("Ф16.7: signals/give_way → 4 позиции (2 стороны × 2 направления), ориентация по потоку",
+            x7ok ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         // Ф12.1 (v0.55): автоматическая подгрузка локаций (RegionStreamPlanner + RegionStreamer)
         var wt1 = RegionStreamPlanner.WorldToTile(1000f, 500f, 4950, 2560, 2000f);
         var wt2 = RegionStreamPlanner.WorldToTile(-100f, 2100f, 4950, 2560, 2000f);
