@@ -25,6 +25,7 @@ internal static class BuildingSpec
     {
         Flat, Gable, Hip, Pyramid, Cone, Skillion, Dome, Plants,
         HalfHipped, Gambrel, Mansard, Round, Onion, Saltbox,
+        Sawtooth, Butterfly,
     }
 
     public sealed class Spec
@@ -503,30 +504,26 @@ internal static class BuildingSpec
         string s = raw.Trim().ToLowerInvariant().Replace(' ', '_').Replace('-', '_');
         return s switch
         {
-            "gabled" or "gabled2" or "double_saltbox" or "quadruple_saltbox"
-                or "sawtooth" or "many" or "mixed" => RoofShape.Gable,
+            "gabled" or "gabled2" or "cross_gabled" or "apse_gabled"
+                or "many" or "mixed" => RoofShape.Gable,
+            "sawtooth" => RoofShape.Sawtooth,
+            "butterfly" => RoofShape.Butterfly,
             "half_hipped" or "halfhipped" => RoofShape.HalfHipped,
-            "gambrel" => RoofShape.Gambrel,
-            "mansard" or "gambrel_high" => RoofShape.Mansard,
-            "round" or "cylindrical" or "half_cylinder" or "half_dome" => RoofShape.Round,
-            // v0.42.1: закомара — полукруглая арка над апсидой (Лавра
-            // Сергиева Посада, 4 шт) — по силуэту ближе всего полуцилиндр.
-            "round_skillion" or "zakomar" or "zacomara" => RoofShape.Round,
+            "gambrel" or "double_saltbox" => RoofShape.Gambrel,
+            "mansard" or "gambrel_high" or "quadruple_saltbox" => RoofShape.Mansard,
+            "round" or "cylindrical" or "half_cylinder" or "half_dome"
+                or "round_skillion" or "zakomar" or "zacomara" => RoofShape.Round,
             "onion" => RoofShape.Onion,
             "saltbox" or "catslide" or "crosspitched" or "one_side_hipped"
                 or "one_sided_hipped" => RoofShape.Saltbox,
             "hipped" or "hipped2" or "side_hipped" => RoofShape.Hip,
-            "gabled" or "cross_gabled" => RoofShape.Gable,
-            // v0.58.0: apse_gabled — апсида с двускатной крышей (Москва,
-            // 6 шт в журнале [rooflog]) — по силуэту двускатная.
-            "apse_gabled" => RoofShape.Gable,
             "pyramidal" or "pyramid" => RoofShape.Pyramid,
             "cone" or "conical" => RoofShape.Cone,
             "plants" or "green" => RoofShape.Plants,
             "skillion" or "flat_slope" or "shed" => RoofShape.Skillion,
-            "dome" or "round" or "onion" or "halfonion" or "salient"
-                or "quatrefoil" or "funnel" => RoofShape.Dome,
-            _ => RoofShape.Flat, // flat и всё неизвестное
+            "dome" or "halfonion" or "salient" or "quatrefoil"
+                or "funnel" => RoofShape.Dome,
+            _ => RoofShape.Flat, // flat и asciishape-мусор
         };
     }
 
@@ -547,6 +544,8 @@ internal static class BuildingSpec
             RoofShape.Round => Math.Clamp(span * 0.30f, 1.5f, 4f),
             RoofShape.Onion => Math.Clamp(span * 0.45f, 2.0f, 6f),
             RoofShape.Saltbox => Math.Clamp(buildingH * 0.22f, 1.2f, 2.6f),
+            RoofShape.Sawtooth => Math.Clamp(span * 0.22f, 1.0f, 2.4f),
+            RoofShape.Butterfly => Math.Clamp(buildingH * 0.18f, 1.0f, 2.2f),
             _ => 0f,
         };
     }

@@ -4531,6 +4531,57 @@ public partial class Main : Node3D
             (fsIdx.Count == 2 && q1.Count == 1 && q2.Count == 1 && q2[0].Title == "Тверская, 12")
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
+        // Ф16.3 (v0.72): сверка всех форм крыш wiki key:roof:shape + атлас 19 корпусов
+        string[] wikiShapes =
+        {
+            "gabled", "hipped", "half-hipped", "pyramidal", "cone", "skillion",
+            "gambrel", "mansard", "dome", "onion", "round", "saltbox",
+            "double_saltbox", "quadruple_saltbox", "sawtooth", "butterfly",
+            "cross_gabled", "quatrefoil", "plants",
+        };
+        var flatOsm = new OsmData();
+        flatOsm.Ways.Add(new OsmWay
+        {
+            Id = 98000,
+            Geometry = new[]
+            {
+                new[] { 46.7050, 38.2080 }, new[] { 46.7053, 38.2080 },
+                new[] { 46.7053, 38.2084 }, new[] { 46.7050, 38.2084 },
+                new[] { 46.7050, 38.2080 },
+            },
+            Tags = new() { { "building", "yes" }, { "height", "6" }, { "roof:shape", "flat" } },
+        });
+        int flatVerts = OsmMeshBuilder.Build(flatOsm, awGrid, awFrame).Vertices;
+        bool allShapesOk = true;
+        foreach (string sh in wikiShapes)
+        {
+            var shOsm = new OsmData();
+            shOsm.Ways.Add(new OsmWay
+            {
+                Id = 98001,
+                Geometry = flatOsm.Ways[0].Geometry,
+                Tags = new() { { "building", "yes" }, { "height", "6" }, { "roof:shape", sh }, { "roof:height", "3" } },
+            });
+            var shRes = OsmMeshBuilder.Build(shOsm, awGrid, awFrame);
+            float maxRoofY = float.MinValue;
+            foreach (var v in VertArray(shRes.BuildingsPick ?? shRes.Buildings))
+                if (v.Y > maxRoofY) maxRoofY = v.Y;
+            if (shRes.Vertices <= 0 || shRes.RoofRejectedCount != 0 || shRes.RoofShapedCount != 1 ||
+                (sh != "plants" && maxRoofY < 7.5f))
+            {
+                GD.PrintErr($"[selftest] roof:shape '{sh}' fail: verts={shRes.Vertices} shaped={shRes.RoofShapedCount} rej={shRes.RoofRejectedCount} maxY={maxRoofY:F2}");
+                allShapesOk = false;
+            }
+        }
+        bool asciiFallbackOk =
+            BuildingSpec.ShapeFromTag("asciishape_garbage") == BuildingSpec.RoofShape.Flat &&
+            BuildingSpec.ShapeFromTag("///---") == BuildingSpec.RoofShape.Flat &&
+            OsmMeshBuilder.RoofFlatReason(BuildingSpec.RoofShape.Flat, "///---", false, 4, 100) != null;
+        var atlasMesh = OsmMeshBuilder.BuildDemoBuildings(awGrid, 500f, 500f);
+        CheckTag("Ф16.3: все 19 форм wiki roof:shape + фолбэк asciishape + атлас BuildDemoBuildings",
+            (allShapesOk && asciiFallbackOk && atlasMesh != null && atlasMesh.GetSurfaceCount() > 0)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
         return fails;
     }
 

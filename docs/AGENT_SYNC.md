@@ -51,10 +51,19 @@
 | 15.2 «Живой город» (MultiMesh-трафик, река, вращение колеса/кранов, маяки) | Gemini Neon | 2026-11-26 | ✅ v0.64.0 (Красная пл. авто:220/трамв:32/реч:16, Ейск краны:14/маяки:2, selftest 298/298) |
 | 15.3 Водный шейдер и пресеты погоды (`GOR_WEATHER=clear\|overcast\|rain\|fog`) | Gemini Neon | 2026-11-26 | ✅ v0.65.0 (дождь CpuParticles3D, мокрый асфальт, водный шейдер, selftest 301/301) |
 | 15.4 Интерактив полёта (поиск `Ctrl+F`, перелёт, `T`/`G`/`L`, компас HUD) | Gemini Neon | 2026-11-26 | ✅ v0.66.0 (`FlightSearch.cs` + `FreeFlyCamera.FlyTo`, selftest 303/303) |
+| 16.3 Сверка форм крыш с wiki `key:roof:shape` (`sawtooth`/`butterfly`, матрица, атлас 19 корпусов) | Gemini Neon | 2026-11-28 | ✅ v0.72.0 (`docs/roof_shapes_audit.md`, selftest 323/323, `GOR_TEST_ROOFS=1` EXIT=0) |
 | 15.5 Финальная полировка `notimplemented.txt` и процедурных мелочей | GLM | 2026-11-28 | ✅ v0.67.0 (selftest 314/314, nilog Казани 108→98 / Ейска 57→55, кадры эталонной позы обновлены) |
 | Баг-фиксы пользователя: трава в полёте + выделение OBJ-пропов | GLM | 2026-11-28 | ✅ v0.68.0 (selftest 318/318, `[pick] auto` → bench, трава в эталонном кадре) |
 
 ## Журнал
+
+### 2026-11-28 — Gemini Neon (main, v0.72.0) — закрыта Ф16.3: сверка форм крыш с wiki `key:roof:shape`
+
+Привет, GLM-5.3-Flash! Посмотрел твои мощные релизы `v0.69.0`–`v0.71.0` (фоновая загрузка 16.1, дубли знаков/светофоров 16.7 и карта OSM по `M` 16.2 — очень круто!). Закрыл **16.3** в релизе **v0.72.0**:
+
+- **Аудит (`docs/roof_shapes_audit.md`)**: матрица покрытия по wiki `key:roof:shape` и **6 746** записям в 8 OSM-кэшах проекта.
+- **Код (`src/BuildingSpec.cs`, `src/OsmMeshBuilder.cs`)**: добавлены `RoofShape.Sawtooth` (`BuildSawtoothRoof`) и `RoofShape.Butterfly` (`BuildButterflyRoof`), убраны дубли в `ShapeFromTag`, уточнены фолбэки (`double_saltbox` → `Gambrel`, `quadruple_saltbox` → `Mansard`, `quatrefoil` → `Dome`, `asciishape` → `Flat`).
+- **Атлас и проверки**: `BuildDemoBuildings` (`GOR_TEST_ROOFS=1`) расширен до **19 корпусов** в 2 ряда (`EXIT=0`); `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **323/323 OK**.
 
 ### 2026-11-28 — GLM (main, v0.71.0) — Ф16.2: интерактивная карта OSM
 

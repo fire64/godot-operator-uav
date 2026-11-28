@@ -2846,11 +2846,19 @@ void fragment() {
             ("building|shed,building:levels|1,roof:shape|round,roof:colour|#8899aa,roof:height|2.6", 12f, 10f),
             ("building|church,building:levels|1,roof:shape|onion,roof:colour|#3a7d44,roof:height|6,building:colour|#d8d0c0", 12f, 12f),
             ("building|house,building:levels|2,roof:shape|saltbox,roof:colour|#8b3a2a,roof:height|2.6", 16f, 11f),
+            ("building|tower,building:levels|2,roof:shape|cone,roof:colour|#2e6f40,roof:height|5.5", 12f, 12f),
+            ("building|industrial,building:levels|2,roof:shape|sawtooth,roof:colour|#556677,roof:height|2.4", 18f, 12f),
+            ("building|public,building:levels|2,roof:shape|butterfly,roof:colour|#774433,roof:height|2.4", 16f, 11f),
+            ("building|apartments,building:levels|2,roof:shape|plants,roof:height|0", 16f, 11f),
         };
 
-        float x = cx - (demos.Length - 1) * 11f;
-        foreach (var (tagsRaw, w, d) in demos)
+        int cols = 10;
+        for (int idx = 0; idx < demos.Length; idx++)
         {
+            var (tagsRaw, w, d) = demos[idx];
+            int row = idx / cols, col = idx % cols;
+            float x = cx + (col - (cols - 1) * 0.5f) * 22f;
+            float z = cz + (row - 0.5f) * 24f;
             var tags = new Dictionary<string, string>();
             foreach (string kv in tagsRaw.Split(','))
             {
@@ -2859,17 +2867,13 @@ void fragment() {
             }
             var ring = new List<P2>
             {
-                new(x - w / 2, cz - d / 2), new(x + w / 2, cz - d / 2),
-                new(x + w / 2, cz + d / 2), new(x - w / 2, cz + d / 2),
+                new(x - w / 2, z - d / 2), new(x + w / 2, z - d / 2),
+                new(x + w / 2, z + d / 2), new(x - w / 2, z + d / 2),
             };
             BuildBuilding(tags, ring, null, grid, acc, res, 0);
             var chk = BuildingSpec.Parse(tags, new Color(0.8f, 0.8f, 0.8f));
-            GD.Print($"[demo] shape={chk.Shape} explicit={chk.ShapeExplicit} " +
-                     $"H={chk.Height:F1} roofH={chk.RoofHeight?.ToString() ?? "авто"} " +
-                     $"dir={chk.RoofDirection?.ToString() ?? "-"} orient={chk.RoofOrientation} " +
-                     $"wall=({chk.WallColor.R:F2},{chk.WallColor.G:F2},{chk.WallColor.B:F2}) " +
-                     $"roof=({(chk.RoofColor?.R ?? -1):F2},{(chk.RoofColor?.G ?? -1):F2},{(chk.RoofColor?.B ?? -1):F2})");
-            x += 22f;
+            GD.Print($"[demo] #{idx + 1} shape={chk.Shape} explicit={chk.ShapeExplicit} " +
+                     $"H={chk.Height:F1} roofH={chk.RoofHeight?.ToString() ?? "авто"}");
         }
         GD.Print($"[demo] зданий-демо: {res.BuildingCount}, " +
                  $"фолбэков: {res.TriFallbacks}");
@@ -3272,6 +3276,22 @@ void fragment() {
                 case BuildingSpec.RoofShape.Saltbox:
                     if (!hasHoles && outer.Count == 4)
                         BuildSaltboxRoof(outer, topY, spec, roofCol,
+                            spec.WallColor, acc);
+                    else
+                        BuildPolygonRoof(spec.Shape, outer, topY, spec,
+                            roofCol, spec.WallColor, acc);
+                    break;
+                case BuildingSpec.RoofShape.Sawtooth:
+                    if (!hasHoles && outer.Count == 4)
+                        BuildSawtoothRoof(outer, topY, spec, roofCol,
+                            spec.WallColor, acc);
+                    else
+                        BuildPolygonRoof(spec.Shape, outer, topY, spec,
+                            roofCol, spec.WallColor, acc);
+                    break;
+                case BuildingSpec.RoofShape.Butterfly:
+                    if (!hasHoles && outer.Count == 4)
+                        BuildButterflyRoof(outer, topY, spec, roofCol,
                             spec.WallColor, acc);
                     else
                         BuildPolygonRoof(spec.Shape, outer, topY, spec,
@@ -3916,6 +3936,86 @@ void fragment() {
 
     private static Vector2 Mid(int i, int j, List<P2> pts) => new(
         (float)((pts[i].X + pts[j].X) / 2), (float)((pts[i].Z + pts[j].Z) / 2));
+
+    /// <summary>Ф16.3: промышленная пилообразная крыша (roof:shape=sawtooth, 3 зубца).</summary>
+    private static void BuildSawtoothRoof(List<P2> pts, float topY,
+        BuildingSpec.Spec spec, Color roofCol, Color wallCol, Acc acc)
+    {
+        int side = PickRidgeSide(pts, spec);
+        // Ось зубцов поперёк выбранного конька
+        Vector3 P(int i) => new((float)pts[i].X, topY, (float)pts[i].Z);
+        Vector3 a0 = side == 0 ? P(0) : P(1), b0 = side == 0 ? P(1) : P(2);
+        Vector3 a1 = side == 0 ? P(3) : P(0), b1 = side == 0 ? P(2) : P(3);
+        float span = (a0 - b0).Length() * 0.5f;
+        float roofH = BuildingSpec.ResolveRoofHeight(spec,
+            BuildingSpec.RoofShape.Sawtooth, spec.Height, span);
+        const int bays = 3;
+        for (int b = 0; b < bays; b++)
+        {
+            float t0 = (float)b / bays, t1 = (float)(b + 1) / bays;
+            float tPeak = t0 + (t1 - t0) * 0.85f;
+            Vector3 l0 = a0.Lerp(b0, t0), r0 = a1.Lerp(b1, t0);
+            Vector3 lP = a0.Lerp(b0, tPeak) + new Vector3(0, roofH, 0);
+            Vector3 rP = a1.Lerp(b1, tPeak) + new Vector3(0, roofH, 0);
+            Vector3 l1 = a0.Lerp(b0, t1), r1 = a1.Lerp(b1, t1);
+            // Пологий скат и крутой торец зубца
+            acc.TriUpN(l0, r0, rP, roofCol);
+            acc.TriUpN(l0, rP, lP, roofCol);
+            acc.TriUpN(lP, rP, r1, wallCol);
+            acc.TriUpN(lP, r1, l1, wallCol);
+            AddWallTri(l0, l1, lP, wallCol, acc);
+            AddWallTri(r0, r1, rP, wallCol, acc);
+        }
+    }
+
+    /// <summary>Ф16.3: V-образная крыша-«бабочка» (roof:shape=butterfly).</summary>
+    private static void BuildButterflyRoof(List<P2> pts, float topY,
+        BuildingSpec.Spec spec, Color roofCol, Color wallCol, Acc acc)
+    {
+        int side = PickRidgeSide(pts, spec);
+        Vector2 mA = side == 0 ? Mid(0, 1, pts) : Mid(1, 2, pts);
+        Vector2 mB = side == 0 ? Mid(2, 3, pts) : Mid(3, 0, pts);
+        float halfSpan = (float)((side == 0 ? Len(0, 1, pts) : Len(1, 2, pts)) * 0.5);
+        float roofH = BuildingSpec.ResolveRoofHeight(spec,
+            BuildingSpec.RoofShape.Butterfly, spec.Height, halfSpan);
+        float valleyY = topY + 0.08f;
+        float outerY = topY + roofH;
+
+        Vector3 P(int i, float y) => new((float)pts[i].X, y, (float)pts[i].Z);
+        Vector3 V(Vector2 m) => new(m.X, valleyY, m.Y);
+        Vector3 VA = V(mA), VB = V(mB);
+
+        if (side == 0)
+        {
+            acc.TriUpN(P(0, outerY), P(3, outerY), VB, roofCol);
+            acc.TriUpN(P(0, outerY), VB, VA, roofCol);
+            acc.TriUpN(VA, VB, P(2, outerY), roofCol);
+            acc.TriUpN(VA, P(2, outerY), P(1, outerY), roofCol);
+            AddWallTri(P(0, topY), P(0, outerY), VA, wallCol, acc);
+            AddWallTri(P(1, topY), P(1, outerY), VA, wallCol, acc);
+            AddWallTri(P(2, topY), P(2, outerY), VB, wallCol, acc);
+            AddWallTri(P(3, topY), P(3, outerY), VB, wallCol, acc);
+            AddWallTri(P(1, topY), P(2, topY), P(2, outerY), wallCol, acc);
+            AddWallTri(P(1, topY), P(2, outerY), P(1, outerY), wallCol, acc);
+            AddWallTri(P(3, topY), P(0, topY), P(0, outerY), wallCol, acc);
+            AddWallTri(P(3, topY), P(0, outerY), P(3, outerY), wallCol, acc);
+        }
+        else
+        {
+            acc.TriUpN(P(1, outerY), P(0, outerY), VB, roofCol);
+            acc.TriUpN(P(1, outerY), VB, VA, roofCol);
+            acc.TriUpN(VA, VB, P(3, outerY), roofCol);
+            acc.TriUpN(VA, P(3, outerY), P(2, outerY), roofCol);
+            AddWallTri(P(1, topY), P(1, outerY), VA, wallCol, acc);
+            AddWallTri(P(2, topY), P(2, outerY), VA, wallCol, acc);
+            AddWallTri(P(3, topY), P(3, outerY), VB, wallCol, acc);
+            AddWallTri(P(0, topY), P(0, outerY), VB, wallCol, acc);
+            AddWallTri(P(0, topY), P(1, topY), P(1, outerY), wallCol, acc);
+            AddWallTri(P(0, topY), P(1, outerY), P(0, outerY), wallCol, acc);
+            AddWallTri(P(2, topY), P(3, topY), P(3, outerY), wallCol, acc);
+            AddWallTri(P(2, topY), P(3, outerY), P(2, outerY), wallCol, acc);
+        }
+    }
 
     /// <summary>Двускатная крыша (gabled): конёк между серединами выбранной
     /// пары сторон; фронтоны — вертикальные треугольники-стенки.</summary>

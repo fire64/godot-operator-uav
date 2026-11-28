@@ -1,5 +1,14 @@
 # Журнал разработки
 
+## 2026-11-28 — v0.72.0 (Ф16.3): сверка форм крыш с wiki `key:roof:shape`, `sawtooth`/`butterfly` и визуальный атлас (19 корпусов)
+
+- **Аудит (`docs/roof_shapes_audit.md`)**: сверены все формы [OSM Wiki Key:roof:shape](https://wiki.openstreetmap.org/wiki/Key:roof:shape) и **6 746** записей `roof:shape` в 8 OSM-кэшах (Ейск, Сергиев Посад, Москва-Сити, Красная площадь, Казань, Минск).
+- **Новые формы и уточнённые маппинги (`src/BuildingSpec.cs`, `src/OsmMeshBuilder.cs`)**:
+  - Добавлены **`RoofShape.Sawtooth`** (`BuildSawtoothRoof`, 3-зубцовая промышленная пила) и **`RoofShape.Butterfly`** (`BuildButterflyRoof`, V-образная инвертированная двускатная).
+  - Убраны дубли ветвей в `ShapeFromTag`, уточнены фолбэки (`double_saltbox` → `Gambrel`, `quadruple_saltbox` → `Mansard`, `quatrefoil` → `Dome`, `asciishape`/мусор → `Flat` с отметкой в `RoofFlatReason`).
+  - Расширен визуальный «атлас крыш» (`BuildDemoBuildings`, `GOR_TEST_ROOFS=1`) с 15 до **19 тестовых корпусов** в 2 ряда (добавлены `cone`, `sawtooth`, `butterfly`, `plants`).
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **323/323 OK** (+тест всех 19 форм wiki `roof:shape`, геометрии высоты и `asciishape`-фолбэка); живой рендер `GOR_TEST_ROOFS=1` (`EXIT=0`, 5 кадров атласа).
+
 ## 2026-11-28 — v0.71.0 (Ф16.2): интерактивная карта OSM — выбор центра и радиуса загрузки (GLM)
 
 - **Новый `src/MapOverlay.cs`** (~370 строк):
