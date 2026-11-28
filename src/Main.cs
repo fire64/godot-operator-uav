@@ -1641,8 +1641,10 @@ public partial class Main : Node3D
                 else if (place == "square") cands.Add((2, name, n.Lat, n.Lon, 0.48f, n.Id, name));
                 // v0.60 (заявка №8): районы/кварталы/микрорайоны — подпись
                 // мельче вершины, приоритет между деревней и пиком
-                else if (place is "suburb" or "quarter" or "neighbourhood")
+                else if (place is "suburb" or "quarter" or "neighbourhood" or "island")
                     cands.Add((3, name, n.Lat, n.Lon, 0.30f, n.Id, name));
+                else if (place == "sea")
+                    cands.Add((1, name, n.Lat, n.Lon, 0.52f, n.Id, name));
             }
             else if (t.TryGetValue("natural", out string nat) && nat == "peak")
             {
@@ -1652,10 +1654,10 @@ public partial class Main : Node3D
             }
             // v0.60 (заявка №8): названия ж/д станций и ТС-станций
             else if (t.TryGetValue("railway", out string rwL) &&
-                     rwL == "station")
+                     rwL is "station" or "halt")
                 cands.Add((5, name, n.Lat, n.Lon, 0.30f, n.Id, name));
             else if (t.TryGetValue("public_transport", out string ptL) &&
-                     ptL == "station")
+                     ptL is "station" or "platform")
                 cands.Add((6, name, n.Lat, n.Lon, 0.28f, n.Id, name));
         }
 
@@ -4834,6 +4836,47 @@ public partial class Main : Node3D
             (sgSpecs.Count == 4 && sgBuilt == 4 && sgContainer != null && sgContainer.GetChildCount() >= 6)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         sgHost.Free();
+
+        // Ф16.4 WP-E/F: природа/вода, барьеры, спец-здания, вывески и nilog
+        NotImplementedLog.Reset();
+        var wpefOsm = new OsmData();
+        wpefOsm.Nodes.Add(new OsmNode { Id = 99501, Lat = 46.7051, Lon = 38.2081, Tags = new() { { "natural", "tree_stump" } } });
+        wpefOsm.Nodes.Add(new OsmNode { Id = 99502, Lat = 46.7052, Lon = 38.2082, Tags = new() { { "historic", "cannon" } } });
+        wpefOsm.Nodes.Add(new OsmNode { Id = 99503, Lat = 46.7053, Lon = 38.2083, Tags = new() { { "barrier", "metal_detector" } } });
+        wpefOsm.Nodes.Add(new OsmNode { Id = 99504, Lat = 46.7054, Lon = 38.2084, Tags = new() { { "emergency", "water_rescue" } } });
+        wpefOsm.Nodes.Add(new OsmNode { Id = 99505, Lat = 46.7055, Lon = 38.2085, Tags = new() { { "emergency", "fire_service_inlet" } } });
+        wpefOsm.Nodes.Add(new OsmNode { Id = 99506, Lat = 46.7056, Lon = 38.2086, Tags = new() { { "railway", "halt" } } });
+        wpefOsm.Ways.Add(new OsmWay
+        {
+            Id = 99510,
+            Geometry = new[] { new[] { 46.7050, 38.2080 }, new[] { 46.7060, 38.2080 } },
+            Tags = new() { { "natural", "earth_bank" } },
+        });
+        wpefOsm.Ways.Add(new OsmWay
+        {
+            Id = 99511,
+            Geometry = new[] { new[] { 46.7050, 38.2090 }, new[] { 46.7060, 38.2090 } },
+            Tags = new() { { "waterway", "fairway" } },
+        });
+        wpefOsm.Ways.Add(new OsmWay
+        {
+            Id = 99512,
+            Geometry = new[]
+            {
+                new[] { 46.7050, 38.2085 }, new[] { 46.7052, 38.2085 },
+                new[] { 46.7052, 38.2087 }, new[] { 46.7050, 38.2087 },
+                new[] { 46.7050, 38.2085 },
+            },
+            Tags = new() { { "building", "greenhouse" }, { "height", "3" } },
+        });
+        var wpefRes = OsmMeshBuilder.Build(wpefOsm, awGrid, awFrame);
+        var ghSpec = BuildingSpec.Parse(new() { { "building", "greenhouse" } }, Colors.White);
+        CheckTag("Ф16.4 WP-E/F: tree_stump/cannon/metal_detector/earth_bank/fairway/greenhouse + nilog=0",
+            (wpefRes.PoiCount >= 5 && wpefRes.BarrierCount >= 1 && wpefRes.LanduseCount >= 1 &&
+             wpefRes.WaterCount >= 1 && ghSpec.WallMatKey == "glass" &&
+             !NotImplementedLog.Has("natural", "tree_stump") &&
+             !NotImplementedLog.Has("barrier", "metal_detector"))
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         return fails;
     }

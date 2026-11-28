@@ -77,7 +77,7 @@ public static class NotImplementedLog
                     or "cycle_barrier" or "block" or "turnstile"
                     or "sliding_beam" or "wicket_gate" or "entrance"
                     or "chain" or "swing_gate" or "sliding_gate"
-                    or "planter" or "kerb",
+                    or "planter" or "kerb" or "metal_detector" or "sally_port",
                 "traffic_calming" => v is "bump" or "hump" or "cushion"
                     or "table" or "chicane" or "dip" or "rumble_strip",
                 "man_made" => v is "mast" or "crane" or "column"
@@ -95,14 +95,14 @@ public static class NotImplementedLog
                     or "tower" or "pole" or "catenary_mast",
                 // tree — дерево; shrub — куст (v0.60); peak — подпись
                 // вершины (нужно name); stone — валун (v0.67)
-                "natural" => v is "tree" or "shrub" or "stone"
+                "natural" => v is "tree" or "shrub" or "stone" or "tree_stump" or "earth_bank" or "shrubbery"
                     || (v == "peak" && hasName),
                 "highway" => v is "crossing" or "street_lamp" or "bus_stop"
                     or "traffic_signals" or "give_way" or "stop"
                     or "speed_camera" or "traffic_mirror"
                     // v0.67 (Ф15.5): лифтовой павильон
                     or "elevator",
-                "railway" => v is "level_crossing" or "buffer_stop"
+                "railway" => v is "level_crossing" or "buffer_stop" or "halt" or "derail"
                     or "subway_entrance" or "train_station_entrance"
                     or "switch" or "milestone" or "stop" or "crossing"
                     or "railway_crossing" or "tram_stop" or "signal"
@@ -116,7 +116,8 @@ public static class NotImplementedLog
                 "information" => v is "guidepost" or "map" or "board",
                 "emergency" => v is "fire_hydrant" or "water_tank"
                     or "lifeguard" or "life_ring" or "fire_hose"
-                    or "fire_extinguisher" or "phone",
+                    or "fire_extinguisher" or "phone" or "water_rescue"
+                    or "fire_service_inlet" or "ambulance_station" or "emergency_ward_entrance",
                 "amenity" => v is "bench" or "lounger" or "waste_basket"
                     or "fountain" or "bbq" or "bicycle_parking"
                     or "binoculars" or "chair" or "drinking_water"

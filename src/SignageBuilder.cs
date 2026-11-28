@@ -85,6 +85,7 @@ public static class SignageBuilder
     private static readonly HashSet<string> ServiceAmenities = new(StringComparer.OrdinalIgnoreCase)
     {
         "bank", "pharmacy", "clinic", "hospital", "post_office", "cinema", "theatre", "library",
+        "arts_centre", "courthouse", "townhall", "events_venue", "community_centre",
     };
 
     private static string ClipText(string s, int maxLen = 28)
@@ -135,7 +136,24 @@ public static class SignageBuilder
                 height = 0.44f;
                 prefix = t.GetValueOrDefault("railway") == "tram_stop" ? "Трамвай: " : "Ост.: ";
             }
-            else if (t.ContainsKey("shop") || t.ContainsKey("office"))
+            else if (t.GetValueOrDefault("historic") == "heritage")
+            {
+                kind = SignKind.MemorialPlaque;
+                style = SignStyle.BronzeGranite;
+                baseY = 2.2f;
+                height = 0.56f;
+                prefix = "ОКН: ";
+            }
+            else if (t.GetValueOrDefault("emergency") is "ambulance_station" or "emergency_ward_entrance")
+            {
+                kind = SignKind.ShopSign;
+                style = SignStyle.ShopLit;
+                baseY = 3.15f;
+                height = 0.54f;
+                prefix = "03: ";
+            }
+            else if (t.ContainsKey("shop") || t.ContainsKey("office") || t.ContainsKey("craft") ||
+                     t.GetValueOrDefault("healthcare") == "laboratory")
             {
                 kind = SignKind.ShopSign;
                 string shop = t.GetValueOrDefault("shop", "");

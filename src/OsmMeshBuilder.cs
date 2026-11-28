@@ -1599,6 +1599,37 @@ void fragment() {
                     int s = wAcc.VertCount;
                     var wst = WaterStyle(ww);
                     if (wUnder) wst = wst with { Lift = wLift };
+                    if (ww == "fairway")
+                    {
+                        barAcc.SetMaterial(null);
+                        var buoyRed = new Color(0.84f, 0.18f, 0.16f);
+                        var buoyWht = new Color(0.95f, 0.95f, 0.95f);
+                        foreach (var run in runs)
+                        {
+                            double cumB = 20.0;
+                            for (int bi = 1; bi < run.Count; bi++)
+                            {
+                                double sl = Math.Sqrt((run[bi].X - run[bi - 1].X) * (run[bi].X - run[bi - 1].X) +
+                                    (run[bi].Z - run[bi - 1].Z) * (run[bi].Z - run[bi - 1].Z));
+                                if (sl < 1e-3) continue;
+                                while (cumB <= sl)
+                                {
+                                    double t = cumB / sl;
+                                    float bx = (float)(run[bi - 1].X + (run[bi].X - run[bi - 1].X) * t);
+                                    float bz = (float)(run[bi - 1].Z + (run[bi].Z - run[bi - 1].Z) * t);
+                                    float by = MathF.Max(grid.SampleClamped(bx, bz) + WaterLiftLevel, SeaLevelY);
+                                    EmitCylinder(barAcc, bx, bz, 0.45f, 0.30f, by - 0.1f, by + 1.1f,
+                                        ((int)(cumB / 45.0) & 1) == 0 ? buoyRed : buoyWht, 8);
+                                    cumB += 45.0;
+                                }
+                                cumB -= sl;
+                            }
+                        }
+                        res.WaterCount++;
+                        continue;
+                    }
+                    if (ww == "waterfall")
+                        wst = new RibbonStyle(2.8f, new Color(0.86f, 0.94f, 1.0f), 0.35f);
                     foreach (var run in runs)
                     {
                         BuildRibbonRun(run, wst, grid, wAcc, res, false, false);
@@ -1967,6 +1998,45 @@ void fragment() {
                     }
                 }
             }
+            else if (w.Tags.GetValueOrDefault("natural") == "earth_bank" &&
+                     w.Geometry is { Length: >= 2 })
+            {
+                var runs = ClipToWorldRuns(w.Geometry, frame, extent);
+                int s = lAcc.VertCount;
+                var bankSt = new RibbonStyle(1.4f, new Color(0.46f, 0.36f, 0.25f), 0.10f);
+                lAcc.SetMaterial("roadsurface/dirt");
+                foreach (var run in runs)
+                    BuildRibbonRun(run, bankSt, grid, lAcc, res, false, false);
+                lAcc.SetMaterial(null);
+                Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
+                res.LanduseCount++;
+            }
+            else if (w.Tags.GetValueOrDefault("natural") == "shrubbery" &&
+                     w.Geometry is { Length: >= 3 })
+            {
+                var ring = PolygonToWorld(EnsureClosed(w.Geometry), frame, extent, res, out _);
+                if (ring != null)
+                {
+                    int s = lAcc.VertCount;
+                    BuildAreaPolygon(ring, null, grid, new Color(0.24f, 0.45f, 0.20f), lAcc, res);
+                    Record(res, lAcc, s, 3, "way", w.Id, w.Tags, "landuse");
+                }
+            }
+            else if (w.Tags.GetValueOrDefault("amenity") == "parking_space" &&
+                     w.Geometry is { Length: >= 3 })
+            {
+                var ring = PolygonToWorld(EnsureClosed(w.Geometry), frame, extent, res, out _);
+                if (ring != null)
+                {
+                    int s = rAcc.VertCount;
+                    rAcc.SetMaterial("roadsurface/asphalt");
+                    BuildFlatArea(ring, grid, rAcc, ParkingColor,
+                        MinTerrainY(ring, grid) + 0.18f, res, false);
+                    rAcc.SetMaterial(null);
+                    Record(res, rAcc, s, 1, "way", w.Id, w.Tags, "parking");
+                    res.ParkingCount++;
+                }
+            }
             else if (IsWaterArea(w.Tags))
             {
                 // Одиночный way-водоём иногда приходит незамкнутым —
@@ -2126,7 +2196,7 @@ void fragment() {
                  nb == "entrance" || nb == "chain" ||
                  // v0.67 (Ф15.5): бетонная клумба
                  nb == "swing_gate" || nb == "sliding_gate" ||
-                 nb == "planter");
+                 nb == "planter" || nb == "metal_detector" || nb == "sally_port");
             // v0.49 (Ф10.5): лежачие полицейские — точечные узлы на дорогах
             bool isCalming = n.Tags.TryGetValue("traffic_calming", out string tcN) &&
                 (tcN == "bump" || tcN == "hump" || tcN == "cushion" ||
@@ -2168,8 +2238,8 @@ void fragment() {
                 n.Tags.ContainsKey("traffic_sign") ||
                 (n.Tags.TryGetValue("natural", out string ntN) &&
                  (ntN == "tree" || ntN == "shrub" ||
-                  // v0.67 (Ф15.5): валун
-                  ntN == "stone")) ||
+                  // v0.67 (Ф15.5): валун; Ф16.4/WP-E: пень
+                  ntN == "stone" || ntN == "tree_stump")) ||
                 (n.Tags.TryGetValue("highway", out string hwN) &&
                  (hwN == "crossing" || hwN == "street_lamp" ||
                   hwN == "bus_stop" || hwN == "traffic_signals" ||
@@ -2186,7 +2256,8 @@ void fragment() {
                   rwN == "tram_stop" || rwN == "signal" ||
                   // v0.67 (Ф15.5): узловая платформа — бетонная площадка
                   rwN == "platform" ||
-                  rwN == "tram_crossing" || rwN == "tram_level_crossing")) ||
+                  rwN == "tram_crossing" || rwN == "tram_level_crossing" ||
+                  rwN == "halt" || rwN == "derail")) ||
                 (n.Tags.TryGetValue("advertising", out string adN) &&
                  (adN == "column" || adN == "totem" ||
                   adN == "billboard" || adN == "screen" ||
@@ -7579,6 +7650,24 @@ void fragment() {
                 EmitBar(grid, acc, cx, cz, bar, 2.2f, 0.05f,
                     0.75f, 0.92f, LiftGateColor);
                 break;
+            case "metal_detector":
+                if (ObjLoader.Get("infra/metal_detector") != null)
+                {
+                    var tm = Transform3D.Identity
+                        .Rotated(Vector3.Up, MathF.Atan2(-bar.Y, bar.X))
+                        .Translated(new Vector3(cx, grid.SampleClamped(cx, cz), cz));
+                    EmitObj(acc, "infra/metal_detector", tm);
+                    break;
+                }
+                EmitPost(grid, acc, cx + bar.X * 0.55f, cz + bar.Y * 0.55f, 2.2f, GateMetal);
+                EmitPost(grid, acc, cx - bar.X * 0.55f, cz - bar.Y * 0.55f, 2.2f, GateMetal);
+                EmitBar(grid, acc, cx, cz, bar, 0.55f, 0.15f, 2.05f, 2.22f, GateMetal);
+                break;
+            case "sally_port":
+                EmitPost(grid, acc, cx + bar.X * 0.9f, cz + bar.Y * 0.9f, 2.5f, BlockColor);
+                EmitPost(grid, acc, cx - bar.X * 0.9f, cz - bar.Y * 0.9f, 2.5f, BlockColor);
+                EmitBar(grid, acc, cx, cz, bar, 0.9f, 0.25f, 2.15f, 2.55f, BlockColor);
+                break;
             case "turnstile":
                 // v0.40 (Ф8): пляжный турникет-вертушка
                 if (ObjLoader.Get("beach/turnstile") != null)
@@ -10019,7 +10108,7 @@ void fragment() {
     {
         "highway", "railway", "advertising", "amenity", "leisure",
         "sport", "information", "tourism", "emergency", "attraction",
-        "historic", "traffic_sign", "public_transport", "xmas:feature",
+        "historic", "traffic_sign", "public_transport", "xmas:feature", "natural", "building",
         // Ф16.4/WP-A: узловая колонка АЗС (shop=fuel без полигона)
         "shop",
     };
@@ -10106,6 +10195,16 @@ void fragment() {
         // Ф16.4/WP-D: баня-сруб и обелиск (узлы)
         ["leisure\u0001sauna"] = ("landmark/sauna_log", 0),
         ["historic\u0001obelisk"] = ("landmark/obelisk", 0),
+        // Ф16.4/WP-E + WP-F: природа, вода, исторические и инфраструктурные узлы
+        ["natural\u0001tree_stump"] = ("trees/tree_stump", 0),
+        ["historic\u0001cannon"] = ("landmark/cannon", 0),
+        ["historic\u0001heritage"] = ("infra/heritage_plaque", 2),
+        ["barrier\u0001metal_detector"] = ("infra/metal_detector", 2),
+        ["emergency\u0001water_rescue"] = ("beach/lifeguard_tower", 0),
+        ["emergency\u0001fire_service_inlet"] = ("infra/manhole", 0),
+        ["railway\u0001halt"] = ("infra/busstop", 2),
+        ["building\u0001railway_car"] = ("infra/railway_car_ground", 0),
+        ["building\u0001houseboat"] = ("beach/houseboat", 0),
     };
 
     /// <summary>«Зебра» на дороге: 6 полос поперёк пешеходного пути.</summary>

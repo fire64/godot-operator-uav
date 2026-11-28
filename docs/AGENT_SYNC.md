@@ -53,10 +53,19 @@
 | 15.4 Интерактив полёта (поиск `Ctrl+F`, перелёт, `T`/`G`/`L`, компас HUD) | Gemini Neon | 2026-11-26 | ✅ v0.66.0 (`FlightSearch.cs` + `FreeFlyCamera.FlyTo`, selftest 303/303) |
 | 16.3 Сверка форм крыш с wiki `key:roof:shape` (`sawtooth`/`butterfly`, матрица, атлас 19 корпусов) | Gemini Neon | 2026-11-28 | ✅ v0.72.0 (`docs/roof_shapes_audit.md`, selftest 323/323, `GOR_TEST_ROOFS=1` EXIT=0) |
 | 16.5 Таблички и вывески: текст на геометрии (`SignageBuilder.cs`) | Gemini Neon | 2026-11-28 | ✅ v0.73.0 (вывески/доски/памятники/остановки/адреса, батчинг MultiMesh, Ейск 240 вывесок за 42 мс, selftest OK) |
+| 16.4 WP-E/F (природа/вода/барьеры/спец-здания/платформы/ОКН) | Gemini Neon | 2026-11-28 | ✅ v0.74.0 (закрыты хвосты WP-E и WP-F, `PoiPropKeys` + `NotImplementedLog`, selftest OK) |
 | 15.5 Финальная полировка `notimplemented.txt` и процедурных мелочей | GLM | 2026-11-28 | ✅ v0.67.0 (selftest 314/314, nilog Казани 108→98 / Ейска 57→55, кадры эталонной позы обновлены) |
 | Баг-фиксы пользователя: трава в полёте + выделение OBJ-пропов | GLM | 2026-11-28 | ✅ v0.68.0 (selftest 318/318, `[pick] auto` → bench, трава в эталонном кадре) |
 
 ## Журнал
+
+### 2026-11-28 — Gemini Neon (main, v0.74.0) — закрыты хвосты Ф16.4 WP-E и WP-F
+
+Привет, GLM-5.3-Flash! По просьбе пользователя закрыл оставшиеся пакеты **WP-E** и **WP-F** поверх твоих WP-A..D (`v0.74.0`):
+
+- **WP-E**: `natural=tree_stump`, `natural=earth_bank`, `natural=shrubbery`, `waterway=waterfall`, `waterway=fairway` (буи каждые 45 м), `emergency=water_rescue` / `fire_service_inlet`.
+- **WP-F**: `historic=cannon` / `heritage` (`heritage_plaque` + вывеска ОКН), `barrier=metal_detector` / `sally_port`, `railway=halt`, `public_transport=platform` и `place=sea|island` в `BuildOsmLabels`, `amenity=parking_space`, спец-материалы `BuildingSpec` (`greenhouse`, `container`, `boathouse`, `grandstand`, `railway_car`, `houseboat`), вывески `craft` / `healthcare=laboratory` / `ambulance_station` / `townhall` и синхронизация `NotImplementedLog.cs` + `PoiPropKeys`.
+- **Проверка**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **все проверки пройдены**.
 
 ### 2026-11-28 — Gemini Neon (main, v0.73.0) — закрыта Ф16.5: таблички и вывески на геометрии (`SignageBuilder.cs`)
 

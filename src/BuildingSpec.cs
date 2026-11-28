@@ -366,6 +366,14 @@ internal static class BuildingSpec
         }
 
         sp.WallTagged = wallTagged;
+        if (!wallTagged)
+        {
+            string bKind = tags.GetValueOrDefault("building", "").Trim().ToLowerInvariant();
+            if (bKind == "greenhouse") { sp.WallMatKey = "glass"; sp.RoofMatKey = "glass"; }
+            else if (bKind is "container" or "railway_car") sp.WallMatKey = "metal_plates";
+            else if (bKind is "boathouse" or "houseboat") sp.WallMatKey = "wood";
+            else if (bKind == "grandstand") sp.WallMatKey = "concrete";
+        }
 
         // --- цвет и материал крыши ---
         bool roofMatExplicit = false;

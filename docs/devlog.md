@@ -1,5 +1,20 @@
 # Журнал разработки
 
+## 2026-11-28 — v0.74.0 (Ф16.4 WP-E/F): закрыты хвосты природы, воды, спец-зданий, барьеров и подписей
+
+- **WP-E (природа и вода)**:
+  - `natural=tree_stump` → `trees/tree_stump` (`PoiPropTable` + `PoiPropKeys`).
+  - `natural=earth_bank` → лента откоса `roadsurface/dirt`; `natural=shrubbery` → зелёный полигон.
+  - `waterway=waterfall` → белая лента каскада; `waterway=fairway` → красно-белые буи каждые 45 м.
+  - `emergency=water_rescue` → `beach/lifeguard_tower`; `emergency=fire_service_inlet` → `infra/manhole`.
+- **WP-F (полировка, барьеры, спец-здания, подписи)**:
+  - `historic=cannon` → `landmark/cannon`; `historic=heritage` → `infra/heritage_plaque` + бронзовая табличка «ОКН: …» в `SignageBuilder`.
+  - `barrier=metal_detector` → `infra/metal_detector`; `barrier=sally_port` → арка в `EmitPointBarrier`.
+  - `railway=halt` → `infra/busstop` + подпись в `BuildOsmLabels`; `public_transport=platform` и `place=sea|island` с `name` в `BuildOsmLabels`.
+  - `amenity=parking_space` → асфальтовая площадка разметки; спец-материалы зданий в `BuildingSpec` (`greenhouse` → `glass`, `container`/`railway_car` → `metal_plates`, `boathouse`/`houseboat` → `wood`, `grandstand` → `concrete`).
+  - `SignageBuilder` расширен на `craft=*`, `healthcare=laboratory`, `emergency=ambulance_station|emergency_ward_entrance`, `arts_centre/courthouse/townhall/events_venue/community_centre`; синхронизирован белый список `NotImplementedLog.cs`.
+- **Проверка**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **все проверки пройдены** (+тест `Ф16.4 WP-E/F`).
+
 ## 2026-11-28 — v0.73.0 (Ф16.5): 3D-таблички и вывески (`SignageBuilder.cs`)
 
 - **Модуль `src/SignageBuilder.cs`**:
