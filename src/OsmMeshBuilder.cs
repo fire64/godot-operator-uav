@@ -1573,6 +1573,13 @@ void fragment() {
             }
             else if (w.Tags.TryGetValue("waterway", out string ww))
             {
+                // Ф16.4/WP-C: верфь/стапель — кильблоки на слипе, не вода
+                if (ww == "boatyard")
+                {
+                    EmitMilitaryArea(w.Tags, w.Id, w.Geometry, frame, extent,
+                        grid, lAcc, barAcc, res);
+                    continue;
+                }
                 int wLay = ParseLayer(w.Tags);
                 bool wUnder = wLay < 0 || IsTunnel(w.Tags) ||
                     w.Tags.GetValueOrDefault("location", "") == "underground";
@@ -2024,6 +2031,11 @@ void fragment() {
                 res.BarrierCount++;
                 Record(res, barAcc, s, 4, "way", w.Id, w.Tags, "barrier");
             }
+            else if (EmitMilitaryArea(w.Tags, w.Id, w.Geometry, frame, extent,
+                grid, lAcc, barAcc, res))
+            {
+                // Ф16.4/WP-C: военные/портовые/пром-площадки обработаны
+            }
             else if (LanduseStyle(w.Tags, out Color col))
             {
                 var ring = PolygonToWorld(w.Geometry, frame, extent, res, out _);
@@ -2123,7 +2135,10 @@ void fragment() {
                  // v0.60 (заявка №8): опоры ЛЭП на узлах (pylon_35/pole_power)
                  pwN == "tower" || pwN == "pole" ||
                  // v0.61 (заявка №9): опора контактной сети
-                 pwN == "catenary_mast");
+                 pwN == "catenary_mast" ||
+                 // Ф16.4/WP-C: РТП/конвертер/компенсатор/дизель-генератор
+                 pwN == "switchgear" || pwN == "converter" ||
+                 pwN == "compensator" || pwN == "generator");
             bool isPoiTag = n.Tags.ContainsKey("amenity") ||
                 n.Tags.ContainsKey("emergency") ||
                 n.Tags.ContainsKey("historic") ||
@@ -5983,6 +5998,177 @@ void fragment() {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Ф16.4/WP-C: военные и портовые площадки — плац с разметкой, полоса
+    // препятствий, тир, КПП, базы, верфи, причальные стенки.
+    // true — теги обработаны веткой.
+    // ------------------------------------------------------------------
+    private static bool EmitMilitaryArea(Dictionary<string, string> tags,
+        long id, double[][] geom, OsmGeoFrame frame, float extent,
+        TerrainData grid, Acc lAcc, Acc barAcc, Result res)
+    {
+        string mil = tags.GetValueOrDefault("military");
+        string mmW = tags.GetValueOrDefault("man_made");
+        string wby = tags.GetValueOrDefault("waterway");
+        bool isQuay = mmW == "quay";
+        if (mil == null && !isQuay && wby != "boatyard") return false;
+        bool closed = geom.Length >= 4 &&
+            geom[0][0] == geom[^1][0] && geom[0][1] == geom[^1][1];
+
+        if (isQuay)
+        {
+            // причальная стенка: бетонная лента вдоль линии + кнехты
+            var fspQ = BarrierSpec.Parse(new Dictionary<string, string>
+                { ["barrier"] = "jersey_barrier" });
+            barAcc.SetMaterial(fspQ.MatKey == null
+                ? null : "barriersurface/" + fspQ.MatKey);
+            int sQ = barAcc.VertCount;
+            var runsQ = ClipToWorldRuns(geom, frame, extent);
+            int vQ = 0;
+            foreach (var run in runsQ)
+            {
+                BuildBarrierRun(run, fspQ, grid, barAcc);
+                // кнехты — на каждой 3-й вершине линии
+                for (int i = 0; i < run.Count; i += 3, vQ++)
+                {
+                    if (ObjLoader.Get("port/mooring_bollard") == null) break;
+                    Vector3 pq = run[i];
+                    float gyQ = grid.SampleClamped(pq.X, pq.Z);
+                    var tQ = Transform3D.Identity
+                        .Rotated(Vector3.Up, Hash01(id + i, 51) * MathF.Tau)
+                        .Translated(new Vector3(pq.X, gyQ - 0.05f, pq.Z));
+                    EmitObj(barAcc, "port/mooring_bollard", tQ);
+                }
+            }
+            Record(res, barAcc, sQ, 4, "way", id, tags, "quay");
+            res.BarrierCount++;
+            return true;
+        }
+
+        if (!closed) return mil != null;   // военная линия — перехвачено
+        var ringM = PolygonToWorld(geom, frame, extent, res, out bool fullM);
+        if (ringM == null || ringM.Count < 3) return true;
+        double minX = 1e18, minZ = 1e18, maxX = -1e18, maxZ = -1e18;
+        foreach (var p in ringM)
+        {
+            if (p.X < minX) minX = p.X;
+            if (p.X > maxX) maxX = p.X;
+            if (p.Z < minZ) minZ = p.Z;
+            if (p.Z > maxZ) maxZ = p.Z;
+        }
+        float cxM = (float)((minX + maxX) / 2);
+        float czM = (float)((minZ + maxZ) / 2);
+
+        if (mil == "parade_ground")
+        {
+            // плац: бетонная плита + белые полосы «строя»
+            int sPL = lAcc.VertCount;
+            BuildAreaPolygon(ringM, null, grid, new Color(0.47f, 0.47f, 0.46f),
+                lAcc, res);
+            double longX = maxX - minX, longZ = maxZ - minZ;
+            var across = longX >= longZ
+                ? new Vector2(0, 1) : new Vector2(1, 0);
+            var along = new Vector2(-across.Y, across.X);
+            float lenS = (float)Math.Max(longX, longZ) * 0.6f;
+            lAcc.SetMaterial("roadsurface/markings");
+            for (int sQ = 0; sQ < 6; sQ++)
+            {
+                float off = (sQ - 2.5f) * 3f;
+                float px = cxM + across.X * off, pz = czM + across.Y * off;
+                EmitFlatQuad(lAcc, px, pz, along, lenS, 0.24f, grid,
+                    new Color(0.9f, 0.9f, 0.88f), LanduseLiftLevel + 0.04f);
+            }
+            lAcc.SetMaterial(null);
+            Record(res, lAcc, sPL, 3, "way", id, tags, "military");
+            return true;
+        }
+
+        // верфь/стапель: кильблоки (пары) под корпус на слипе
+        if (wby == "boatyard")
+        {
+            Place("port/keel_blocks", 1, true);
+            Place("port/keel_blocks", 2, Hash01(id, 66) < 0.7f);
+            Place("port/keel_blocks", 3, Hash01(id, 67) < 0.4f);
+            return true;
+        }
+
+        // точки инвентаря внутри полигона: jitter по хешу, PointInRing
+        void PointIn(long salt, out float fx, out float fz)
+        {
+            fx = (float)(minX + (maxX - minX) * Hash01(id * 7 + salt, 61));
+            fz = (float)(minZ + (maxZ - minZ) * Hash01(id * 11 + salt, 62));
+            if (!PolyMath.PointInRing(new P2(fx, fz), ringM))
+            { fx = cxM; fz = czM; }
+            float gy0 = grid.SampleClamped(fx, fz);
+            if (gy0 < -0.5f) { fx = cxM; fz = czM; }
+        }
+        void Place(string model, long salt, bool okToPlace)
+        {
+            if (!okToPlace || ObjLoader.Get(model) == null) return;
+            PointIn(salt, out float fx, out float fz);
+            float gyP = grid.SampleClamped(fx, fz);
+            var tP = Transform3D.Identity
+                .Rotated(Vector3.Up, Hash01(id + salt, 63) * MathF.Tau)
+                .Translated(new Vector3(fx, gyP - 0.05f, fz));
+            EmitObj(barAcc, model, tP);
+        }
+
+        switch (mil)
+        {
+            case "obstacle_course":
+                // полоса препятствий: стенка-бревно-сетка, два круга
+                Place("park/obstacle_wall", 1, true);
+                Place("park/obstacle_log", 2, true);
+                Place("park/obstacle_net", 3, true);
+                Place("park/obstacle_wall", 4, true);
+                Place("park/obstacle_log", 5, true);
+                Place("park/obstacle_net", 6, true);
+                break;
+            case "range":
+                // тир: земляной вал (подложка серо-бурая) + мишени + вышка
+                int sRG = lAcc.VertCount;
+                BuildAreaPolygon(ringM, null, grid,
+                    new Color(0.52f, 0.47f, 0.38f), lAcc, res);
+                Record(res, lAcc, sRG, 3, "way", id, tags, "military");
+                Place("industry/target_board", 1, true);
+                Place("industry/target_board", 2, true);
+                Place("industry/watchtower", 3, true);
+                break;
+            case "checkpoint":
+                // КПП: будка + шлагбаум + пара блоков
+                Place("infra/guard_booth", 1, true);
+                Place("infra/lift_gate", 2, true);
+                Place("infra/block_barrier", 3, true);
+                Place("infra/block_barrier", 4, Hash01(id, 64) < 0.6f);
+                break;
+            case "base" or "training_area" or "barracks" or "naval_base"
+                or "dump" or "depot" or "airfield":
+                // военный городок/склад/депо: сетка по периметру +
+                // вышки + будка охраны
+                var fspM = BarrierSpec.Parse(new Dictionary<string, string>
+                {
+                    ["barrier"] = "fence",
+                    ["fence_type"] = "chain_link",
+                });
+                int sFM = barAcc.VertCount;
+                var rpts = new List<Vector3>(ringM.Count + 1);
+                foreach (var p in ringM)
+                    rpts.Add(new Vector3((float)p.X, 0, (float)p.Z));
+                if (rpts.Count > 2) rpts.Add(rpts[0]);
+                barAcc.SetMaterial(fspM.MatKey == null
+                    ? null : "barriersurface/" + fspM.MatKey);
+                BuildBarrierRun(rpts, fspM, grid, barAcc);
+                Record(res, barAcc, sFM, 4, "way", id, tags, "military");
+                Place("industry/watchtower", 1, true);
+                Place("industry/watchtower", 2, Hash01(id, 65) < 0.6f);
+                Place("infra/guard_booth", 3, true);
+                break;
+            default:
+                break;
+        }
+        return true;
+    }
+
     private const float LanduseStep = 30f;      // шаг уплотнения рёбер, м
     private const int MaxLanduseRingVerts = 5000;
 
@@ -8228,6 +8414,22 @@ void fragment() {
                     .Translated(new Vector3(cx, grid.SampleClamped(cx, cz), cz));
                 EmitObj(acc, "infra/catenary_mast", tC);
             }
+            return;
+        }
+        // Ф16.4/WP-C: switchgear/converter/compensator — РТП-будка,
+        // generator — дизель-генераторный контейнер
+        string wpCModel = kind == "generator"
+            ? "infra/genset_container" : "infra/switchgear_box";
+        if ((kind is "switchgear" or "converter" or "compensator"
+                or "generator") && ObjLoader.Get(wpCModel) != null)
+        {
+            Vector2 dirP = lineDir.LengthSquared() > 1e-8f
+                ? lineDir : Vector2.Right;
+            var tP16 = Transform3D.Identity
+                .Rotated(Vector3.Up, MathF.Atan2(-dirP.Y, dirP.X))
+                .Translated(new Vector3(cx,
+                    grid.SampleClamped(cx, cz) - 0.05f, cz));
+            EmitObj(acc, wpCModel, tP16);
             return;
         }
         if (ObjLoader.Get("infra/transformer_box") != null)

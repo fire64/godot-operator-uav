@@ -4704,6 +4704,62 @@ public partial class Main : Node3D
             GD.PrintErr("[selftest] WP-B: colors=" + wpbColorsOk +
                         " группы: [" + string.Join(", ", namesWPB) + "]");
 
+        // Ф16.4/WP-C: power-узлы (генератор/РТП) и военные площадки
+        // (плац, полоса препятствий, верфь) сквозным Build
+        var osmWPC = new OsmData();
+        osmWPC.Nodes.Add(new OsmNode { Id = 163001, Lat = 46.7051, Lon = 38.2081,
+            Tags = new() { { "power", "generator" } } });
+        osmWPC.Nodes.Add(new OsmNode { Id = 163002, Lat = 46.7052, Lon = 38.2082,
+            Tags = new() { { "power", "switchgear" } } });
+        osmWPC.Ways.Add(new OsmWay
+        {
+            Id = 163003,
+            Geometry = new[]
+            {
+                new[] { 46.7050, 38.2080 }, new[] { 46.7050, 38.2086 },
+                new[] { 46.7053, 38.2086 }, new[] { 46.7053, 38.2080 },
+                new[] { 46.7050, 38.2080 },
+            },
+            Tags = new() { { "military", "parade_ground" } },
+        });
+        osmWPC.Ways.Add(new OsmWay
+        {
+            Id = 163004,
+            Geometry = new[]
+            {
+                new[] { 46.7054, 38.2080 }, new[] { 46.7054, 38.2085 },
+                new[] { 46.7057, 38.2085 }, new[] { 46.7057, 38.2080 },
+                new[] { 46.7054, 38.2080 },
+            },
+            Tags = new() { { "military", "obstacle_course" } },
+        });
+        osmWPC.Ways.Add(new OsmWay
+        {
+            Id = 163005,
+            Geometry = new[]
+            {
+                new[] { 46.7058, 38.2080 }, new[] { 46.7058, 38.2085 },
+                new[] { 46.7060, 38.2085 }, new[] { 46.7060, 38.2080 },
+                new[] { 46.7058, 38.2080 },
+            },
+            Tags = new() { { "waterway", "boatyard" } },
+        });
+        var resWPC = OsmMeshBuilder.Build(osmWPC, awGrid, awFrame);
+        var namesWPC = new HashSet<string>();
+        foreach (var pg in resWPC.Poi) namesWPC.Add(pg.Name);
+        bool wpcBuilt =
+            namesWPC.Contains("obj_infra_genset_container") &&
+            namesWPC.Contains("obj_infra_switchgear_box") &&
+            namesWPC.Contains("obj_park_obstacle_wall") &&
+            namesWPC.Contains("obj_port_keel_blocks") &&
+            resWPC.Pickables.Any(p => p.Category == "military");
+        CheckTag("Ф16.4/WP-C: генератор/РТП узлы + плац/полоса препятствий/верфь",
+            wpcBuilt ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        if (!wpcBuilt)
+            GD.PrintErr("[selftest] WP-C группы: [" +
+                string.Join(", ", namesWPC) + "] пиклы: " +
+                resWPC.Pickables.Count);
+
         return fails;
     }
 
