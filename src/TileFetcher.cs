@@ -35,6 +35,11 @@ public sealed class TileFetcher
         _cacheDir = cacheDir;
         Kind = kind;
         Directory.CreateDirectory(_cacheDir);
+        // Политика тайловых серверов OSM требует идентифицирующий UA
+        // (иначе отдаёт заглушку «Access blocked» с HTTP 200).
+        if (Http.DefaultRequestHeaders.UserAgent.Count == 0)
+            Http.DefaultRequestHeaders.UserAgent.ParseAdd(
+                "godot_osm_render/0.71 (github.com/fire64/godot_osm_render; interactive map overlay)");
     }
 
     public string Kind { get; }

@@ -70,6 +70,8 @@ public partial class Main : Node3D
     private TileFetcher _terrainFetcherRef;
     private TileFetcher _satFetcherRef;
     private string _cacheDirRef;
+    // Ф16.2: оверлей интерактивной карты OSM (клавиша M, GOR_FLY=1)
+    private MapOverlay _mapOverlay;
     private string[] _overpassServersRef;
 
     private const double EpsDeg = 1e-9;
@@ -158,6 +160,30 @@ public partial class Main : Node3D
             GetTree().Quit(fails == 0 ? 0 : 1);
             return;
         }
+
+        // Ф16.2 (v0.71): GOR_MAP_TEST=lat,lon,км — проверка цикла перезапуска
+        // сцены из карты: первый проход только выставляет env и перезапускается,
+        // второй строит сцену на новом центре и снимает кадры.
+        string mapTest = EnvS("GOR_MAP_TEST", "");
+        if (mapTest.Length > 0 && mapTest != "done")
+        {
+            var mt = mapTest.Split(',');
+            if (mt.Length == 3 &&
+                double.TryParse(mt[0], NumberStyles.Any, CultureInfo.InvariantCulture, out double mLat) &&
+                double.TryParse(mt[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double mLon) &&
+                double.TryParse(mt[2], NumberStyles.Any, CultureInfo.InvariantCulture, out double mRad))
+            {
+                MapOverlay.ApplyEnv(mLat, mLon, mRad);
+                System.Environment.SetEnvironmentVariable("GOR_MAP_TEST", "done");
+                GD.Print($"[map] test: перезапуск сцены на {mLat:F5},{mLon:F5} " +
+                    $"радиус {mRad:F0} км → GOR_TERRAIN_RADIUS={System.Environment.GetEnvironmentVariable("GOR_TERRAIN_RADIUS")}");
+                GetTree().ReloadCurrentScene();
+                return;
+            }
+        }
+        else if (mapTest == "done")
+            GD.Print($"[map] test: сцена построена на {_centerLat:F5},{_centerLon:F5} " +
+                $"(GOR_TERRAIN_RADIUS={_terrainRadius}) — перезапуск из карты работает");
 
         BuildStaticScene();
         await WaitFrames(2);
@@ -699,7 +725,8 @@ public partial class Main : Node3D
             _hint.Text =
                 "ЛКМ — обзор мышью / в прицеле — выделить OSM-объект · ПКМ — снять выделение\n" +
                 "WASD — полёт · Space/C — вверх/вниз · Shift — ускорение · колесо — скорость · " +
-                "P — скриншот · Esc — отпустить мышь (повторно — выход)";
+                "P — скриншот · Esc — отпустить мышь (повторно — выход)\n" +
+                "M — карта выбора региона (Ф16.2)";
             _hint.Visible = true;
 
             _gridRef = grid;
@@ -1019,6 +1046,25 @@ public partial class Main : Node3D
                 }
             }
 
+            // Ф16.2 (v0.71): GOR_MAP_SHOT=lat,lon[,zoom] — кадр оверлея карты
+            string mapShot = EnvS("GOR_MAP_SHOT", "");
+            if (mapShot.Length > 0)
+            {
+                var ms = mapShot.Split(',');
+                if (ms.Length >= 2 &&
+                    double.TryParse(ms[0], NumberStyles.Any, CultureInfo.InvariantCulture, out double msLat) &&
+                    double.TryParse(ms[1], NumberStyles.Any, CultureInfo.InvariantCulture, out double msLon))
+                {
+                    int msZoom = ms.Length >= 3 && int.TryParse(ms[2], out int mz) ? mz : 8;
+                    ToggleMapOverlay();
+                    _mapOverlay.FocusOn(msLat, msLon, msZoom);
+                    await WaitFrames(150); // фоновой фетч тайлов карты
+                    await CaptureTo(Path.Combine(shotDir, "overlay_map.png"));
+                    ToggleMapOverlay();
+                    GD.Print($"[map] shot: оверлей z{msZoom} на {msLat:F4},{msLon:F4} → overlay_map.png");
+                }
+            }
+
             foreach ((string name, Vector3 offset, bool topDown) in poses)
             {
                 Vector3 pos = center + offset + poseShift;
@@ -1189,6 +1235,58 @@ public partial class Main : Node3D
     // ------------------------------------------------------------------
     // Отладка: выделение OSM-объектов (GOR_PICK=1)
     // ------------------------------------------------------------------
+
+    // Ф16.2: клавиша M — карта выбора центра/радиуса (свободная камера)
+    public override void _Input(InputEvent e)
+    {
+        if (e is InputEventKey k && k.Pressed && !k.Echo &&
+            k.Keycode is Key.M or Key.Escape &&
+            (_fly || _mapOverlay is { Visible: true }))
+        {
+            if (k.Keycode == Key.Escape && _mapOverlay is { Visible: false })
+                return; // Esc в камере обрабатывает FreeFlyCamera
+            ToggleMapOverlay();
+            GetViewport().SetInputAsHandled();
+        }
+    }
+
+    public bool MapOpen => _mapOverlay is { Visible: true };
+
+    private void ToggleMapOverlay()
+    {
+        if (_mapOverlay is { Visible: true })
+        {
+            _mapOverlay.Visible = false;
+            GetTree().Paused = false;
+            if (_fly) Input.MouseMode = Input.MouseModeEnum.Captured;
+            return;
+        }
+        if (_mapOverlay == null)
+        {
+            double tileM = MapMath.TileWidthMeters(13, _centerLat);
+            double km = (_terrainRadius * 2 + 1) * tileM / 2000.0;
+            _mapOverlay = new MapOverlay(_cacheDirRef, LoadTokens(),
+                _centerLat, _centerLon, Math.Clamp(km, 0.5, 12.0))
+            { OnLoad = OnMapLoad };
+            AddChild(_mapOverlay);
+        }
+        _mapOverlay.Visible = true;
+        if (_fly) GetTree().Paused = true; // в автоматизации (FLY=0) пауза не нужна
+        Input.MouseMode = Input.MouseModeEnum.Visible;
+        GD.Print("[map] оверлей открыт (M — закрыть)");
+    }
+
+    private bool OnMapLoad(double lat, double lon, double km)
+    {
+        MapOverlay.ApplyEnv(lat, lon, km);
+        GD.Print($"[map] загрузка: центр {lat:F5},{lon:F5} радиус {km:F1} км → " +
+            $"GOR_TERRAIN_RADIUS={System.Environment.GetEnvironmentVariable("GOR_TERRAIN_RADIUS")}; перезапуск сцены");
+        GetTree().Paused = false;
+        Callable.From(ReloadNow).CallDeferred();
+        return true;
+    }
+
+    private void ReloadNow() => GetTree().ReloadCurrentScene();
 
     public override void _UnhandledInput(InputEvent e)
     {
@@ -3605,6 +3703,24 @@ public partial class Main : Node3D
         }
         CheckTag("Ф16.7: signals/give_way → 4 позиции (2 стороны × 2 направления), ориентация по потоку",
             x7ok ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // Ф16.2 (v0.71): математика карты-оверлея — меркатор-пиксель ↔ lat/lon,
+        // границы тайла = bbox кеш-тайла Ейска, оценка тайлов/вершин
+        var (mPx, mPy) = MapMath.LatLonToPx(13, 46.737291, 38.288904);
+        var (mLat2, mLon2) = MapMath.PxToLatLon(13, mPx, mPy);
+        double mErr = Math.Abs(mLat2 - 46.737291) * 111320.0 +
+            Math.Abs(mLon2 - 38.288904) * 76500.0;
+        var (bLatN, bLonW) = MapMath.PxToLatLon(13, 4967 * 256.0, 2890 * 256.0);
+        var (bLatS, bLonE) = MapMath.PxToLatLon(13, 4968 * 256.0, 2891 * 256.0);
+        var (est1t, est1v) = MapMath.Estimate(1, 46.737291);
+        var (est8t, est8v) = MapMath.Estimate(8, 46.737291);
+        bool mapOk = mErr < 1.0 &&
+            Math.Abs(bLonW - 38.2764) < 0.005 && Math.Abs(bLonE - 38.3203) < 0.005 &&
+            Math.Abs(bLatN - 46.7399) < 0.005 && Math.Abs(bLatS - 46.7097) < 0.005 &&
+            est1t == 1 && Math.Abs(est1v - 3.3) < 0.1 &&
+            est8t == 25 && Math.Abs(est8v - 82.5) < 0.1;
+        CheckTag("Ф16.2: меркатор-пиксель ↔ lat/lon (тайл z13 = кеш-bbox), оценка объёма",
+            mapOk ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         // Ф12.1 (v0.55): автоматическая подгрузка локаций (RegionStreamPlanner + RegionStreamer)
         var wt1 = RegionStreamPlanner.WorldToTile(1000f, 500f, 4950, 2560, 2000f);
