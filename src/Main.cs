@@ -2189,25 +2189,32 @@ public partial class Main : Node3D
                 (yaw, _) = EdgeYaw(p0, p1, g, frame);
             }
 
+            string street = w.Tags.GetValueOrDefault("addr:street", "");
+            string addrText = string.IsNullOrWhiteSpace(street) ? hn : $"{hn}, {street}";
+            if (addrText.Length > 36) addrText = addrText[..35] + "…";
+            float plateW = Math.Clamp(0.65f + addrText.Length * 0.145f, 1.0f, 4.4f);
+            float plateH = 0.50f;
+
             var (x, z) = frame.ToWorld(pos[0], pos[1]);
-            float y = grid.SampleClamped(x, z) + 3.0f;
+            float y = grid.SampleClamped(x, z) + 2.65f;
+            var fwdA = new Vector3(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
+            Vector3 platePos = new Vector3(x, y, z) + fwdA * 0.06f; // вынос НАРУЖУ от стены!
+
             var lb = new Label3D
             {
-                Text = hn,
-                Position = new Vector3(x, y, z),
+                Text = addrText,
+                Position = platePos + fwdA * 0.038f,
                 RotationDegrees = new Vector3(0, yaw * 180f / MathF.PI, 0),
-                PixelSize = 0.085f,
-                FontSize = 48,
-                OutlineSize = 10,
+                PixelSize = 0.0085f,
+                FontSize = 36,
+                OutlineSize = 0,
                 Modulate = Colors.White,
-                OutlineModulate = new Color(0, 0, 0, 0.95f),
                 Billboard = BaseMaterial3D.BillboardModeEnum.Disabled,
+                DoubleSided = true,
             };
-            lb.Set("visibility_range_end", 300f);
+            lb.Set("visibility_range_end", 240f);
             parent.AddChild(lb);
-            var fwdA = new Vector3(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
-            addrPlates.Add((new Vector3(x, y, z) - fwdA * 0.035f, yaw,
-                Math.Clamp(0.45f + hn.Length * 0.24f, 0.55f, 1.5f), 0.52f));
+            addrPlates.Add((platePos, yaw, plateW, plateH));
             placed++;
         }
         SignageBuilder.MountAddressPlates(addrPlates, parent, Night);
@@ -5387,6 +5394,28 @@ public partial class Main : Node3D
         CheckTag("v0.82: SatelliteZoom, IsNearDoor и FindIncompleteBuildingAndWater",
             (satEnvOk && doorNearOk && iw.Contains(10) && ir.Contains(20) && mn.Contains(2) && mn.Contains(3))
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // v0.83: SignageBuilder way-мемориал с ForwardOffset + MaterialOverride
+        var sgWayOsm = new OsmData();
+        sgWayOsm.Ways.Add(new OsmWay
+        {
+            Id = 83001,
+            Geometry = new[]
+            {
+                new[] { 46.7050, 38.2080 }, new[] { 46.7050, 38.2081 },
+                new[] { 46.7051, 38.2081 }, new[] { 46.7051, 38.2080 },
+            },
+            Tags = new() { { "historic", "memorial" }, { "name", "Михаил Андреевич Глузский" } },
+        });
+        var sgWaySpecs = SignageBuilder.ExtractSigns(sgWayOsm, awGrid, awFrame, null, 1500f);
+        var sgWayHost = new Node3D();
+        int sgWayBuilt = SignageBuilder.Build(sgWayOsm, awGrid, awFrame, null, sgWayHost, false);
+        var sgPlateNode = sgWayHost.GetNodeOrNull<MultiMeshInstance3D>("osm_labels/osm_signs/sign_plates_BronzeGranite");
+        CheckTag("v0.83: SignageBuilder way-мемориал, ForwardOffset и MaterialOverride",
+            (sgWaySpecs.Count == 1 && sgWaySpecs[0].ForwardOffset > 0.4f &&
+             sgWayBuilt == 1 && sgPlateNode?.MaterialOverride != null)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        sgWayHost.Free();
 
         return fails;
     }

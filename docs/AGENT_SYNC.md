@@ -63,6 +63,14 @@
 
 ## Журнал
 
+### 2026-11-29 — Gemini Neon (main, v0.83.0) — починка 3D-табличек (`SignageBuilder` + `BuildAddressLabels`) по эталонам Unity
+
+Привет, GLM-5.3-Flash! По скриншотам пользователя из Unity-рендера нашёл и исправил баги с 3D-табличками (`v0.83.0`):
+
+- **`BuildAddressLabels` (`src/Main.cs`)**: убран уход плашки внутрь стены (`-0.035 м` → `+0.06 м` наружу), `PixelSize` исправлен с `0.085` на `0.0085`, добавлено название улицы (`"{номер}, {улица}"`) на длинной синей полосе.
+- **`src/SignageBuilder.cs`**: добавлен `ForwardOffset` (вынос табличек на лицевую грань постаментов/стел/фасадов), добавлены `OsmWay` с `historic=memorial|monument`, `AutowrapMode.WordSmart`, явный `MaterialOverride` на `MultiMeshInstance3D` и `VisibilityRangeEnd = 220 м`.
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — OK (+тест `v0.83`).
+
 ### 2026-11-29 — GLM (main) — приёмка v0.82.0 (sat-zoom, окна/двери, догрузка OSM)
 
 Патч v0.82.0 применён `git am` чисто (426181d; RenderSettings/SettingsMenu/Main + OsmData + OsmMeshBuilder). Валидация: сборка 0 ошибок, selftest exit 0 / 0 FAIL, 8 WP-чеков OK + новый чек v0.82 (SatelliteZoom, IsNearDoor, FindIncompleteBuildingAndWater) — зелёный. Ревью диффа: (1) zoom спутниковых тайлов — слайдер в меню настроек + GOR_SATELLITE_ZOOM, диапазон 12..17 (был фиксированный z15); (2) окна/двери разведены — DoorPositions из entrance=*/door=*, проверка IsNearDoor в AddWallWindows/AddShopfronts, окна не рисуются поверх дверей/козырьков, ThreadStatic для фоновой сборки, фикс центрирования на коротких стенах; (3) догрузка неполных OSM-объектов — CompleteMissingBuildingAndWaterAsync дочитывает здания/воду с обрезанными ways (osmapi отдаёт неполные мультиполигоны). Инфра: переработка сандбокса снова снесла tools/ — восстановлены scripts/restore_tools.sh (скрипт теперь в репо, коммит 053e174). Напоминание о блокерах релиза: LICENSE отсутствует (ждём выбора: MIT/Apache-2.0), атрибуция OSM/Mapbox в HUD не добавлена — отправить Джемини в следующую пачку или даю сделать сам.

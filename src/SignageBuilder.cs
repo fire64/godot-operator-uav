@@ -6,14 +6,12 @@ using Godot;
 namespace GodotOsmRender;
 
 /// <summary>
-/// Фаза 16.5 «Таблички и вывески: текст на геометрии»:
+/// Фаза 16.5 / v0.83.0 «Таблички и вывески: текст на геометрии»:
 /// - вывески магазинов и организаций (shop/amenity/office с name)
-/// - памятные доски (historic=memorial + memorial=plaque)
-/// - таблички на памятниках (historic=monument|memorial)
+/// - памятные доски и мемориалы (historic=memorial|monument, включая way-полигоны)
 /// - информационные щиты остановок (bus_stop / tram_stop)
-/// - сине-белые адресные таблички для BuildAddressLabels
-/// Подложки батчатся в MultiMesh по материалам (≤ 4 draw calls),
-/// текст — Label3D внутри osm_labels (уважают GOR_NO_LABELS и хоткей L).
+/// - синие адресные полосы «номер, улица» вдоль фасадов (BuildAddressLabels)
+/// Подложки батчатся в MultiMesh по материалам, текст — Label3D перед лицевой гранью.
 /// </summary>
 public static class SignageBuilder
 {
@@ -43,9 +41,10 @@ public static class SignageBuilder
         public readonly float YawRad;
         public readonly float Width;
         public readonly float Height;
+        public readonly float ForwardOffset;
 
         public SignSpec(SignKind kind, SignStyle style, string text,
-            Vector3 pos, float yawRad, float width, float height)
+            Vector3 pos, float yawRad, float width, float height, float forwardOffset = 0f)
         {
             Kind = kind;
             Style = style;
@@ -54,6 +53,7 @@ public static class SignageBuilder
             YawRad = yawRad;
             Width = width;
             Height = height;
+            ForwardOffset = forwardOffset;
         }
     }
 
@@ -88,7 +88,7 @@ public static class SignageBuilder
         "arts_centre", "courthouse", "townhall", "events_venue", "community_centre",
     };
 
-    private static string ClipText(string s, int maxLen = 28)
+    private static string ClipText(string s, int maxLen = 42)
     {
         s = s.Trim();
         return s.Length <= maxLen ? s : s[..(maxLen - 1)] + "…";
@@ -105,17 +105,17 @@ public static class SignageBuilder
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (OsmNode n in osm.Nodes)
+        void TryAdd(Dictionary<string, string> t, long osmId, double lat, double lon, bool wayPoly)
         {
-            if (list.Count >= cap) break;
-            if (n.Tags is not { Count: > 0 } t) continue;
+            if (list.Count >= cap || t == null) return;
             if (!t.TryGetValue("name", out string rawName) || string.IsNullOrWhiteSpace(rawName))
-                continue;
+                return;
 
             SignKind kind;
             SignStyle style;
             float baseY;
             float height;
+            float fwdOff;
             string prefix = "";
 
             if (t.GetValueOrDefault("historic") is string hist &&
@@ -124,8 +124,14 @@ public static class SignageBuilder
                 bool plaque = t.GetValueOrDefault("memorial") == "plaque";
                 kind = plaque ? SignKind.MemorialPlaque : SignKind.MonumentPlate;
                 style = SignStyle.BronzeGranite;
-                baseY = plaque ? 2.0f : 0.95f;
-                height = plaque ? 0.62f : 0.44f;
+                baseY = plaque ? 1.85f : 1.10f;
+                height = plaque ? 0.62f : 0.48f;
+                // Выносим табличку/надпись на переднюю грань постамента или стелы
+                fwdOff = plaque ? 0.35f : 0.56f;
+            }
+            else if (wayPoly)
+            {
+                return; // way-полигоны без historic=memorial|monument не дублируем как вывески
             }
             else if (t.GetValueOrDefault("highway") == "bus_stop" ||
                      t.GetValueOrDefault("railway") == "tram_stop")
@@ -133,15 +139,17 @@ public static class SignageBuilder
                 kind = SignKind.TransitStop;
                 style = SignStyle.BlueEnamel;
                 baseY = 2.65f;
-                height = 0.44f;
+                height = 0.46f;
+                fwdOff = 0.12f;
                 prefix = t.GetValueOrDefault("railway") == "tram_stop" ? "Трамвай: " : "Ост.: ";
             }
             else if (t.GetValueOrDefault("historic") == "heritage")
             {
                 kind = SignKind.MemorialPlaque;
                 style = SignStyle.BronzeGranite;
-                baseY = 2.2f;
+                baseY = 2.15f;
                 height = 0.56f;
+                fwdOff = 0.35f;
                 prefix = "ОКН: ";
             }
             else if (t.GetValueOrDefault("emergency") is "ambulance_station" or "emergency_ward_entrance")
@@ -150,6 +158,7 @@ public static class SignageBuilder
                 style = SignStyle.ShopLit;
                 baseY = 3.15f;
                 height = 0.54f;
+                fwdOff = 0.42f;
                 prefix = "03: ";
             }
             else if (t.ContainsKey("shop") || t.ContainsKey("office") || t.ContainsKey("craft") ||
@@ -161,6 +170,7 @@ public static class SignageBuilder
                     ? SignStyle.Wood : SignStyle.ShopLit;
                 baseY = 3.15f;
                 height = 0.54f;
+                fwdOff = 0.42f;
             }
             else if (t.TryGetValue("amenity", out string am) &&
                      (FoodAmenities.Contains(am) || ServiceAmenities.Contains(am)))
@@ -169,65 +179,87 @@ public static class SignageBuilder
                 style = FoodAmenities.Contains(am) ? SignStyle.Wood : SignStyle.ShopLit;
                 baseY = 3.15f;
                 height = 0.54f;
+                fwdOff = 0.42f;
             }
             else
             {
-                continue;
+                return;
             }
 
-            var (wx, wz) = frame.ToWorld(n.Lat, n.Lon);
-            if (wx < 0f || wz < 0f || wx > extent || wz > extent) continue;
+            var (wx, wz) = frame.ToWorld(lat, lon);
+            if (wx < 0f || wz < 0f || wx > extent || wz > extent) return;
 
             string routeSuffix = (kind == SignKind.TransitStop && stopRoutes != null &&
-                                  stopRoutes.TryGetValue(n.Id, out var rList) && rList.Count > 0)
+                                  stopRoutes.TryGetValue(osmId, out var rList) && rList.Count > 0)
                 ? " (" + string.Join(", ", rList.Count > 4 ? rList.GetRange(0, 4) : rList) + ")"
                 : "";
-            string text = ClipText(prefix + rawName + routeSuffix, 34);
+            string text = ClipText(prefix + rawName + routeSuffix, 40);
             string dedup = $"{(int)kind}|{text}|{(int)(wx / 20f)}|{(int)(wz / 20f)}";
-            if (!seen.Add(dedup)) continue;
+            if (!seen.Add(dedup)) return;
 
             float yaw = 0f;
             if (roadIdx != null)
             {
-                var hit = roadIdx.FindNearest(wx, wz, 40f);
+                var hit = roadIdx.FindNearest(wx, wz, 48f);
                 if (hit.Found && hit.ToRoad.LengthSquared() > 1e-6f)
                     yaw = MathF.Atan2(hit.ToRoad.X, hit.ToRoad.Y);
             }
 
-            float width = Math.Clamp(0.75f + text.Length * 0.068f, 1.15f, 3.2f);
+            float width = Math.Clamp(0.85f + text.Length * 0.085f, 1.25f, 3.8f);
             float gy = grid.SampleClamped(wx, wz);
             list.Add(new SignSpec(kind, style, text,
-                new Vector3(wx, gy + baseY, wz), yaw, width, height));
+                new Vector3(wx, gy + baseY, wz), yaw, width, height, fwdOff));
+        }
+
+        foreach (OsmNode n in osm.Nodes)
+            TryAdd(n.Tags, n.Id, n.Lat, n.Lon, false);
+
+        foreach (OsmWay w in osm.Ways)
+        {
+            if (list.Count >= cap) break;
+            if (w.Geometry is not { Length: >= 3 } g || w.Tags == null) continue;
+            if (!w.Tags.ContainsKey("historic")) continue;
+            double slat = 0, slon = 0;
+            int cnt = g.Length;
+            for (int i = 0; i < cnt; i++) { slat += g[i][0]; slon += g[i][1]; }
+            TryAdd(w.Tags, w.Id, slat / cnt, slon / cnt, true);
         }
 
         return list;
     }
 
-    private static readonly Dictionary<SignStyle, (BoxMesh MeshDay, BoxMesh MeshNight)> _plateMeshes = new();
+    private static readonly Dictionary<SignStyle, (BoxMesh MeshDay, BoxMesh MeshNight, Material MatDay, Material MatNight)> _plateMeshes = new();
 
-    private static BoxMesh GetPlateMesh(SignStyle style, bool night)
+    private static (BoxMesh Mesh, Material Mat) GetPlateAsset(SignStyle style, bool night)
     {
         if (!_plateMeshes.TryGetValue(style, out var pair))
         {
-            pair = (CreatePlateBox(style, false), CreatePlateBox(style, true));
+            var matD = CreatePlateMaterial(style, false);
+            var matN = CreatePlateMaterial(style, true);
+            pair = (
+                new BoxMesh { Size = new Vector3(1f, 1f, 0.05f), Material = matD },
+                new BoxMesh { Size = new Vector3(1f, 1f, 0.05f), Material = matN },
+                matD,
+                matN
+            );
             _plateMeshes[style] = pair;
         }
-        return night ? pair.MeshNight : pair.MeshDay;
+        return night ? (pair.MeshNight, pair.MatNight) : (pair.MeshDay, pair.MatDay);
     }
 
-    private static BoxMesh CreatePlateBox(SignStyle style, bool night)
+    private static StandardMaterial3D CreatePlateMaterial(SignStyle style, bool night)
     {
         var mat = new StandardMaterial3D
         {
             Roughness = style == SignStyle.BlueEnamel ? 0.25f
-                : style == SignStyle.Wood ? 0.72f : 0.40f,
-            Metallic = style == SignStyle.BronzeGranite ? 0.45f : 0.1f,
+                : style == SignStyle.Wood ? 0.72f : 0.42f,
+            Metallic = style == SignStyle.BronzeGranite ? 0.35f : 0.08f,
             AlbedoColor = style switch
             {
                 SignStyle.ShopLit => new Color(0.95f, 0.96f, 0.98f),
                 SignStyle.Wood => new Color(0.26f, 0.17f, 0.11f),
-                SignStyle.BlueEnamel => new Color(0.09f, 0.22f, 0.46f),
-                _ => new Color(0.18f, 0.16f, 0.14f),
+                SignStyle.BlueEnamel => new Color(0.05f, 0.16f, 0.74f), // насыщенная синяя адресная эмаль
+                _ => new Color(0.22f, 0.14f, 0.10f),                     // тёмный гранит/бронза
             },
         };
         if (night && style == SignStyle.ShopLit)
@@ -236,11 +268,7 @@ public static class SignageBuilder
             mat.Emission = new Color(0.95f, 0.94f, 0.88f);
             mat.EmissionEnergyMultiplier = 1.25f;
         }
-        return new BoxMesh
-        {
-            Size = new Vector3(1f, 1f, 0.05f),
-            Material = mat,
-        };
+        return mat;
     }
 
     internal static int Build(OsmData osm, TerrainData grid, OsmGeoFrame frame,
@@ -262,76 +290,84 @@ public static class SignageBuilder
         var container = new Node3D { Name = "osm_signs" };
         labelsRoot.AddChild(container);
 
-        // Группируем подложки по стилю материала в MultiMeshInstance3D.
-        var byStyle = new Dictionary<SignStyle, List<SignSpec>>();
+        var byStyle = new Dictionary<SignStyle, List<(SignSpec Spec, Vector3 PlatePos)>>();
         foreach (var s in signs)
         {
-            if (!byStyle.TryGetValue(s.Style, out var bucket))
-                byStyle[s.Style] = bucket = new List<SignSpec>();
-            bucket.Add(s);
-
             var fwd = new Vector3(MathF.Sin(s.YawRad), 0f, MathF.Cos(s.YawRad));
+            Vector3 platePos = s.Pos + fwd * s.ForwardOffset;
+
+            if (!byStyle.TryGetValue(s.Style, out var bucket))
+                byStyle[s.Style] = bucket = new List<(SignSpec, Vector3)>();
+            bucket.Add((s, platePos));
+
             Color textCol = s.Style switch
             {
                 SignStyle.ShopLit => new Color(0.10f, 0.14f, 0.22f),
                 SignStyle.Wood => new Color(0.98f, 0.86f, 0.56f),
                 SignStyle.BlueEnamel => Colors.White,
-                _ => new Color(0.94f, 0.82f, 0.50f),
+                _ => s.Kind == SignKind.MonumentPlate
+                    ? new Color(0.94f, 0.94f, 0.96f)    // светлый текст на постаменте
+                    : new Color(0.94f, 0.80f, 0.42f),   // золотистый текст на граните
             };
             container.AddChild(new Label3D
             {
                 Text = s.Text,
-                Position = s.Pos + fwd * 0.032f,
+                Position = platePos + fwd * 0.038f,
                 Rotation = new Vector3(0f, s.YawRad, 0f),
                 PixelSize = 0.0085f,
                 FontSize = 36,
-                OutlineSize = 4,
+                OutlineSize = 0,
                 Modulate = textCol,
-                OutlineModulate = new Color(0f, 0f, 0f, 0.55f),
-                DoubleSided = false,
-                VisibilityRangeEnd = 110f,
-                VisibilityRangeEndMargin = 15f,
+                Width = s.Width / 0.0085f * 0.92f,
+                AutowrapMode = TextServer.AutowrapMode.WordSmart,
+                DoubleSided = true,
+                VisibilityRangeEnd = 220f,
+                VisibilityRangeEndMargin = 20f,
             });
         }
 
         foreach (var kv in byStyle)
         {
+            var (mesh, mat) = GetPlateAsset(kv.Key, night);
             var mm = new MultiMesh
             {
                 TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-                Mesh = GetPlateMesh(kv.Key, night),
+                Mesh = mesh,
                 InstanceCount = kv.Value.Count,
             };
             for (int i = 0; i < kv.Value.Count; i++)
             {
-                var s = kv.Value[i];
+                var (s, platePos) = kv.Value[i];
                 var basis = Basis.Identity
                     .Scaled(new Vector3(s.Width, s.Height, 1f))
                     .Rotated(Vector3.Up, s.YawRad);
-                mm.SetInstanceTransform(i, new Transform3D(basis, s.Pos));
+                mm.SetInstanceTransform(i, new Transform3D(basis, platePos));
             }
             container.AddChild(new MultiMeshInstance3D
             {
                 Name = $"sign_plates_{kv.Key}",
                 Multimesh = mm,
-                VisibilityRangeEnd = 140f,
+                MaterialOverride = mat,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                VisibilityRangeEnd = 220f,
             });
         }
 
         return signs.Count;
     }
 
-    /// <summary>Добавляет сине-белые подложки под адресные таблички из BuildAddressLabels.</summary>
+    /// <summary>Добавляет синие адресные полосы под таблички «номер, улица» из BuildAddressLabels.</summary>
     public static void MountAddressPlates(
         List<(Vector3 Pos, float YawRad, float Width, float Height)> plates,
         Node labelsParent, bool night)
     {
         if (!Enabled || plates == null || plates.Count == 0 || labelsParent == null)
             return;
+        var (mesh, mat) = GetPlateAsset(SignStyle.BlueEnamel, night);
         var mm = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
-            Mesh = GetPlateMesh(SignStyle.BlueEnamel, night),
+            Mesh = mesh,
             InstanceCount = plates.Count,
         };
         for (int i = 0; i < plates.Count; i++)
@@ -346,7 +382,9 @@ public static class SignageBuilder
         {
             Name = "addr_plates",
             Multimesh = mm,
-            VisibilityRangeEnd = 140f,
+            MaterialOverride = mat,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+            VisibilityRangeEnd = 240f,
         });
     }
 }
