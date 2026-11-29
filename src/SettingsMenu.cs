@@ -85,8 +85,8 @@ public sealed partial class SettingsMenu : PanelContainer
         (_slGrassDist, _lblDist) = AddSlider(body, "Дальность травы (м)", 60, 400, 10);
         (_slSatZoom, _lblSatZoom) = AddSlider(body, "Зум спутника (z12–z17)", 12, 17, 1);
 
-        _cbLabels = AddCheck(body, "Подписи улиц, площадей и адресов");
-        _cbSigns = AddCheck(body, "3D-вывески и таблички (GOR_SIGNS)");
+        _cbLabels = AddCheck(body, "Плавающие подписи (улицы, площади, POI)");
+        _cbSigns = AddCheck(body, "3D-вывески и адресные таблички (GOR_SIGNS)");
         _cbTraffic = AddCheck(body, "Автомобильный/трамвайный/речной трафик");
         _cbTransit = AddCheck(body, "Общественный транспорт (автобусы/троллейбусы)");
         _cbPeds = AddCheck(body, "Жители города / пешеходы (GOR_PEDS)");

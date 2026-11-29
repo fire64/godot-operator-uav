@@ -299,15 +299,12 @@ public static class SignageBuilder
         var signs = ExtractSigns(osm, grid, frame, roadIdx, extent, -1, stopRoutes, monumentAnchors);
         if (signs.Count == 0) return 0;
 
-        var labelsRoot = host.GetNodeOrNull<Node3D>("osm_labels");
-        if (labelsRoot == null)
+        var container = host.GetNodeOrNull<Node3D>("osm_signs");
+        if (container == null)
         {
-            labelsRoot = new Node3D { Name = "osm_labels" };
-            host.AddChild(labelsRoot);
+            container = new Node3D { Name = "osm_signs" };
+            host.AddChild(container);
         }
-
-        var container = new Node3D { Name = "osm_signs" };
-        labelsRoot.AddChild(container);
 
         var byStyle = new Dictionary<SignStyle, List<(SignSpec Spec, Vector3 PlatePos)>>();
         foreach (var s in signs)

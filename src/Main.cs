@@ -49,7 +49,7 @@ public partial class Main : Node3D
     private readonly string _osmSrc = EnvS("GOR_OSM_SRC", "auto");        // auto|overpass|osmapi
     private readonly string _overpassUrls = EnvS("GOR_OVERPASS_URL", ""); // инстансы через запятую
     private readonly int _osmTimeout = EnvI("GOR_OSM_TIMEOUT", 90);       // секунд на запрос
-    private readonly bool _noLabels = EnvS("GOR_NO_LABELS", "0") == "1";  // этап 3: подписи
+    private bool _noLabels = EnvS("GOR_NO_LABELS", "0") == "1";  // этап 3: подписи
 
     // --- Режим работы ---
     /// <summary>Свободная камера (по умолчанию); автоматические прогоны: GOR_FLY=0.</summary>
@@ -205,6 +205,7 @@ public partial class Main : Node3D
         _renderSettings = RenderSettings.Load(RenderSettings.DefaultPath(initCacheDir));
         _renderSettings.ApplyToEnv(overwrite: false);
         _satelliteZoom = EnvI("GOR_SATELLITE_ZOOM", 15);
+        _noLabels = EnvS("GOR_NO_LABELS", "0") == "1";
         _curTimePreset = GfxEnvironment.ActivePreset;
         _curWeather = GfxEnvironment.ActiveWeather;
         _targetWeather = _curWeather;
@@ -555,15 +556,19 @@ public partial class Main : Node3D
 
         // --- 9. Подписи (Label3D): place/peak + 5.5 POI/улицы/адреса ---
         int labelCount = 0;
-        if (osm != null && !sceneLoaded && !_noLabels)
+        if (osm != null && !sceneLoaded && (!_noLabels || SignageBuilder.Enabled))
         {
             t0 = sw.ElapsedMilliseconds;
-            List<Vector3> labelVerts = _pick && _fly ? new List<Vector3>() : null;
+            List<Vector3> labelVerts = (_pick && _fly && !_noLabels) ? new List<Vector3>() : null;
             try
             {
-                var lc = BuildOsmLabels(osm, grid, frame, _pick && _fly ? _picks : null, labelVerts, initParent);
-                int addrCount = BuildAddressLabels(osm, grid, frame, initParent);
-                int signCount = SignageBuilder.Build(osm, grid, frame, osmMeshes?.RoadIndex, initParent, Night, osmMeshes?.Transit?.StopRoutes, osmMeshes?.MonumentAnchors);
+                var lc = !_noLabels
+                    ? BuildOsmLabels(osm, grid, frame, _pick && _fly ? _picks : null, labelVerts, initParent)
+                    : (Place: 0, Poi: 0, Street: 0);
+                int addrCount = SignageBuilder.Enabled ? BuildAddressLabels(osm, grid, frame, initParent) : 0;
+                int signCount = SignageBuilder.Enabled
+                    ? SignageBuilder.Build(osm, grid, frame, osmMeshes?.RoadIndex, initParent, Night, osmMeshes?.Transit?.StopRoutes, osmMeshes?.MonumentAnchors)
+                    : 0;
                 labelCount = lc.Place + lc.Poi + lc.Street + addrCount;
                 GD.Print($"[9] подписи: place {lc.Place} + POI {lc.Poi} + " +
                          $"улиц {lc.Street} + адресных {addrCount} + вывесок {signCount} " +
@@ -1424,6 +1429,7 @@ public partial class Main : Node3D
         _grassVisible = s.GrassEnabled;
         _labelsVisible = s.LabelsEnabled;
         SetLabelsVisible(s.LabelsEnabled);
+        SetSignsVisible(s.SignsEnabled);
 
         if (_sunRef != null) _sunRef.ShadowEnabled = s.ShadowsEnabled;
         _shadows = s.ShadowsEnabled;
@@ -1736,6 +1742,16 @@ public partial class Main : Node3D
             if (ch is Node3D n && n.Name.ToString().StartsWith("region_") &&
                 n.GetNodeOrNull<Node3D>("osm_night_lights") is { } rnl)
                 rnl.Visible = on;
+    }
+
+    private void SetSignsVisible(bool on)
+    {
+        if (GetNodeOrNull<Node3D>("osm_signs") is { } rootS)
+            rootS.Visible = on;
+        foreach (Node ch in GetChildren())
+            if (ch is Node3D n && n.Name.ToString().StartsWith("region_") &&
+                n.GetNodeOrNull<Node3D>("osm_signs") is { } rs)
+                rs.Visible = on;
     }
 
     private void SetLabelsVisible(bool on)
@@ -2156,11 +2172,12 @@ public partial class Main : Node3D
         });
 
         int placed = 0;
+        if (!SignageBuilder.Enabled) return 0;
         Node owner = host ?? this;
-        var parent = owner.GetNodeOrNull<Node3D>("osm_labels");
+        var parent = owner.GetNodeOrNull<Node3D>("osm_signs");
         if (parent == null)
         {
-            parent = new Node3D { Name = "osm_labels" };
+            parent = new Node3D { Name = "osm_signs" };
             owner.AddChild(parent);
         }
         var addrPlates = new List<(Vector3 Pos, float YawRad, float Width, float Height)>();
@@ -5142,7 +5159,7 @@ public partial class Main : Node3D
         var sgSpecs = SignageBuilder.ExtractSigns(sgOsm, awGrid, awFrame, sgRoadIdx, 1500f);
         var sgHost = new Node3D();
         int sgBuilt = SignageBuilder.Build(sgOsm, awGrid, awFrame, sgRoadIdx, sgHost, true);
-        var sgContainer = sgHost.GetNodeOrNull<Node3D>("osm_labels/osm_signs");
+        var sgContainer = sgHost.GetNodeOrNull<Node3D>("osm_signs");
         CheckTag("Ф16.5: SignageBuilder вывески/доски/памятники/остановки + батчинг MultiMesh",
             (sgSpecs.Count == 4 && sgBuilt == 4 && sgContainer != null && sgContainer.GetChildCount() >= 6)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
@@ -5444,7 +5461,7 @@ public partial class Main : Node3D
         var sgWaySpecs = SignageBuilder.ExtractSigns(sgWayOsm, awGrid, awFrame, null, 1500f);
         var sgWayHost = new Node3D();
         int sgWayBuilt = SignageBuilder.Build(sgWayOsm, awGrid, awFrame, null, sgWayHost, false);
-        var sgPlateNode = sgWayHost.GetNodeOrNull<MultiMeshInstance3D>("osm_labels/osm_signs/sign_plates_BronzeGranite");
+        var sgPlateNode = sgWayHost.GetNodeOrNull<MultiMeshInstance3D>("osm_signs/sign_plates_BronzeGranite");
         CheckTag("v0.83: SignageBuilder way-мемориал, ForwardOffset и MaterialOverride",
             (sgWaySpecs.Count == 1 && sgWaySpecs[0].ForwardOffset > 0.4f &&
              sgWayBuilt == 1 && sgPlateNode?.MaterialOverride != null)
@@ -5479,7 +5496,7 @@ public partial class Main : Node3D
         var addrHost = new Node3D();
         var mainInst = new Main();
         int addrPlaced = mainInst.BuildAddressLabels(addrOsm, awGrid, awFrame, addrHost);
-        var addrPlatesNode = addrHost.GetNodeOrNull<MultiMeshInstance3D>("osm_labels/addr_plates");
+        var addrPlatesNode = addrHost.GetNodeOrNull<MultiMeshInstance3D>("osm_signs/addr_plates");
         CheckTag("v0.83.1: BuildAddressLabels ставит 600/600 табличек (сверх старого лимита 500)",
             (addrPlaced == 600 && addrPlatesNode?.Multimesh?.InstanceCount == 600)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
