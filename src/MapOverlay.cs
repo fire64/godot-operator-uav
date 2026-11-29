@@ -81,7 +81,7 @@ public sealed partial class MapOverlay : Control
 {
     public const string OsmUrl = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
     public const string SatUrl = TileFetcher.SatelliteUrl;
-    private const int MinZoom = 4, MaxZoom = 13;
+    public const int MinZoom = 4, MaxZoom = 16;
 
     private readonly string[] _tokens;
     private readonly string _cacheDir;
@@ -139,7 +139,7 @@ public sealed partial class MapOverlay : Control
         var help = new Label
         {
             Position = new Vector2(12, 30),
-            Text = "Ф16.2: клик — новый центр сцены · тянуть — панорама · колесо — зум (z4–z13)"
+            Text = "Ф16.2: клик — новый центр сцены · тянуть — панорама · колесо — зум (z4–z16)"
         };
         AddChild(help);
 

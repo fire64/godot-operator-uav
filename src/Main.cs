@@ -100,6 +100,8 @@ public partial class Main : Node3D
     private bool _grassVisible = true;
     private bool _labelsVisible = true;
     private Label _compassLabel;
+    private Label _coordsLabel;
+    private MiniMap _miniMap;
     private readonly List<FlightSearch.SearchEntry> _searchIndex = new();
     private PanelContainer _searchPanel;
     private LineEdit _searchInput;
@@ -142,6 +144,7 @@ public partial class Main : Node3D
 
     public override async void _Ready()
     {
+        ProcessMode = ProcessModeEnum.Always;
         var sw = Stopwatch.StartNew();
         try
         {
@@ -1174,14 +1177,31 @@ public partial class Main : Node3D
         hud.AddChild(_status);
         hud.AddChild(_info);
         hud.AddChild(_hint);
-        _compassLabel = MakeLabel(20, new Vector2(0, 12));
+        if (_fly)
+        {
+            _miniMap = new MiniMap(_cacheDirRef, LoadTokens());
+            hud.AddChild(_miniMap);
+        }
+        _compassLabel = MakeLabel(18, new Vector2(0, 178));
         _compassLabel.AnchorLeft = 1f;
         _compassLabel.AnchorRight = 1f;
-        _compassLabel.OffsetLeft = -180f;
+        _compassLabel.OffsetLeft = -184f;
         _compassLabel.OffsetRight = -16f;
-        _compassLabel.HorizontalAlignment = HorizontalAlignment.Right;
+        _compassLabel.OffsetTop = 178f;
+        _compassLabel.HorizontalAlignment = HorizontalAlignment.Center;
         _compassLabel.Visible = _fly;
         hud.AddChild(_compassLabel);
+
+        _coordsLabel = MakeLabel(14, new Vector2(0, 202));
+        _coordsLabel.AnchorLeft = 1f;
+        _coordsLabel.AnchorRight = 1f;
+        _coordsLabel.OffsetLeft = -184f;
+        _coordsLabel.OffsetRight = -16f;
+        _coordsLabel.OffsetTop = 202f;
+        _coordsLabel.HorizontalAlignment = HorizontalAlignment.Center;
+        _coordsLabel.Visible = _fly;
+        hud.AddChild(_coordsLabel);
+
         if (_fly)
         {
             var btnSet = new Button
@@ -1191,10 +1211,10 @@ public partial class Main : Node3D
             };
             btnSet.AnchorLeft = 1f;
             btnSet.AnchorRight = 1f;
-            btnSet.OffsetLeft = -160f;
+            btnSet.OffsetLeft = -176f;
             btnSet.OffsetRight = -16f;
-            btnSet.OffsetTop = 44f;
-            btnSet.OffsetBottom = 72f;
+            btnSet.OffsetTop = 228f;
+            btnSet.OffsetBottom = 256f;
             btnSet.Pressed += ToggleSettingsMenu;
             hud.AddChild(btnSet);
         }
@@ -1335,6 +1355,9 @@ public partial class Main : Node3D
         {
             _mapOverlay.Visible = false;
             if (_info != null) _info.Visible = _infoWasVisible;
+            if (_miniMap != null) _miniMap.Visible = _fly;
+            if (_compassLabel != null) _compassLabel.Visible = _fly;
+            if (_coordsLabel != null) _coordsLabel.Visible = _fly;
             GetTree().Paused = false;
             if (_fly) Input.MouseMode = Input.MouseModeEnum.Captured;
             return;
@@ -1351,6 +1374,9 @@ public partial class Main : Node3D
         _infoWasVisible = _info?.Visible ?? false;
         if (_info != null) _info.Visible = false;
         if (_crosshair != null) _crosshair.Visible = false;
+        if (_miniMap != null) _miniMap.Visible = false;
+        if (_compassLabel != null) _compassLabel.Visible = false;
+        if (_coordsLabel != null) _coordsLabel.Visible = false;
         _mapOverlay.Visible = true;
         if (_fly) GetTree().Paused = true; // в автоматизации (FLY=0) пауза не нужна
         Input.MouseMode = Input.MouseModeEnum.Visible;
@@ -1719,7 +1745,7 @@ public partial class Main : Node3D
     /// <summary>Живой HUD полёта: скорость, высота над рельефом, гео-координаты камеры.</summary>
     public override void _Process(double delta)
     {
-        if (!_fly || _gridRef == null || _camera == null)
+        if (!_fly || _gridRef == null || _camera == null || GetTree().Paused)
             return;
 
         bool captured = Input.MouseMode == Input.MouseModeEnum.Captured;
@@ -1794,10 +1820,11 @@ public partial class Main : Node3D
                 : $" · тайлов: {_streamer.LoadedCount}";
         }
         double fpsNow = Engine.GetFramesPerSecond();
+        string coordStr = $"{Math.Abs(lat):F4}°{(lat >= 0 ? "N" : "S")} {Math.Abs(lon):F4}°{(lon >= 0 ? "E" : "W")}";
+        if (_coordsLabel != null) _coordsLabel.Text = coordStr;
+        if (_miniMap != null) _miniMap.UpdatePose(lat, lon, -_camera.GlobalTransform.Basis.Z);
         SetStatus($"{fpsNow:F0} FPS · {modeTag}скорость {((FreeFlyCamera)_camera).Speed:F0} м/с · " +
-                  $"высота над рельефом {alt:F0} м · " +
-                  $"{Math.Abs(lat):F3}°{(lat >= 0 ? "N" : "S")} " +
-                  $"{Math.Abs(lon):F3}°{(lon >= 0 ? "E" : "W")}{streamTag}");
+                  $"высота {alt:F0} м{streamTag}");
     }
 
     /// <summary>v0.68: перестройка слоя травы под камерой (фикс «трава
@@ -5245,6 +5272,14 @@ public partial class Main : Node3D
             (savedOk && !rsLoaded.StreamingEnabled && !rsLoaded.GrassEnabled &&
              rsLoaded.GrassBudget == 5000 && !rsLoaded.LabelsEnabled &&
              rsLoaded.Weather == "rain" && rsLoaded.SkyMode == "volumetric")
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // UI/Map (v0.80): зум до z16 + roundtrip координат z16
+        var (z16x, z16y) = MapMath.LatLonToPx(16, 46.715, 38.285);
+        var (r16lat, r16lon) = MapMath.PxToLatLon(16, z16x, z16y);
+        CheckTag("UI/Map: MaxZoom == 16 и точность LatLonToPx на z16",
+            (MapOverlay.MaxZoom == 16 &&
+             Math.Abs(r16lat - 46.715) < 1e-5 && Math.Abs(r16lon - 38.285) < 1e-5)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         return fails;
