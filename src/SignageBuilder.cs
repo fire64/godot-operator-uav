@@ -96,7 +96,8 @@ public static class SignageBuilder
 
     internal static List<SignSpec> ExtractSigns(OsmData osm, TerrainData grid,
         OsmGeoFrame frame, OsmMeshBuilder.RoadSpatialIndex roadIdx,
-        float extent, int maxCount = -1, Dictionary<long, List<string>> stopRoutes = null)
+        float extent, int maxCount = -1, Dictionary<long, List<string>> stopRoutes = null,
+        Dictionary<long, (float YawRad, bool IsStela)> monumentAnchors = null)
     {
         var list = new List<SignSpec>();
         if (osm == null || grid == null) return list;
@@ -118,16 +119,29 @@ public static class SignageBuilder
             float fwdOff;
             string prefix = "";
 
+            bool isStela = false;
             if (t.GetValueOrDefault("historic") is string hist &&
                 (hist == "memorial" || hist == "monument"))
             {
                 bool plaque = t.GetValueOrDefault("memorial") == "plaque";
+                (float YawRad, bool IsStela) mAnc = default;
+                bool hasAnchor = monumentAnchors != null && monumentAnchors.TryGetValue(osmId, out mAnc);
+                isStela = !plaque && (!hasAnchor ? t.GetValueOrDefault("memorial") is not ("bust" or "statue") : mAnc.IsStela);
                 kind = plaque ? SignKind.MemorialPlaque : SignKind.MonumentPlate;
                 style = SignStyle.BronzeGranite;
-                baseY = plaque ? 1.85f : 1.10f;
-                height = plaque ? 0.62f : 0.48f;
-                // Выносим табличку/надпись на переднюю грань постамента или стелы
-                fwdOff = plaque ? 0.35f : 0.56f;
+                if (isStela)
+                {
+                    // Передняя ступень постамента memorial_stela.obj: Y=[0.35..0.70], Z=-1.17
+                    baseY = 0.54f;
+                    height = 0.32f;
+                    fwdOff = 1.20f;
+                }
+                else
+                {
+                    baseY = plaque ? 1.85f : 1.05f;
+                    height = plaque ? 0.62f : 0.40f;
+                    fwdOff = plaque ? 0.35f : 0.54f;
+                }
             }
             else if (wayPoly)
             {
@@ -198,14 +212,18 @@ public static class SignageBuilder
             if (!seen.Add(dedup)) return;
 
             float yaw = 0f;
-            if (roadIdx != null)
+            if (monumentAnchors != null && monumentAnchors.TryGetValue(osmId, out var anc))
+                yaw = anc.YawRad;
+            else if (roadIdx != null)
             {
                 var hit = roadIdx.FindNearest(wx, wz, 48f);
                 if (hit.Found && hit.ToRoad.LengthSquared() > 1e-6f)
                     yaw = MathF.Atan2(hit.ToRoad.X, hit.ToRoad.Y);
             }
 
-            float width = Math.Clamp(0.85f + text.Length * 0.085f, 1.25f, 3.8f);
+            float width = isStela
+                ? Math.Clamp(1.05f + text.Length * 0.032f, 1.30f, 2.05f)
+                : Math.Clamp(0.85f + text.Length * 0.085f, 1.25f, 3.8f);
             float gy = grid.SampleClamped(wx, wz);
             list.Add(new SignSpec(kind, style, text,
                 new Vector3(wx, gy + baseY, wz), yaw, width, height, fwdOff));
@@ -273,11 +291,12 @@ public static class SignageBuilder
 
     internal static int Build(OsmData osm, TerrainData grid, OsmGeoFrame frame,
         OsmMeshBuilder.RoadSpatialIndex roadIdx, Node host, bool night,
-        Dictionary<long, List<string>> stopRoutes = null)
+        Dictionary<long, List<string>> stopRoutes = null,
+        Dictionary<long, (float YawRad, bool IsStela)> monumentAnchors = null)
     {
         if (!Enabled || osm == null || grid == null || host == null) return 0;
         float extent = grid.StepX * (grid.W - 1);
-        var signs = ExtractSigns(osm, grid, frame, roadIdx, extent, -1, stopRoutes);
+        var signs = ExtractSigns(osm, grid, frame, roadIdx, extent, -1, stopRoutes, monumentAnchors);
         if (signs.Count == 0) return 0;
 
         var labelsRoot = host.GetNodeOrNull<Node3D>("osm_labels");
@@ -309,19 +328,20 @@ public static class SignageBuilder
                     ? new Color(0.94f, 0.94f, 0.96f)    // светлый текст на постаменте
                     : new Color(0.94f, 0.80f, 0.42f),   // золотистый текст на граните
             };
+            float pxSz = s.Kind == SignKind.MonumentPlate ? 0.0044f : 0.0085f;
             container.AddChild(new Label3D
             {
                 Text = s.Text,
                 Position = platePos + fwd * 0.038f,
                 Rotation = new Vector3(0f, s.YawRad, 0f),
-                PixelSize = 0.0085f,
+                PixelSize = pxSz,
                 FontSize = 36,
                 OutlineSize = 0,
                 Modulate = textCol,
-                Width = s.Width / 0.0085f * 0.92f,
+                Width = s.Width / pxSz * 0.90f,
                 AutowrapMode = TextServer.AutowrapMode.WordSmart,
                 DoubleSided = true,
-                VisibilityRangeEnd = 220f,
+                VisibilityRangeEnd = 240f,
                 VisibilityRangeEndMargin = 20f,
             });
         }
@@ -335,6 +355,8 @@ public static class SignageBuilder
                 Mesh = mesh,
                 InstanceCount = kv.Value.Count,
             };
+            Vector3 minP = new(float.MaxValue, float.MaxValue, float.MaxValue);
+            Vector3 maxP = new(float.MinValue, float.MinValue, float.MinValue);
             for (int i = 0; i < kv.Value.Count; i++)
             {
                 var (s, platePos) = kv.Value[i];
@@ -342,6 +364,8 @@ public static class SignageBuilder
                     .Scaled(new Vector3(s.Width, s.Height, 1f))
                     .Rotated(Vector3.Up, s.YawRad);
                 mm.SetInstanceTransform(i, new Transform3D(basis, platePos));
+                minP = minP.Min(platePos);
+                maxP = maxP.Max(platePos);
             }
             container.AddChild(new MultiMeshInstance3D
             {
@@ -349,7 +373,7 @@ public static class SignageBuilder
                 Multimesh = mm,
                 MaterialOverride = mat,
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                VisibilityRangeEnd = 220f,
+                CustomAabb = new Aabb(minP - new Vector3(6, 6, 6), (maxP - minP) + new Vector3(12, 12, 12)),
             });
         }
 
@@ -370,6 +394,8 @@ public static class SignageBuilder
             Mesh = mesh,
             InstanceCount = plates.Count,
         };
+        Vector3 minP = new(float.MaxValue, float.MaxValue, float.MaxValue);
+        Vector3 maxP = new(float.MinValue, float.MinValue, float.MinValue);
         for (int i = 0; i < plates.Count; i++)
         {
             var p = plates[i];
@@ -377,6 +403,8 @@ public static class SignageBuilder
                 .Scaled(new Vector3(p.Width, p.Height, 1f))
                 .Rotated(Vector3.Up, p.YawRad);
             mm.SetInstanceTransform(i, new Transform3D(basis, p.Pos));
+            minP = minP.Min(p.Pos);
+            maxP = maxP.Max(p.Pos);
         }
         labelsParent.AddChild(new MultiMeshInstance3D
         {
@@ -384,7 +412,7 @@ public static class SignageBuilder
             Multimesh = mm,
             MaterialOverride = mat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            VisibilityRangeEnd = 240f,
+            CustomAabb = new Aabb(minP - new Vector3(8, 8, 8), (maxP - minP) + new Vector3(16, 16, 16)),
         });
     }
 }

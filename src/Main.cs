@@ -563,7 +563,7 @@ public partial class Main : Node3D
             {
                 var lc = BuildOsmLabels(osm, grid, frame, _pick && _fly ? _picks : null, labelVerts, initParent);
                 int addrCount = BuildAddressLabels(osm, grid, frame, initParent);
-                int signCount = SignageBuilder.Build(osm, grid, frame, osmMeshes?.RoadIndex, initParent, Night, osmMeshes?.Transit?.StopRoutes);
+                int signCount = SignageBuilder.Build(osm, grid, frame, osmMeshes?.RoadIndex, initParent, Night, osmMeshes?.Transit?.StopRoutes, osmMeshes?.MonumentAnchors);
                 labelCount = lc.Place + lc.Poi + lc.Street + addrCount;
                 GD.Print($"[9] подписи: place {lc.Place} + POI {lc.Poi} + " +
                          $"улиц {lc.Street} + адресных {addrCount} + вывесок {signCount} " +
@@ -2219,15 +2219,17 @@ public partial class Main : Node3D
             string street = w.Tags.GetValueOrDefault("addr:street", "");
             string addrText = string.IsNullOrWhiteSpace(street) ? hn : $"{hn}, {street}";
             if (addrText.Length > 36) addrText = addrText[..35] + "…";
-            float wantW = Math.Clamp(0.65f + addrText.Length * 0.145f, 1.0f, 4.4f);
-            float plateW = MathF.Min(wantW, MathF.Max(1.0f, edgeLen * 0.86f));
-            float plateH = 0.50f;
-            float pixSize = 0.0085f * (plateW < wantW ? plateW / wantW : 1f);
+            float wantW = Math.Clamp(0.80f + addrText.Length * 0.165f, 1.2f, 4.8f);
+            float plateW = MathF.Min(wantW, MathF.Max(1.1f, edgeLen * 0.86f));
+            float plateH = 0.56f;
+            float pixSize = 0.0105f * (plateW < wantW ? plateW / wantW : 1f);
 
             var (x, z) = frame.ToWorld(pos[0], pos[1]);
-            float y = grid.SampleClamped(x, z) + 2.55f;
+            float y = grid.SampleClamped(x, z) + 2.75f;
             var fwdA = new Vector3(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
-            Vector3 platePos = new Vector3(x, y, z) + fwdA * 0.06f;
+            var rightA = new Vector3(fwdA.Z, 0f, -fwdA.X);
+            float sideShift = edgeLen >= 8.0f ? MathF.Min(2.4f, (edgeLen - plateW) * 0.35f) : 0f;
+            Vector3 platePos = new Vector3(x, y, z) + fwdA * 0.08f + rightA * sideShift;
 
             var lb = new Label3D
             {
@@ -5478,6 +5480,11 @@ public partial class Main : Node3D
         CheckTag("v0.83.1: BuildAddressLabels ставит 600/600 табличек (сверх старого лимита 500)",
             (addrPlaced == 600 && addrPlatesNode?.Multimesh?.InstanceCount == 600)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        CheckTag("v0.84: addr_plates без VisibilityRangeEnd и с CustomAabb (не исчезает при отдалении)",
+            (addrPlatesNode != null && addrPlatesNode.VisibilityRangeEnd <= 0.01f &&
+             addrPlatesNode.CustomAabb.Size.X > 10f)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         addrHost.Free();
         mainInst.Free();
 
@@ -5717,7 +5724,7 @@ public partial class Main : Node3D
                         {
                             BuildOsmLabels(tileOsm, tileGrid, tileFrame, tilePicks, tileLabelVerts, root);
                             BuildAddressLabels(tileOsm, tileGrid, tileFrame, root);
-                            SignageBuilder.Build(tileOsm, tileGrid, tileFrame, tileMeshes?.RoadIndex, root, Night, tileMeshes?.Transit?.StopRoutes);
+                            SignageBuilder.Build(tileOsm, tileGrid, tileFrame, tileMeshes?.RoadIndex, root, Night, tileMeshes?.Transit?.StopRoutes, tileMeshes?.MonumentAnchors);
                         }
                         catch (Exception lex)
                         {
@@ -5968,7 +5975,7 @@ public partial class Main : Node3D
                         {
                             BuildOsmLabels(tileOsm, tileGrid, tileFrame, tilePicks, tileLabelVerts, root);
                             BuildAddressLabels(tileOsm, tileGrid, tileFrame, root);
-                            SignageBuilder.Build(tileOsm, tileGrid, tileFrame, tileMeshes?.RoadIndex, root, Night, tileMeshes?.Transit?.StopRoutes);
+                            SignageBuilder.Build(tileOsm, tileGrid, tileFrame, tileMeshes?.RoadIndex, root, Night, tileMeshes?.Transit?.StopRoutes, tileMeshes?.MonumentAnchors);
                         }
                         catch (Exception lex)
                         {

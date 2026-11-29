@@ -71,6 +71,7 @@ public static class OsmMeshBuilder
         public List<Vector3> LampHeads = new();   // головки фонарей (Ф5.3)
         public List<Vector3> ChimneyTops = new(); // верха труб (v0.36: дым)
         internal List<Vector2> DoorPositions = new();
+        internal Dictionary<long, (float YawRad, bool IsStela)> MonumentAnchors = new();
         // Ф15.2: маршруты трафика и динамические ориентиры
         public List<LivingCity.TrafficPath> TrafficPaths = new();
         public List<LivingCity.TrafficPath> PedPaths = new();
@@ -3355,6 +3356,9 @@ void fragment() {
             ? "buildingwall/curtain_wall"
             : "buildingwall/" + spec.WallMatKey;
         bool shopfront = !windowless && IsShopfrontBuilding(tags);
+        // v0.22/v0.84: дверь ставим ДО AddRingWalls, чтобы окна знали её координаты и не пересекались.
+        if (height > 2.4f)
+            AddDoor(acc, outer, baseY + mhLocal, center, topY);
         AddRingWalls(outer, bottoms, topY, center, spec.WallColor, acc,
             hole: false, wallMat: wallMat,
             spec: (windowless || curtainWall || budgetCurtain) ? null : spec, floorH: floorH,
@@ -3369,10 +3373,6 @@ void fragment() {
                 AddRingWalls(h, hb, topY, PolyMath.Centroid(h),
                     spec.WallColor, acc, hole: true, wallMat: wallMat);
             }
-
-        // v0.22: дверь на самом длинном крае (высотные башни — тоже).
-        if (height > 2.4f)
-            AddDoor(acc, outer, baseY + mhLocal, center, topY);
 
         // Кровля: формы roof:shape на простых кольцах без дырок.
         // v0.58.0: требование «строго выпуклый 4-угольник, ≥ 40 м²»
@@ -3804,7 +3804,7 @@ void fragment() {
         {
             Vector2 rel = d - p0;
             float proj = rel.Dot(dir);
-            if (proj < -0.65f || proj > len + 0.65f) continue;
+            if (proj < -0.90f || proj > len + 0.90f) continue;
             float perp = MathF.Abs(rel.X * dir.Y - rel.Y * dir.X);
             if (perp < 0.95f) return true;
         }
@@ -3960,6 +3960,7 @@ void fragment() {
                 var c1 = a0 + dir * (t + w);
                 var e0 = c0 - dir * 0.11f;
                 var e1 = c1 + dir * 0.11f;
+                if (y0 - 0.17f < bottomY + 3.0f && IsNearDoor(e0, e1, doors)) continue;
                 AddStrip(acc, e0, e1, y0 - 0.17f, y0 - 0.10f, n, 0.095f,
                     sillCol);
             }
@@ -3975,6 +3976,7 @@ void fragment() {
                 if (t + w > L - 0.3f) continue;
                 var c0 = a0 + dir * t;
                 var c1 = a0 + dir * (t + w);
+                if (y0 - 0.09f < bottomY + 3.0f && IsNearDoor(c0, c1, doors)) continue;
                 acc.SetMaterial(
                     Hash01(wseed + r * 61 + k * 131, 17) < 0.35f
                         ? "buildingwindow/glass_lit"
@@ -4038,6 +4040,7 @@ void fragment() {
             WindowFrameCol);
         acc.SetMaterial("buildingwall/wood");
         AddStrip(acc, c0, c1, gy, y1, outN, 0.02f, new Color(0.30f, 0.24f, 0.20f));
+        _curDoorPositions?.Add(new Vector2((c0.X + c1.X) * 0.5f, (c0.Z + c1.Z) * 0.5f));
     }
 
     /// <summary>v0.38: «народная застройка» — жилые дома без OSM-тегов
@@ -10075,10 +10078,15 @@ void fragment() {
             string memModel =
                 tags.GetValueOrDefault("memorial") is "bust" or "statue"
                 ? "landmark/statue" : "landmark/memorial_stela";
+            float yawFront = toRoad.LengthSquared() > 1e-6f
+                ? MathF.Atan2(toRoad.X, toRoad.Y)
+                : Hash01(id, 24) * MathF.Tau;
+            res.MonumentAnchors[id] = (yawFront, memModel == "landmark/memorial_stela");
             if (ObjLoader.Get(memModel) != null)
             {
+                // Модель memorial_stela/statue смотрит лицом в -Z -> поворачиваем на yawFront + PI, чтобы -Z смотрел на дорогу
                 var tST = Transform3D.Identity
-                    .Rotated(Vector3.Up, Hash01(id, 24) * MathF.Tau)
+                    .Rotated(Vector3.Up, yawFront + MathF.PI)
                     .Translated(new Vector3(x, gy, z));
                 EmitObj(barAcc, memModel, tST);
             }
