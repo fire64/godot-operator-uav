@@ -2189,7 +2189,7 @@ public partial class Main : Node3D
                         edgeLen = MathF.Sqrt((b.Item1 - a.Item1) * (b.Item1 - a.Item1) + (b.Item2 - a.Item2) * (b.Item2 - a.Item2));
                         if (edgeLen >= 2.5f)
                         {
-                            pos = new[] { (p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5 };
+                            pos = new[] { p1[0], p1[1] };
                             (yaw, _) = EdgeYaw(p0, p1, g, frame);
                         }
                     }
@@ -2219,17 +2219,18 @@ public partial class Main : Node3D
             string street = w.Tags.GetValueOrDefault("addr:street", "");
             string addrText = string.IsNullOrWhiteSpace(street) ? hn : $"{hn}, {street}";
             if (addrText.Length > 36) addrText = addrText[..35] + "…";
-            float wantW = Math.Clamp(0.80f + addrText.Length * 0.165f, 1.2f, 4.8f);
-            float plateW = MathF.Min(wantW, MathF.Max(1.1f, edgeLen * 0.86f));
-            float plateH = 0.56f;
-            float pixSize = 0.0105f * (plateW < wantW ? plateW / wantW : 1f);
+            float wantW = Math.Clamp(0.95f + addrText.Length * 0.165f, 1.4f, 5.2f);
+            float plateW = MathF.Min(wantW, MathF.Max(1.1f, edgeLen * 0.88f));
+            float plateH = 0.44f;
+            // Уменьшенный шрифт (0.0070), гарантированно помещается с отступами внутри синей таблички
+            float maxPixByW = (plateW * 0.86f) / MathF.Max(addrText.Length * 21.5f, 1f);
+            float pixSize = MathF.Min(0.0070f, maxPixByW);
 
             var (x, z) = frame.ToWorld(pos[0], pos[1]);
-            float y = grid.SampleClamped(x, z) + 2.75f;
+            // Высота 2.95 м — строго выше двери (<=2.60 м) и окон 1-го этажа (<=2.50 м), по центру над входом
+            float y = grid.SampleClamped(x, z) + 2.95f;
             var fwdA = new Vector3(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
-            var rightA = new Vector3(fwdA.Z, 0f, -fwdA.X);
-            float sideShift = edgeLen >= 8.0f ? MathF.Min(2.4f, (edgeLen - plateW) * 0.35f) : 0f;
-            Vector3 platePos = new Vector3(x, y, z) + fwdA * 0.08f + rightA * sideShift;
+            Vector3 platePos = new Vector3(x, y, z) + fwdA * 0.08f;
 
             var lb = new Label3D
             {
@@ -2240,6 +2241,8 @@ public partial class Main : Node3D
                 FontSize = 36,
                 OutlineSize = 0,
                 Modulate = Colors.White,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
                 Billboard = BaseMaterial3D.BillboardModeEnum.Disabled,
                 DoubleSided = true,
             };

@@ -328,7 +328,7 @@ public static class SignageBuilder
                     ? new Color(0.94f, 0.94f, 0.96f)    // светлый текст на постаменте
                     : new Color(0.94f, 0.80f, 0.42f),   // золотистый текст на граните
             };
-            float pxSz = s.Kind == SignKind.MonumentPlate ? 0.0044f : 0.0085f;
+            float pxSz = s.Kind == SignKind.MonumentPlate ? 0.0044f : MathF.Min(0.0068f, (s.Width * 0.86f) / MathF.Max(s.Text.Length * 21.5f, 1f));
             container.AddChild(new Label3D
             {
                 Text = s.Text,
