@@ -63,6 +63,13 @@
 
 ## Журнал
 
+### 2026-11-29 — Gemini Neon — v0.85.1 (`OsmMeshBuilder` + `Main`)
+
+- **Дедупликация внешних контуров (`GOR_DEDUP_PARTS=1` по умолчанию)**:
+  - `BuildCore`: поддержаны `relation` outline и `relation` part в `type=building` (фикс Останкинской башни `rel 21547934` / `rel 3440930`), outline скрывается только при наличии хотя бы одного `part`.
+  - `DeduplicatePartedBuildings`: геометрическое покрытие `>= 45%` наземными (`MinHeight <= 0.5 м`) `building:part` удаляет лишний внешний контур без `type=building`, не затрагивая здания с одними верхними `part` или мелкими пристроями.
+- **Тесты**: `dotnet build` (0 ошибок) + `GOR_SELFTEST=1` (все проверки пройдены).
+
 ### 2026-11-29 — Gemini Neon — v0.85.0 (`BuildingSpec` + `OsmMeshBuilder`)
 
 - **Исправление критического бага рендера `building:part` (50.455622, 30.521862)**:

@@ -458,7 +458,7 @@ public partial class Main : Node3D
             // v0.57.2 (GOR_DEDUP_PARTS=1): дедуп детализированных корпусов —
             // грубый building поверх building:part удаляется до построения
             // мешей (порт логики Unity-рендера пользователя).
-            if (EnvD("GOR_DEDUP_PARTS", 0) == 1)
+            if (EnvD("GOR_DEDUP_PARTS", 1) == 1)
             {
                 var (ddWays, ddRels) = OsmMeshBuilder.DeduplicatePartedBuildings(osm);
                 GD.Print($"[dedup] корпусов-дублей поверх building:part " +
@@ -5574,6 +5574,85 @@ public partial class Main : Node3D
                 (edW == 0 && elevOsm.Ways.Count == 2)
                     ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         }
+        // v0.85.1: Останкинская башня — type=building с relation-outline (3440930) скрывает внешний контур,
+        // а part-члены строятся; при отсутствии parts outline не скрывается.
+        {
+            var ostOsm = new OsmData
+            {
+                Ways = new List<OsmWay>
+                {
+                    new() { Id = 1001, NodeIds = new long[] { 1, 2, 3, 4, 1 }, Geometry = new[] {
+                        new[] { 55.8195, 37.6115 }, new[] { 55.8195, 37.6119 },
+                        new[] { 55.8199, 37.6119 }, new[] { 55.8199, 37.6115 },
+                        new[] { 55.8195, 37.6115 } } },
+                    new() { Id = 1002, NodeIds = new long[] { 5, 6, 7, 8, 5 }, Geometry = new[] {
+                        new[] { 55.8196, 37.6116 }, new[] { 55.8196, 37.6118 },
+                        new[] { 55.8198, 37.6118 }, new[] { 55.8198, 37.6116 },
+                        new[] { 55.8196, 37.6116 } },
+                        Tags = new() { ["building:part"] = "yes", ["height"] = "420", ["min_height"] = "385" } },
+                },
+                Relations = new List<OsmRelation>
+                {
+                    new() { Id = 3440930, Tags = new() { ["type"] = "multipolygon", ["building"] = "tower", ["height"] = "540" },
+                        Members = new() { new() { Type = "way", Ref = 1001, Role = "outer" } } },
+                    new() { Id = 21547934, Tags = new() { ["type"] = "building" },
+                        Members = new() {
+                            new() { Type = "relation", Ref = 3440930, Role = "outline" },
+                            new() { Type = "way", Ref = 1002, Role = "part" },
+                        } },
+                }
+            };
+            var (odW, odR) = OsmMeshBuilder.DeduplicatePartedBuildings(ostOsm);
+            var ostFrame = new OsmGeoFrame { West = 37.605, North = 55.825, Scale = Math.Cos(55.8197 * Math.PI / 180.0) };
+            var ostGrid = new TerrainData { W = 26, H = 26, StepX = 60f, StepZ = 60f, Heights = new float[26 * 26] };
+            var ostRes = OsmMeshBuilder.Build(ostOsm, ostGrid, ostFrame);
+            CheckTag("v0.85.1: Останкинская башня (relation outline скрыт, part 1002 построен, outline сохранён для адресов)",
+                (odW == 0 && odR == 0 && ostRes.BuildingCount == 1 && ostOsm.Relations.Any(r => r.Id == 3440930))
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
+        // v0.85.1: геометрический дедуп — наземные parts >= 45% площади удаляют внешний контур без type=building,
+        // а одиночный приподнятый part или малый пристрой (<45%) НЕ удаляют базовый building.
+        {
+            var covOsm = new OsmData
+            {
+                Ways = new List<OsmWay>
+                {
+                    // Внешний контур 20x20 м, покрытый двумя наземными частями (20x10 + 20x10)
+                    new() { Id = 2001, NodeIds = new long[] { 1, 2, 3, 4, 1 }, Geometry = new[] {
+                        new[] { 50.4550, 30.5210 }, new[] { 50.4550, 30.5213 },
+                        new[] { 50.4552, 30.5213 }, new[] { 50.4552, 30.5210 },
+                        new[] { 50.4550, 30.5210 } },
+                        Tags = new() { ["building"] = "yes" } },
+                    new() { Id = 2002, NodeIds = new long[] { 10, 11, 12, 13, 10 }, Geometry = new[] {
+                        new[] { 50.4550, 30.5210 }, new[] { 50.4550, 30.52115 },
+                        new[] { 50.4552, 30.52115 }, new[] { 50.4552, 30.5210 },
+                        new[] { 50.4550, 30.5210 } },
+                        Tags = new() { ["building:part"] = "yes", ["height"] = "12" } },
+                    new() { Id = 2003, NodeIds = new long[] { 14, 15, 16, 17, 14 }, Geometry = new[] {
+                        new[] { 50.4550, 30.52115 }, new[] { 50.4550, 30.5213 },
+                        new[] { 50.4552, 30.5213 }, new[] { 50.4552, 30.52115 },
+                        new[] { 50.4550, 30.52115 } },
+                        Tags = new() { ["building:part"] = "yes", ["height"] = "24" } },
+                    // Отдельная церковь с одним приподнятым барабаном (min_height=20) — базовый building должен остаться!
+                    new() { Id = 2004, NodeIds = new long[] { 20, 21, 22, 23, 20 }, Geometry = new[] {
+                        new[] { 50.4560, 30.5210 }, new[] { 50.4560, 30.5213 },
+                        new[] { 50.4562, 30.5213 }, new[] { 50.4562, 30.5210 },
+                        new[] { 50.4560, 30.5210 } },
+                        Tags = new() { ["building"] = "church" } },
+                    new() { Id = 2005, NodeIds = new long[] { 24, 25, 26, 27, 24 }, Geometry = new[] {
+                        new[] { 50.45605, 30.52105 }, new[] { 50.45605, 30.52125 },
+                        new[] { 50.45615, 30.52125 }, new[] { 50.45615, 30.52105 },
+                        new[] { 50.45605, 30.52105 } },
+                        Tags = new() { ["building:part"] = "yes", ["min_height"] = "20", ["height"] = "32" } },
+                }
+            };
+            var (cw, cr) = OsmMeshBuilder.DeduplicatePartedBuildings(covOsm);
+            CheckTag("v0.85.1: геом. дедуп удаляет внешний контур 2001 (>=45% наземных parts) и сохраняет 2004 (только верхний part)",
+                (cw == 1 && cr == 0 &&
+                 covOsm.Ways.All(w => w.Id != 2001) &&
+                 covOsm.Ways.Any(w => w.Id == 2004))
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
         addrHost.Free();
         mainInst.Free();
 
@@ -5752,7 +5831,7 @@ public partial class Main : Node3D
                 OsmData tileOsm = await Task.Run(() => OsmLoader.LoadAsync(
                     osmBbox, osmCacheDir, _osmSrc, _overpassServersRef, _osmTimeout));
                 // v0.57.2: дедуп корпусов-дублей и в стриминговых тайлах
-                if (tileOsm != null && EnvD("GOR_DEDUP_PARTS", 0) == 1)
+                if (tileOsm != null && EnvD("GOR_DEDUP_PARTS", 1) == 1)
                 {
                     var (sdW, sdR) = await Task.Run(
                         () => OsmMeshBuilder.DeduplicatePartedBuildings(tileOsm));
@@ -6012,7 +6091,7 @@ public partial class Main : Node3D
                 // v0.57.2: дедуп корпусов-дублей и в стриминговых тайлах
                 // (main и его building:part обычно в одном тайле; межтайловые
                 // случаи не ловятся — известно).
-                if (tileOsm != null && EnvD("GOR_DEDUP_PARTS", 0) == 1)
+                if (tileOsm != null && EnvD("GOR_DEDUP_PARTS", 1) == 1)
                 {
                     var (sdW, sdR) = OsmMeshBuilder.DeduplicatePartedBuildings(tileOsm);
                     if (sdW + sdR > 0)

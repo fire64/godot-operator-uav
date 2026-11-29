@@ -1345,56 +1345,131 @@ void fragment() {
         static bool IsBuilding(Dictionary<string, string> t) =>
             t != null && t.TryGetValue("building", out string b) && b != "no";
 
-        // Оже-защита: way-члены type=building отношений (outline и part)
+        // Защита членов type=building отношений (way и relation — их outline скрывает BuildCore при наличии parts,
+        // сохраняя объект в OsmData для адресных табличек и пикера)
         var outlineIds = new HashSet<long>();
+        var outlineRelIds = new HashSet<long>();
         foreach (OsmRelation rel in osm.Relations)
         {
             if (rel.Tags == null ||
                 !rel.Tags.TryGetValue("type", out string rt) || rt != "building")
                 continue;
             foreach (OsmMember m in rel.Members ?? new List<OsmMember>())
+            {
                 if (m.Type == "way") outlineIds.Add(m.Ref);
+                else if (m.Type == "relation") outlineRelIds.Add(m.Ref);
+            }
         }
 
-        List<OsmWay> partWays = new();
+        // Предрасчёт геометрии только для наземных (MinHeight <= 0.5 м) building:part
+        static double PolyAreaDeg2(double[][] g)
+        {
+            if (g == null || g.Length < 3) return 0;
+            double s = 0;
+            for (int i = 0; i < g.Length; i++)
+            {
+                int j = (i + 1) % g.Length;
+                s += g[i][1] * g[j][0] - g[j][1] * g[i][0];
+            }
+            return Math.Abs(s) * 0.5;
+        }
+        static bool PointInGeoPoly(double lat, double lon, double[][] g)
+        {
+            bool inside = false;
+            for (int i = 0, j = g.Length - 1; i < g.Length; j = i++)
+            {
+                double yi = g[i][0], xi = g[i][1];
+                double yj = g[j][0], xj = g[j][1];
+                if (((yi > lat) != (yj > lat)) &&
+                    (lon < (xj - xi) * (lat - yi) / ((yj - yi) == 0 ? 1e-12 : (yj - yi)) + xi))
+                    inside = !inside;
+            }
+            return inside;
+        }
+
+        List<(OsmWay w, double area, double cLat, double cLon, bool ground)> partWays = new();
         foreach (OsmWay w in osm.Ways)
-            if (HasPart(w.Tags)) partWays.Add(w);
-        List<OsmRelation> partRels = new();
+        {
+            if (!HasPart(w.Tags)) continue;
+            bool ground = BuildingSpec.Parse(w.Tags, Colors.White).MinHeight <= 0.5f;
+            double area = 0, cLat = 0, cLon = 0;
+            if (w.Geometry is { Length: >= 3 })
+            {
+                area = PolyAreaDeg2(w.Geometry);
+                int n = w.Geometry.Length;
+                for (int i = 0; i < n; i++) { cLat += w.Geometry[i][0]; cLon += w.Geometry[i][1]; }
+                cLat /= n; cLon /= n;
+            }
+            partWays.Add((w, area, cLat, cLon, ground));
+        }
+        List<(OsmRelation r, bool ground)> partRels = new();
         foreach (OsmRelation r in osm.Relations)
-            if (HasPart(r.Tags)) partRels.Add(r);
+        {
+            if (!HasPart(r.Tags)) continue;
+            bool ground = BuildingSpec.Parse(r.Tags, Colors.White).MinHeight <= 0.5f;
+            partRels.Add((r, ground));
+        }
         if (partWays.Count == 0 && partRels.Count == 0) return (0, 0);
 
         var dropWays = new List<OsmWay>();
         foreach (OsmWay w in osm.Ways)
         {
-            if (w.NodeIds is not { Length: > 0 } || outlineIds.Contains(w.Id))
-                continue;
+            if (outlineIds.Contains(w.Id)) continue;
             if (!IsBuilding(w.Tags) || HasPart(w.Tags)) continue;
-            foreach (OsmWay p in partWays)
+            bool drop = false;
+            if (w.NodeIds is { Length: > 0 })
             {
-                if (p.NodeIds == null || p.NodeIds.Length != w.NodeIds.Length)
-                    continue;
-                // Не удаляем базовый корпус, если совпадающая по контуру часть приподнята (min_height > 0.5 м)
-                if (BuildingSpec.Parse(p.Tags, Colors.White).MinHeight > 0.5f)
-                    continue;
-                var mainNodes = new HashSet<long>(w.NodeIds);
-                bool all = true;
-                foreach (long id in p.NodeIds)
-                    if (!mainNodes.Contains(id)) { all = false; break; }
-                if (all) { dropWays.Add(w); break; }
+                HashSet<long> mainNodes = null;
+                foreach (var (p, _, _, _, ground) in partWays)
+                {
+                    if (!ground || p.NodeIds == null || p.NodeIds.Length != w.NodeIds.Length)
+                        continue;
+                    mainNodes ??= new HashSet<long>(w.NodeIds);
+                    bool all = true;
+                    foreach (long id in p.NodeIds)
+                        if (!mainNodes.Contains(id)) { all = false; break; }
+                    if (all) { drop = true; break; }
+                }
             }
+            if (!drop && w.Geometry is { Length: >= 3 })
+            {
+                double areaW = PolyAreaDeg2(w.Geometry);
+                if (areaW > 0)
+                {
+                    double minLat = double.MaxValue, maxLat = double.MinValue;
+                    double minLon = double.MaxValue, maxLon = double.MinValue;
+                    foreach (var pt in w.Geometry)
+                    {
+                        if (pt[0] < minLat) minLat = pt[0]; if (pt[0] > maxLat) maxLat = pt[0];
+                        if (pt[1] < minLon) minLon = pt[1]; if (pt[1] > maxLon) maxLon = pt[1];
+                    }
+                    double covered = 0;
+                    foreach (var (p, pArea, cLat, cLon, ground) in partWays)
+                    {
+                        if (!ground || pArea <= 0) continue;
+                        if (cLat < minLat || cLat > maxLat || cLon < minLon || cLon > maxLon) continue;
+                        if (PointInGeoPoly(cLat, cLon, w.Geometry))
+                            covered += pArea;
+                    }
+                    if (covered >= areaW * 0.45)
+                        drop = true;
+                }
+            }
+            if (drop) dropWays.Add(w);
         }
 
         var dropRels = new List<OsmRelation>();
         foreach (OsmRelation rel in osm.Relations)
         {
+            if (outlineRelIds.Contains(rel.Id)) continue;
             if (!IsBuilding(rel.Tags) || HasPart(rel.Tags)) continue;
             var mainIds = new HashSet<long>();
             foreach (OsmMember m in rel.Members ?? new List<OsmMember>())
                 if (m.Type == "way") mainIds.Add(m.Ref);
             if (mainIds.Count == 0) continue;
-            foreach (OsmRelation pr in partRels)
+            foreach (var (pr, ground) in partRels)
             {
+                if (!ground) continue;
                 bool hit = false;
                 foreach (OsmMember m in pr.Members ?? new List<OsmMember>())
                     if (m.Type == "way" && mainIds.Contains(m.Ref))
@@ -1464,21 +1539,44 @@ void fragment() {
         }
 
         // --- простые пути ---
-        // Отношения type=building (Simple 3D): outline не рендерим как
-        // сплошное здание, parts рендерим с их высотами (wiki).
+        // Отношения type=building (Simple 3D): outline (way или relation) не рендерим,
+        // ЕСЛИ в данных присутствует хотя бы один его part; parts (way и relation) рендерим.
+        var waySet = new HashSet<long>(osm.Ways.Count);
+        foreach (var w in osm.Ways)
+            if (w.Geometry is { Length: >= 3 }) waySet.Add(w.Id);
+        var relSet = new HashSet<long>(osm.Relations.Count);
+        foreach (var r in osm.Relations)
+            relSet.Add(r.Id);
+
         var relOutlineIds = new HashSet<long>();
         var relPartIds = new HashSet<long>();
+        var relOutlineRelIds = new HashSet<long>();
+        var relPartRelIds = new HashSet<long>();
         foreach (OsmRelation rel in osm.Relations)
         {
             if (rel.Tags == null ||
                 !rel.Tags.TryGetValue("type", out string rType) ||
                 rType != "building") continue;
+            bool hasPart = false;
             foreach (var m in rel.Members ?? new List<OsmMember>())
+            {
+                if (m.Role != "part") continue;
+                if (m.Type == "way" && waySet.Contains(m.Ref)) { hasPart = true; break; }
+                if (m.Type == "relation" && relSet.Contains(m.Ref)) { hasPart = true; break; }
+            }
+            foreach (var m in rel.Members ?? new List<OsmMember>())
+            {
                 if (m.Type == "way")
                 {
-                    if (m.Role == "outline") relOutlineIds.Add(m.Ref);
+                    if (m.Role == "outline" && hasPart) relOutlineIds.Add(m.Ref);
                     else if (m.Role == "part") relPartIds.Add(m.Ref);
                 }
+                else if (m.Type == "relation")
+                {
+                    if (m.Role == "outline" && hasPart) relOutlineRelIds.Add(m.Ref);
+                    else if (m.Role == "part") relPartRelIds.Add(m.Ref);
+                }
+            }
         }
 
         var swBuild = System.Diagnostics.Stopwatch.StartNew();
@@ -2579,14 +2677,18 @@ void fragment() {
                 continue;
             }
             if (rel.Tags.TryGetValue("type", out string rtB) && rtB == "building")
-                continue; // parts отрендерены в way-цикле выше
+                continue; // parts отрендерены в way/relation циклах
+            if (relOutlineRelIds.Contains(rel.Id))
+                continue; // внешний outline-контур type=building (например, Останкинская башня rel 3440930)
             // v0.42: building:part-мультиполигоны (части соборов Лавры:
             // height/min_height на отношении) — строим как здания.
             // v0.45.0 (Ф10.2): классификатор роли МП (AreaRelKind) —
             // outer-кольца уходят в существующие way-диспетчеры
             // (parking/aeroway/площади-мощение/landuse), inner — дырки
             // площадей и дворы зданий.
-            var kind = ClassifyAreaRel(rel.Tags);
+            bool isPartRel = rel.Tags.ContainsKey("building:part") ||
+                relPartRelIds.Contains(rel.Id);
+            var kind = isPartRel ? AreaRelKind.Building : ClassifyAreaRel(rel.Tags);
             if (kind == AreaRelKind.None) continue;
             bool isBuilding = kind == AreaRelKind.Building;
             bool isWater = kind == AreaRelKind.Water;
@@ -2660,7 +2762,7 @@ void fragment() {
                 {
                     case AreaRelKind.Building:
                         BuildBuilding(rel.Tags, outer, holes, grid, bAcc, res,
-                            rel.Id);
+                            rel.Id, isPart: isPartRel);
                         break;
                     case AreaRelKind.Bridge:
                         EmitBridgePolygon(rel.Tags, outer, holes, grid, rAcc, barAcc, res);
