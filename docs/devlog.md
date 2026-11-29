@@ -1,5 +1,17 @@
 # Журнал разработки
 
+## 2026-11-29 — v0.82.0: zoom спутника в настройках, разведение окон/дверей и догрузка неполных OSM-объектов
+
+- **Zoom спутниковых тайлов в настройках (`src/RenderSettings.cs`, `src/SettingsMenu.cs`, `src/Main.cs`)**:
+  - Добавлен параметр `SatelliteZoom` (`GOR_SATELLITE_ZOOM`, `z12–z17`, по умолчанию `15`) и слайдер в меню настроек `SettingsMenu` с сохранением в `render_settings.json`.
+- **Разведение окон и дверей на зданиях (`src/OsmMeshBuilder.cs`)**:
+  - Предварительный сбор узлов `entrance=*` / `door=*` в `DoorPositions` (`[ThreadStatic] _curDoorPositions` для потокобезопасности фоновой сборки).
+  - В `AddShopfronts` и `AddWallWindows` (первый этаж `y0 < bottomY + 3.0 м`) добавлена проверка `IsNearDoor` — окна и витрины не рисуются поверх дверей и козырьков.
+  - Исправлено центрирование окон (`start = (L - ((count - 1) * step + w)) * 0.5f`) и ограничена ширина `w <= step - 0.35f` для исключения наложения соседних окон на коротких стенах.
+- **Догрузка неполных домов и водоёмов через OSM API (`src/OsmData.cs`)**:
+  - Добавлены `FindIncompleteBuildingAndWater` и `CompleteMissingBuildingAndWaterAsync`: после загрузки `bbox` выявляются `building`/`building:part`/`waterway`/`natural=water` с отсутствующими узлами, путями или вложенными отношениями и догружаются через `/api/0.6/nodes?nodes=...`, `/api/0.6/way/{id}/full` и `/api/0.6/relation/{id}/full` с пересчётом `Geometry` и записью в кэш.
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **все проверки пройдены** (+тест `v0.82: SatelliteZoom, IsNearDoor и FindIncompleteBuildingAndWater`).
+
 ## 2026-11-29 — v0.81.0 (fixes): фильтр рендера landuse, провода power-only, nested relations, roof:height от площади и динамическая подсветка окон
 
 - **Фильтр рендера местностей (`src/OsmMeshBuilder.cs`)**:

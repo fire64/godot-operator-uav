@@ -15,8 +15,8 @@ public sealed partial class SettingsMenu : PanelContainer
 
     private CheckBox _cbStream, _cbGrass, _cbLabels, _cbSigns,
         _cbTraffic, _cbTransit, _cbPeds, _cbShadows, _cbFog;
-    private HSlider _slGrassBudget, _slGrassDist;
-    private Label _lblBudget, _lblDist;
+    private HSlider _slGrassBudget, _slGrassDist, _slSatZoom;
+    private Label _lblBudget, _lblDist, _lblSatZoom;
     private OptionButton _optTime, _optWeather, _optSky;
 
     private static readonly string[] TimeKeys = { "15", "dusk", "night", "auto" };
@@ -83,6 +83,7 @@ public sealed partial class SettingsMenu : PanelContainer
 
         (_slGrassBudget, _lblBudget) = AddSlider(body, "Плотность травы", 1000, 40000, 1000);
         (_slGrassDist, _lblDist) = AddSlider(body, "Дальность травы (м)", 60, 400, 10);
+        (_slSatZoom, _lblSatZoom) = AddSlider(body, "Зум спутника (z12–z17)", 12, 17, 1);
 
         _cbLabels = AddCheck(body, "Подписи улиц, площадей и адресов");
         _cbSigns = AddCheck(body, "3D-вывески и таблички (GOR_SIGNS)");
@@ -167,6 +168,8 @@ public sealed partial class SettingsMenu : PanelContainer
         _lblBudget.Text = s.GrassBudget.ToString();
         _slGrassDist.Value = s.GrassDistance;
         _lblDist.Text = ((int)s.GrassDistance).ToString();
+        _slSatZoom.Value = Math.Clamp(s.SatelliteZoom, 12, 17);
+        _lblSatZoom.Text = Math.Clamp(s.SatelliteZoom, 12, 17).ToString();
         _cbLabels.ButtonPressed = s.LabelsEnabled;
         _cbSigns.ButtonPressed = s.SignsEnabled;
         _cbTraffic.ButtonPressed = s.TrafficEnabled;
@@ -186,6 +189,7 @@ public sealed partial class SettingsMenu : PanelContainer
         s.GrassEnabled = _cbGrass.ButtonPressed;
         s.GrassBudget = (int)_slGrassBudget.Value;
         s.GrassDistance = (float)_slGrassDist.Value;
+        s.SatelliteZoom = (int)_slSatZoom.Value;
         s.LabelsEnabled = _cbLabels.ButtonPressed;
         s.SignsEnabled = _cbSigns.ButtonPressed;
         s.TrafficEnabled = _cbTraffic.ButtonPressed;

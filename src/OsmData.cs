@@ -260,6 +260,7 @@ public static class OsmLoader
 
         data.South = bbox.South; data.West = bbox.West;
         data.North = bbox.North; data.East = bbox.East;
+        await CompleteMissingBuildingAndWaterAsync(data, timeoutSec).ConfigureAwait(false);
         File.WriteAllText(cachePath, ToCacheJson(data));
         Console.WriteLine($"[OsmLoader] кэш записан: {cachePath}");
         return data;
@@ -484,6 +485,181 @@ public static class OsmLoader
 
     private static string Fmt(double d) =>
         d.ToString("0.0000000", CultureInfo.InvariantCulture);
+
+    internal static bool IsBuildingOrWaterTags(Dictionary<string, string> tags)
+    {
+        if (tags == null) return false;
+        if (tags.TryGetValue("building", out string b) && b != "no") return true;
+        if (tags.ContainsKey("building:part")) return true;
+        if (tags.TryGetValue("type", out string tp) && tp == "building") return true;
+        if (tags.ContainsKey("waterway")) return true;
+        if (tags.TryGetValue("natural", out string nat) && nat == "water") return true;
+        return false;
+    }
+
+    /// <summary>Выявляет дома и водоёмы с недостающими node, way или relation-членами.</summary>
+    public static (List<long> IncompleteWays, List<long> IncompleteRels, List<long> MissingNodes)
+        FindIncompleteBuildingAndWater(OsmData data)
+    {
+        var incWays = new List<long>();
+        var incRels = new List<long>();
+        var missNodes = new HashSet<long>();
+        if (data == null) return (incWays, incRels, new List<long>());
+
+        var nodeSet = new HashSet<long>(data.Nodes.Count);
+        foreach (var n in data.Nodes) nodeSet.Add(n.Id);
+        var wayById = new Dictionary<long, OsmWay>(data.Ways.Count);
+        foreach (var w in data.Ways) wayById[w.Id] = w;
+        var relSet = new HashSet<long>(data.Relations.Count);
+        foreach (var r in data.Relations) relSet.Add(r.Id);
+
+        foreach (var w in data.Ways)
+        {
+            if (!IsBuildingOrWaterTags(w.Tags)) continue;
+            if (w.NodeIds != null && (w.Geometry == null || w.Geometry.Length < w.NodeIds.Length))
+            {
+                incWays.Add(w.Id);
+                foreach (long nid in w.NodeIds)
+                    if (!nodeSet.Contains(nid)) missNodes.Add(nid);
+            }
+        }
+        foreach (var r in data.Relations)
+        {
+            if (!IsBuildingOrWaterTags(r.Tags) || r.Members == null) continue;
+            bool need = false;
+            foreach (var m in r.Members)
+            {
+                if (m.Type == "way")
+                {
+                    if (!wayById.TryGetValue(m.Ref, out var mw) ||
+                        (mw.NodeIds != null && (mw.Geometry == null || mw.Geometry.Length < mw.NodeIds.Length)))
+                    { need = true; break; }
+                }
+                else if (m.Type == "relation" && !relSet.Contains(m.Ref))
+                {
+                    need = true; break;
+                }
+            }
+            if (need) incRels.Add(r.Id);
+        }
+        return (incWays, incRels, missNodes.ToList());
+    }
+
+    /// <summary>Догружает недостающие узлы/пути/отношения для домов и водоёмов через OSM API (/nodes, /way/{id}/full, /relation/{id}/full).</summary>
+    public static async Task<int> CompleteMissingBuildingAndWaterAsync(OsmData data, int timeoutSec)
+    {
+        var (incWays, incRels, missNodes) = FindIncompleteBuildingAndWater(data);
+        if (incWays.Count == 0 && incRels.Count == 0 && missNodes.Count == 0) return 0;
+
+        var acc = new OsmApiAccum();
+        foreach (var n in data.Nodes) acc.Nodes[n.Id] = n;
+        var wayById = new Dictionary<long, OsmWay>(data.Ways.Count);
+        foreach (var w in data.Ways) wayById[w.Id] = w;
+        var relById = new Dictionary<long, OsmRelation>(data.Relations.Count);
+        foreach (var r in data.Relations) relById[r.Id] = r;
+
+        int fetched = 0;
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(Math.Min(timeoutSec, 12)) };
+        http.DefaultRequestHeaders.UserAgent.ParseAdd("godot_osm_render/0.82 (incomplete-data completion)");
+
+        // 1. Батч-догрузка недостающих узлов (до 150 за запрос, лимит 2 батча)
+        for (int off = 0; off < missNodes.Count && off < 300; off += 150)
+        {
+            var chunk = missNodes.Skip(off).Take(150);
+            string url = "https://api.openstreetmap.org/api/0.6/nodes?nodes=" + string.Join(",", chunk);
+            try
+            {
+                using var resp = await http.GetAsync(url).ConfigureAwait(false);
+                if ((int)resp.StatusCode == 200)
+                {
+                    string xml = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(xml)) { ParseOsmApiXml(xml, acc); fetched++; }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[OsmLoader] догрузка nodes пропущена: {ex.Message}");
+                break;
+            }
+        }
+
+        // 2. Оставшиеся неполные way (например без NodeIds из Overpass) — /api/0.6/way/{id}/full (лимит 24)
+        int wLim = 0;
+        foreach (long wid in incWays)
+        {
+            if (wLim >= 24) break;
+            if (wayById.TryGetValue(wid, out var ew) && ew.NodeIds != null &&
+                ew.NodeIds.All(nid => acc.Nodes.ContainsKey(nid)))
+                continue;
+            wLim++;
+            try
+            {
+                using var resp = await http.GetAsync($"https://api.openstreetmap.org/api/0.6/way/{wid}/full").ConfigureAwait(false);
+                if ((int)resp.StatusCode == 200)
+                {
+                    string xml = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(xml)) { ParseOsmApiXml(xml, acc); fetched++; }
+                }
+            }
+            catch { break; }
+        }
+
+        // 3. Неполные relation (дома и водоёмы) — /api/0.6/relation/{id}/full (лимит 16)
+        int rLim = 0;
+        foreach (long rid in incRels)
+        {
+            if (rLim >= 16) break;
+            rLim++;
+            try
+            {
+                using var resp = await http.GetAsync($"https://api.openstreetmap.org/api/0.6/relation/{rid}/full").ConfigureAwait(false);
+                if ((int)resp.StatusCode == 200)
+                {
+                    string xml = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(xml)) { ParseOsmApiXml(xml, acc); fetched++; }
+                }
+            }
+            catch { break; }
+        }
+
+        if (fetched == 0) return 0;
+
+        // Сливаем догруженные узлы, пути и отношения обратно в OsmData и пересчитываем Geometry
+        var existingNodes = new HashSet<long>(data.Nodes.Select(n => n.Id));
+        foreach (var kv in acc.Nodes)
+            if (existingNodes.Add(kv.Key)) data.Nodes.Add(kv.Value);
+
+        foreach (var nw in acc.Ways)
+        {
+            if (!wayById.ContainsKey(nw.Id))
+            {
+                data.Ways.Add(nw);
+                wayById[nw.Id] = nw;
+            }
+            else if (wayById[nw.Id].NodeIds == null && nw.NodeIds != null)
+            {
+                wayById[nw.Id].NodeIds = nw.NodeIds;
+            }
+        }
+        foreach (var nr in acc.Relations)
+            if (!relById.ContainsKey(nr.Id)) data.Relations.Add(nr);
+
+        foreach (var w in data.Ways)
+        {
+            if (w.NodeIds == null) continue;
+            if (w.Geometry == null || w.Geometry.Length < w.NodeIds.Length)
+            {
+                var geo = new List<double[]>(w.NodeIds.Length);
+                foreach (long nid in w.NodeIds)
+                    if (acc.Nodes.TryGetValue(nid, out var nd))
+                        geo.Add(new[] { nd.Lat, nd.Lon });
+                if (geo.Count >= 2 && (w.Geometry == null || geo.Count > w.Geometry.Length))
+                    w.Geometry = geo.ToArray();
+            }
+        }
+        Console.WriteLine($"[OsmLoader] догружено по OSM API: {fetched} запросов (nodes={acc.Nodes.Count}, ways+={acc.Ways.Count})");
+        return fetched;
+    }
 
     private static void ParseOsmApiXml(string xml, OsmApiAccum acc)
     {

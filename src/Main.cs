@@ -31,7 +31,7 @@ public partial class Main : Node3D
     // Дефолт 0 = 1 z13-тайл (3.4 км, режим разработки); полный полигон
     // 10.1 км — GOR_TERRAIN_RADIUS=1 (Ф5.4).
     private readonly int _terrainRadius = EnvI("GOR_TERRAIN_RADIUS", 0);
-    private readonly int _satelliteZoom = EnvI("GOR_SATELLITE_ZOOM", 15);
+    private int _satelliteZoom = EnvI("GOR_SATELLITE_ZOOM", 15);
     private readonly int _textureSize = EnvI("GOR_TEXTURE_SIZE", 2048);
     private readonly int _meshResolution = EnvI("GOR_MESH_RESOLUTION", 513);
     private readonly float _heightScale = (float)EnvD("GOR_HEIGHT_SCALE", 1.0);
@@ -204,6 +204,7 @@ public partial class Main : Node3D
         _cacheDirRef = initCacheDir;
         _renderSettings = RenderSettings.Load(RenderSettings.DefaultPath(initCacheDir));
         _renderSettings.ApplyToEnv(overwrite: false);
+        _satelliteZoom = EnvI("GOR_SATELLITE_ZOOM", 15);
         _curTimePreset = GfxEnvironment.ActivePreset;
         _curWeather = GfxEnvironment.ActiveWeather;
         _targetWeather = _curWeather;
@@ -5355,6 +5356,36 @@ public partial class Main : Node3D
              stDayW.WindowFactor < 0.01f && stNightW.WindowFactor > 0.99f &&
              winOffDay && winOnNight &&
              resNest.PowerPoleCount == 0 && resNest.BuildingCount >= 1)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // v0.82: SatelliteZoom в RenderSettings, IsNearDoor (окна/двери), FindIncompleteBuildingAndWater
+        var rsSat = new RenderSettings { SatelliteZoom = 16 };
+        rsSat.ApplyToEnv(overwrite: true);
+        bool satEnvOk = System.Environment.GetEnvironmentVariable("GOR_SATELLITE_ZOOM") == "16";
+        bool doorNearOk = OsmMeshBuilder.IsNearDoor(
+            new Vector3(0, 0, 0), new Vector3(3, 0, 0),
+            new List<Vector2> { new(1.5f, 0.1f) }) &&
+            !OsmMeshBuilder.IsNearDoor(
+            new Vector3(0, 0, 0), new Vector3(3, 0, 0),
+            new List<Vector2> { new(10f, 5f) });
+        var incOsm = new OsmData();
+        incOsm.Nodes.Add(new OsmNode { Id = 1, Lat = 46.7, Lon = 38.2 });
+        incOsm.Ways.Add(new OsmWay
+        {
+            Id = 10,
+            NodeIds = new long[] { 1, 2, 3 },
+            Geometry = new[] { new[] { 46.7, 38.2 } },
+            Tags = new() { { "building", "yes" } },
+        });
+        incOsm.Relations.Add(new OsmRelation
+        {
+            Id = 20,
+            Tags = new() { { "natural", "water" }, { "type", "multipolygon" } },
+            Members = new List<OsmMember> { new() { Type = "way", Ref = 999, Role = "outer" } },
+        });
+        var (iw, ir, mn) = OsmLoader.FindIncompleteBuildingAndWater(incOsm);
+        CheckTag("v0.82: SatelliteZoom, IsNearDoor и FindIncompleteBuildingAndWater",
+            (satEnvOk && doorNearOk && iw.Contains(10) && ir.Contains(20) && mn.Contains(2) && mn.Contains(3))
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         return fails;

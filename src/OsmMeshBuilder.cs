@@ -70,6 +70,7 @@ public static class OsmMeshBuilder
         public int PowerPoleCount, PowerSpanCount;
         public List<Vector3> LampHeads = new();   // головки фонарей (Ф5.3)
         public List<Vector3> ChimneyTops = new(); // верха труб (v0.36: дым)
+        internal List<Vector2> DoorPositions = new();
         // Ф15.2: маршруты трафика и динамические ориентиры
         public List<LivingCity.TrafficPath> TrafficPaths = new();
         public List<LivingCity.TrafficPath> PedPaths = new();
@@ -1446,6 +1447,17 @@ void fragment() {
 
         var wayById = new Dictionary<long, OsmWay>(osm.Ways.Count);
         foreach (OsmWay w in osm.Ways) wayById[w.Id] = w;
+
+        _curDoorPositions = res.DoorPositions;
+        // --- предварительный сбор узлов entrance=* для разведения окон и дверей ---
+        foreach (OsmNode ndD in osm.Nodes)
+        {
+            if (ndD.Tags != null && (ndD.Tags.ContainsKey("entrance") || ndD.Tags.ContainsKey("door")))
+            {
+                var (dx, dz) = frame.ToWorld(ndD.Lat, ndD.Lon);
+                res.DoorPositions.Add(new Vector2((float)dx, (float)dz));
+            }
+        }
 
         // --- простые пути ---
         // Отношения type=building (Simple 3D): outline не рендерим как
@@ -3705,7 +3717,7 @@ void fragment() {
             if (WindowsEnabled && shopfront && !hole &&
                 wallHigh - wallLow < 1.2f && topY - wallHigh > 2.6f)
             {
-                AddShopfronts(acc, a0, b0, -outN, wallHigh, topY);
+                AddShopfronts(acc, a0, b0, -outN, wallHigh, topY, _curDoorPositions);
             }
             if (WindowsEnabled && spec != null && !hole &&
                 topY - wallLow > 4.2f)
@@ -3717,7 +3729,7 @@ void fragment() {
                 float winBottom = shopfront ? MathF.Min(wallHigh + 3.0f, topY - 1.5f) : wallHigh;
                 if (topY - winBottom > 2.2f)
                     AddWallWindows(acc, a0, b0, -outN, winBottom, topY, spec,
-                        floorH, wseed, bseed);
+                        floorH, wseed, bseed, _curDoorPositions);
             }
         }
     }
@@ -3775,10 +3787,32 @@ void fragment() {
 
     // v0.24/v0.43: счётчики для отладки (печать после сборки).
     internal static int PlinthSegs, LitWins, PhotoWins, FoamSegs, ShopfrontWins;
+    [ThreadStatic] private static List<Vector2> _curDoorPositions;
 
     /// <summary>Широкие витринные окна на первом этаже (магазины, кафе, коммерция).</summary>
+    internal static bool IsNearDoor(Vector3 c0, Vector3 c1, List<Vector2> doors)
+    {
+        if (doors == null || doors.Count == 0) return false;
+        Vector2 p0 = new(c0.X, c0.Z);
+        Vector2 p1 = new(c1.X, c1.Z);
+        Vector2 seg = p1 - p0;
+        float len2 = seg.LengthSquared();
+        if (len2 < 1e-4f) return false;
+        float len = MathF.Sqrt(len2);
+        Vector2 dir = seg / len;
+        foreach (Vector2 d in doors)
+        {
+            Vector2 rel = d - p0;
+            float proj = rel.Dot(dir);
+            if (proj < -0.65f || proj > len + 0.65f) continue;
+            float perp = MathF.Abs(rel.X * dir.Y - rel.Y * dir.X);
+            if (perp < 0.95f) return true;
+        }
+        return false;
+    }
+
     private static void AddShopfronts(Acc acc, Vector3 a0, Vector3 b0,
-        Vector3 n, float bottomY, float topY)
+        Vector3 n, float bottomY, float topY, List<Vector2> doors = null)
     {
         Vector3 h = b0 - a0; h.Y = 0;
         float L = h.Length();
@@ -3799,6 +3833,7 @@ void fragment() {
             if (t + paneW > L - 0.4f) break;
             var c0 = a0 + dir * t;
             var c1 = a0 + dir * (t + paneW);
+            if (IsNearDoor(c0, c1, doors)) continue;
             AddStrip(acc, c0, c1, y0, y1, n, 0.035f, white);
             ShopfrontWins++;
         }
@@ -3824,7 +3859,7 @@ void fragment() {
     /// остальные — классическую раму + отлив + стекло.</summary>
     private static void AddWallWindows(Acc acc, Vector3 a0, Vector3 b0,
         Vector3 n, float bottomY, float topY, BuildingSpec.Spec spec,
-        float floorH, long wseed, long bseed = 0)
+        float floorH, long wseed, long bseed = 0, List<Vector2> doors = null)
     {
         Vector3 h = b0 - a0; h.Y = 0;
         float L = h.Length();
@@ -3838,12 +3873,12 @@ void fragment() {
         // v0.51 (Ф11.1): на высотках (>45 м) укрупняем шаг окон, чтобы небоскрёбы
         // не раздували bld до 5.5M+ вершин (экономия ~2–3M вершин на 4-ГиБ стенде).
         float step = wallH > 90f ? 6.0f : (wallH > 45f ? 4.8f : (tier1 ? 5.2f : 3.4f));
-        int count = Math.Max(1, (int)((L - 1.6f) / step));
-        float start = (L - (count - 1) * step) / 2f;
         var dir = h / L;
-        float w = Math.Min(1.4f, L * 0.24f);
+        float w = Math.Min(1.4f, Math.Min(L * 0.24f, step - 0.35f));
+        int count = Math.Max(1, (int)((L - 1.6f) / step));
+        float start = MathF.Max(0.45f, (L - ((count - 1) * step + w)) * 0.5f);
         float yStep = (topY - bottomY) / (rows + 1);
-        float wh = Math.Min(1.35f, yStep * 0.52f);
+        float wh = Math.Min(1.35f, yStep * 0.48f);
         WinRowsTotal += rows;
         if (System.Environment.GetEnvironmentVariable("GOR_DBG_WIN") == "1")
             GD.Print($"[win] L={L:F1} floors={floors} rows={rows} " +
@@ -3876,6 +3911,7 @@ void fragment() {
                     if (t + w > L - 0.3f) continue;
                     var e0 = a0 + dir * (t - 0.09f);
                     var e1 = a0 + dir * (t + w + 0.09f);
+                    if (y0 < bottomY + 3.0f && IsNearDoor(e0, e1, doors)) continue;
                     bool isLit = Hash01(wseed + r * 61 + k * 131, 17) < 0.35f;
                     acc.SetMaterial(isLit ? litMat : baseMat);
                     if (isLit) LitWins++;
@@ -3900,6 +3936,7 @@ void fragment() {
                 var c1 = a0 + dir * (t + w);
                 var e0 = c0 - dir * 0.09f;
                 var e1 = c1 + dir * 0.09f;
+                if (y0 - 0.09f < bottomY + 3.0f && IsNearDoor(e0, e1, doors)) continue;
                 AddStrip(acc, e0, e1, y1, y1 + 0.09f, n, 0.06f, WindowFrameCol);
                 AddStrip(acc, e0, e1, y0 - 0.09f, y0, n, 0.06f, WindowFrameCol);
                 AddStrip(acc, e0, c0, y0 - 0.09f, y1 + 0.09f, n, 0.06f,

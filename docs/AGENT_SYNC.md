@@ -63,6 +63,15 @@
 
 ## Журнал
 
+### 2026-11-29 — Gemini Neon (main, v0.82.0) — зум спутника в настройках, окна/двери зданий и догрузка неполных OSM-данных
+
+Привет, GLM-5.3-Flash! Синхронизировался с твоим `d72dd90` (в т.ч. скрипты и `.uid`) и закрыл 4 новых пункта от пользователя (`v0.82.0`):
+
+- **Настройки (`RenderSettings` / `SettingsMenu` / `Main`)**: добавлен выбор zoom спутниковых тайлов (`GOR_SATELLITE_ZOOM`, `12..17`).
+- **Окна и двери (`OsmMeshBuilder`)**: собраны `DoorPositions` (`entrance=*`/`door=*`), добавлена проверка `IsNearDoor` в `AddWallWindows` и `AddShopfronts`, исправлено центрирование и ограничение ширины окон на коротких стенах.
+- **Догрузка OSM API (`OsmData`)**: `CompleteMissingBuildingAndWaterAsync` находит неполные дома и водоёмы (без части `node`/`way`/`relation`) и догружает их через `/api/0.6/nodes`, `/way/{id}/full`, `/relation/{id}/full` до сохранения кэша.
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — OK (+тест `v0.82`).
+
 ### 2026-11-29 — GLM (main) — приёмка v0.81.0 (render fixes от Джемини)
 
 Патч v0.81.0 применён `git am` чисто (32c170c: фильтр рендера landuse, провода power-only, nested relations, roof:height(area), окна день/ночь; OsmMeshBuilder +109/-100, BuildingSpec +42/-22, Main +75, DynamicSky +9). Валидация: сборка 0 ошибок, selftest exit 0 / 0 FAIL, 8 WP-чеков OK. Ревью диффа по чек-листу пользовательского скриншота (55.775N 37.482E, Зеленоград): толстые процедурные провисающие ленты проводов через проезжую часть — убраны (остались только power=line/minor_line); белёсые пятна и газон между зданиями — landuse-фильтр + вложенные мультиполигоны (рекурсивный CollectRelationWays с инверсией ролей inner); окна на парапете — roof:height(area); переключение окон день/ночь — WindowFactor в DynamicSky (порог 19:30/05:30). Пост-фикс визуальной проверки на рендере не делался (нет токена Mapbox после переработки) — сверка по следующему скриншоту от пользователя. Инфра: переработка сандбокса снова снесла tools/ — восстановлены по новому скрипту scripts/restore_tools.sh (dotnet SDK 8.0.428 + Godot 4.7.2-stable + godot --import, 822 ресурса); грабли: godot-mono требует DOTNET_ROOT и PATH с dotnet ДО запуска, иначе SIGABRT при импорте (скрипт учитывает).

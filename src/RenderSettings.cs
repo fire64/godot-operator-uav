@@ -23,6 +23,7 @@ public sealed class RenderSettings
     public bool PedsEnabled { get; set; } = true;
     public bool ShadowsEnabled { get; set; } = true;
     public bool FogEnabled { get; set; } = true;
+    public int SatelliteZoom { get; set; } = 15;
     public string TimeMode { get; set; } = "15";       // 15 | dusk | night | auto
     public string Weather { get; set; } = "clear";     // clear | overcast | rain | fog
     public string SkyMode { get; set; } = "layered";   // layered | volumetric | static | physical
@@ -84,6 +85,7 @@ public sealed class RenderSettings
             PedsEnabled = Flag("GOR_PEDS", true),
             ShadowsEnabled = Flag("GOR_SHADOWS", true),
             FogEnabled = Flag("GOR_FOG", true),
+            SatelliteZoom = Math.Clamp(IntEnv("GOR_SATELLITE_ZOOM", 15), 12, 17),
             TimeMode = tm,
             Weather = Environment.GetEnvironmentVariable("GOR_WEATHER") ?? "clear",
             SkyMode = Environment.GetEnvironmentVariable("GOR_SKY") ?? "layered",
@@ -129,6 +131,7 @@ public sealed class RenderSettings
         Set("GOR_PEDS", PedsEnabled ? "1" : "0");
         Set("GOR_SHADOWS", ShadowsEnabled ? "1" : "0");
         Set("GOR_FOG", FogEnabled ? "1" : "0");
+        Set("GOR_SATELLITE_ZOOM", Math.Clamp(SatelliteZoom, 12, 17).ToString(CultureInfo.InvariantCulture));
         Set("GOR_WEATHER", Weather);
         Set("GOR_SKY", SkyMode);
 
