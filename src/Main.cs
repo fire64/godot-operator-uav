@@ -2131,8 +2131,11 @@ public partial class Main : Node3D
                 string.IsNullOrWhiteSpace(hn) || w.Geometry is not { Length: > 2 } g)
                 continue;
             addrWays.Add(w);
-            for (int i = 0; i < w.NodeIds.Length; i++)
-                nodeWay[w.NodeIds[i]] = w;
+            if (w.NodeIds != null)
+            {
+                for (int i = 0; i < w.NodeIds.Length; i++)
+                    nodeWay[w.NodeIds[i]] = w;
+            }
         }
         foreach (OsmNode n in osm.Nodes)
         {
@@ -2140,6 +2143,17 @@ public partial class Main : Node3D
                 nodeWay.TryGetValue(n.Id, out OsmWay w))
                 entranceOf.TryAdd(w.Id, n);
         }
+
+        // Сортируем по удалению от центра сцены, чтобы при лимите приоритет был у ближних домов
+        float midExtent = grid.StepX * (grid.W - 1) * 0.5f;
+        addrWays.Sort((a, b) =>
+        {
+            var ca = CentroidXZ(a.Geometry, frame);
+            var cb = CentroidXZ(b.Geometry, frame);
+            float da = (ca.Item1 - midExtent) * (ca.Item1 - midExtent) + (ca.Item2 - midExtent) * (ca.Item2 - midExtent);
+            float db = (cb.Item1 - midExtent) * (cb.Item1 - midExtent) + (cb.Item2 - midExtent) * (cb.Item2 - midExtent);
+            return da.CompareTo(db);
+        });
 
         int placed = 0;
         Node owner = host ?? this;
@@ -2150,29 +2164,40 @@ public partial class Main : Node3D
             owner.AddChild(parent);
         }
         var addrPlates = new List<(Vector3 Pos, float YawRad, float Width, float Height)>();
-        int maxAddrLabels = EnvI("GOR_MAX_ADDR_LABELS", 500);
+        int maxAddrLabels = EnvI("GOR_MAX_ADDR_LABELS", 4000);
         foreach (OsmWay w in addrWays)
         {
             if (placed >= maxAddrLabels) break;
             var g = w.Geometry;
             w.Tags.TryGetValue("addr:housenumber", out string hn);
-            double[] pos;
-            float yaw;
-            if (entranceOf.TryGetValue(w.Id, out OsmNode en))
+            double[] pos = null;
+            float yaw = 0f;
+            float edgeLen = 0f;
+
+            if (entranceOf.TryGetValue(w.Id, out OsmNode en) && w.NodeIds != null)
             {
-                // вход на контуре: кромка между предыдущей и этой вершиной
                 int idx = Array.IndexOf(w.NodeIds, en.Id);
-                if (idx < 0) continue;
-                int prev = idx == 0 ? w.NodeIds.Length - 2 : idx - 1;
-                if (prev < 0 || prev >= g.Length - 1) continue;
-                var p0 = g[prev];
-                var p1 = g[idx];
-                pos = new[] { p1[0], p1[1] };
-                (yaw, _) = EdgeYaw(p0, p1, g, frame);
+                if (idx >= 0 && idx < g.Length)
+                {
+                    int prev = idx == 0 ? g.Length - 2 : idx - 1;
+                    if (prev >= 0 && prev < g.Length)
+                    {
+                        var p0 = g[prev];
+                        var p1 = g[idx];
+                        var a = frame.ToWorld(p0[0], p0[1]);
+                        var b = frame.ToWorld(p1[0], p1[1]);
+                        edgeLen = MathF.Sqrt((b.Item1 - a.Item1) * (b.Item1 - a.Item1) + (b.Item2 - a.Item2) * (b.Item2 - a.Item2));
+                        if (edgeLen >= 2.5f)
+                        {
+                            pos = new[] { (p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5 };
+                            (yaw, _) = EdgeYaw(p0, p1, g, frame);
+                        }
+                    }
+                }
             }
-            else
+            if (pos == null)
             {
-                // длиннейшая кромка полигона
+                // Длиннейшая кромка полигона
                 int bi = 0;
                 float best = 0f;
                 for (int i = 0; i < g.Length - 1; i++)
@@ -2185,27 +2210,31 @@ public partial class Main : Node3D
                 }
                 var p0 = g[bi];
                 var p1 = g[bi + 1];
+                edgeLen = MathF.Sqrt(best);
                 pos = new[] { (p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2 };
                 (yaw, _) = EdgeYaw(p0, p1, g, frame);
             }
+            if (edgeLen < 1.2f) continue;
 
             string street = w.Tags.GetValueOrDefault("addr:street", "");
             string addrText = string.IsNullOrWhiteSpace(street) ? hn : $"{hn}, {street}";
             if (addrText.Length > 36) addrText = addrText[..35] + "…";
-            float plateW = Math.Clamp(0.65f + addrText.Length * 0.145f, 1.0f, 4.4f);
+            float wantW = Math.Clamp(0.65f + addrText.Length * 0.145f, 1.0f, 4.4f);
+            float plateW = MathF.Min(wantW, MathF.Max(1.0f, edgeLen * 0.86f));
             float plateH = 0.50f;
+            float pixSize = 0.0085f * (plateW < wantW ? plateW / wantW : 1f);
 
             var (x, z) = frame.ToWorld(pos[0], pos[1]);
-            float y = grid.SampleClamped(x, z) + 2.65f;
+            float y = grid.SampleClamped(x, z) + 2.55f;
             var fwdA = new Vector3(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
-            Vector3 platePos = new Vector3(x, y, z) + fwdA * 0.06f; // вынос НАРУЖУ от стены!
+            Vector3 platePos = new Vector3(x, y, z) + fwdA * 0.06f;
 
             var lb = new Label3D
             {
                 Text = addrText,
                 Position = platePos + fwdA * 0.038f,
                 RotationDegrees = new Vector3(0, yaw * 180f / MathF.PI, 0),
-                PixelSize = 0.0085f,
+                PixelSize = pixSize,
                 FontSize = 36,
                 OutlineSize = 0,
                 Modulate = Colors.White,
@@ -5416,6 +5445,41 @@ public partial class Main : Node3D
              sgWayBuilt == 1 && sgPlateNode?.MaterialOverride != null)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
         sgWayHost.Free();
+
+        // v0.83.1: BuildAddressLabels без лимита 500 + «16/1, Пушкинская улица»
+        var addrOsm = new OsmData();
+        for (int ai = 0; ai < 600; ai++)
+        {
+            double dlat = (ai / 25) * 0.0002;
+            double dlon = (ai % 25) * 0.0002;
+            addrOsm.Ways.Add(new OsmWay
+            {
+                Id = 90000 + ai,
+                Geometry = new[]
+                {
+                    new[] { 46.7010 + dlat, 38.2010 + dlon },
+                    new[] { 46.7010 + dlat, 38.2011 + dlon },
+                    new[] { 46.7011 + dlat, 38.2011 + dlon },
+                    new[] { 46.7011 + dlat, 38.2010 + dlon },
+                    new[] { 46.7010 + dlat, 38.2010 + dlon },
+                },
+                Tags = new()
+                {
+                    { "building", "yes" },
+                    { "addr:housenumber", ai == 599 ? "16/1" : ai.ToString() },
+                    { "addr:street", "Пушкинская улица" },
+                },
+            });
+        }
+        var addrHost = new Node3D();
+        var mainInst = new Main();
+        int addrPlaced = mainInst.BuildAddressLabels(addrOsm, awGrid, awFrame, addrHost);
+        var addrPlatesNode = addrHost.GetNodeOrNull<MultiMeshInstance3D>("osm_labels/addr_plates");
+        CheckTag("v0.83.1: BuildAddressLabels ставит 600/600 табличек (сверх старого лимита 500)",
+            (addrPlaced == 600 && addrPlatesNode?.Multimesh?.InstanceCount == 600)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        addrHost.Free();
+        mainInst.Free();
 
         return fails;
     }
