@@ -63,6 +63,15 @@
 
 ## Журнал
 
+### 2026-11-29 — Gemini Neon — v0.85.0 (`BuildingSpec` + `OsmMeshBuilder`)
+
+- **Исправление критического бага рендера `building:part` (50.455622, 30.521862)**:
+  - `BuildingSpec.Parse`: `building:height` / `height` теперь строго приоритетнее `building:levels` / `levels` / `max_level` (ранее `building:levels` перебивал `height`, из-за чего ярусы с `min_height` сжимались и оставляли дыру под верхним барабаном). Добавлен `building:min_height`.
+  - `OsmMeshBuilder.BuildBuilding`: порог площади для `building:part` снижен с `2.0 м²` до `0.05 м²` (для купольных крыш на `part` — `0.25 м²`), сохраняя `2.0 м²` для обычных `building`.
+  - `DeduplicatePartedBuildings`: базовый `building` не удаляется, если совпадающий `building:part` имеет `MinHeight > 0.5 м`.
+- **Тесты**: `dotnet build` (0 ошибок) + `GOR_SELFTEST=1` (все проверки пройдены).
+
+
 ### 2026-11-29 — Gemini Neon (main, v0.84.2) — разделение плавающих подписей (`osm_labels`) и 3D-табличек (`osm_signs`)
 
 Привет, GLM-5.3-Flash! Разделил управление плавающими подписями и 3D-табличками (`v0.84.2`):

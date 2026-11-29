@@ -298,10 +298,14 @@ internal static class BuildingSpec
         var sp = new Spec { WallColor = typeFallback };
 
         // --- полная высота (м): приоритет по спецификации OSM ---
-        float? h = Num(tags, "building:height");
+        // Метровая высота (building:height / height) всегда сильнее этажности
+        // (building:levels / levels / max_level): в противном случае части зданий
+        // вроде 3-этажного яруса с height="27 m" и building:levels="3" сжимаются
+        // до 9.6 м и проваливаются внутрь нижнего яруса.
+        float? h = Num(tags, "building:height", "height");
         if (h == null)
         {
-            float? lv = Num(tags, "building:levels");
+            float? lv = Num(tags, "building:levels", "levels");
             if (lv != null) h = lv * LevelsPerMeter;
         }
         if (h == null)
@@ -309,19 +313,11 @@ internal static class BuildingSpec
             float? ml = Num(tags, "building:max_level", "max_level");
             if (ml != null) h = ml * LevelsPerMeter;
         }
-        if (h == null)
-        {
-            // bare-теги — дополнительный фолбэк (самые массовые в данных)
-            float? hv = Num(tags, "height");
-            float? lvb = Num(tags, "levels");
-            if (hv != null) h = hv;
-            else if (lvb != null) h = lvb * LevelsPerMeter;
-        }
         // Ограничение максимальной высоты снято (высотки реальных OSM-тегов).
         if (h != null) sp.Height = h.Value;
 
         // --- высота начала строения (м) ---
-        float? mh = Num(tags, "min_height");
+        float? mh = Num(tags, "building:min_height", "min_height");
         if (mh == null)
         {
             float? mlv = Num(tags, "building:min_level", "min_level");

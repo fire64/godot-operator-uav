@@ -2538,6 +2538,22 @@ public partial class Main : Node3D
                 ["building:height"] = "10",
                 ["min_height"] = "50",
             }, def).MinHeight, 9, 0.05);
+        // v0.85.0: регрессия колокольни (Киев, 50.455622 30.521862) — height важнее building:levels
+        var bellMid = BuildingSpec.Parse(new()
+        {
+            ["building:part"] = "yes",
+            ["building:levels"] = "3",
+            ["height"] = "27 m",
+            ["min_height"] = "12 m",
+        }, def);
+        Check("v0.85: height=27 m сильнее building:levels=3", bellMid.Height, 27, 0.05);
+        Check("v0.85: min_height=12 m не зажимается при height=27 m", bellMid.MinHeight, 12, 0.05);
+        Check("v0.85: building:min_height поддерживается",
+            BuildingSpec.Parse(new()
+            {
+                ["height"] = "35 m",
+                ["building:min_height"] = "26 m",
+            }, def).MinHeight, 26, 0.05);
 
         Check("roof:shape=gabled → Gable",
             BuildingSpec.Parse(new() { ["roof:shape"] = "gabled" }, def).Shape ==
@@ -5505,6 +5521,59 @@ public partial class Main : Node3D
             (addrPlatesNode != null && addrPlatesNode.VisibilityRangeEnd <= 0.01f &&
              addrPlatesNode.CustomAabb.Size.X > 10f)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // v0.85.0: интеграционный тест колокольни (50.455622, 30.521862) —
+        // ярусы с height + building:levels, малая главка (1.69 м²) с onion и пилястра (0.16 м²)
+        {
+            var btOsm = new OsmData
+            {
+                Ways = new List<OsmWay>
+                {
+                    new() { Id = 452220677, Geometry = new[] {
+                        new[] { 50.4556969, 30.5218505 }, new[] { 50.4556288, 30.5217529 },
+                        new[] { 50.4555620, 30.5218505 }, new[] { 50.4556288, 30.5219480 },
+                        new[] { 50.4556969, 30.5218505 } },
+                        Tags = new() { ["building:part"] = "yes", ["building:levels"] = "3",
+                            ["height"] = "27 m", ["min_height"] = "12 m",
+                            ["roof:shape"] = "pyramidal", ["roof:height"] = "1 m" } },
+                    new() { Id = 452220681, Geometry = new[] {
+                        new[] { 50.4556350, 30.5218500 }, new[] { 50.4556280, 30.5218400 },
+                        new[] { 50.4556210, 30.5218500 }, new[] { 50.4556280, 30.5218600 },
+                        new[] { 50.4556350, 30.5218500 } },
+                        Tags = new() { ["building:part"] = "yes", ["height"] = "49 m",
+                            ["min_height"] = "44 m", ["roof:shape"] = "onion", ["roof:height"] = "2 m" } },
+                    new() { Id = 452231944, Geometry = new[] {
+                        new[] { 50.4556300, 30.5218500 }, new[] { 50.4556270, 30.5218460 },
+                        new[] { 50.4556240, 30.5218500 }, new[] { 50.4556270, 30.5218540 },
+                        new[] { 50.4556300, 30.5218500 } },
+                        Tags = new() { ["building:part"] = "yes", ["height"] = "26 m",
+                            ["min_height"] = "12 m", ["roof:shape"] = "flat" } },
+                }
+            };
+            var btFrame = new OsmGeoFrame { West = 30.515, North = 50.460, Scale = Math.Cos(50.455622 * Math.PI / 180.0) };
+            var btGrid = new TerrainData { W = 26, H = 26, StepX = 60f, StepZ = 60f, Heights = new float[26 * 26] };
+            var btRes = OsmMeshBuilder.Build(btOsm, btGrid, btFrame);
+            CheckTag("v0.85: все 3 building:part колокольни (вкл. главку <2м² и пилястру <0.2м²) построены",
+                (btRes.BuildingCount == 3 && btRes.RoofShapedCount == 2)
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
+        // v0.85.0: DeduplicatePartedBuildings не удаляет базовый building, если совпадающий part приподнят (min_height > 0.5)
+        {
+            var elevOsm = new OsmData
+            {
+                Ways = new List<OsmWay>
+                {
+                    new() { Id = 1, NodeIds = new long[] { 10, 11, 12, 13, 10 },
+                        Tags = new() { ["building"] = "yes", ["height"] = "12" } },
+                    new() { Id = 2, NodeIds = new long[] { 10, 11, 12, 13, 10 },
+                        Tags = new() { ["building:part"] = "yes", ["min_height"] = "12", ["height"] = "27" } },
+                }
+            };
+            var (edW, _) = OsmMeshBuilder.DeduplicatePartedBuildings(elevOsm);
+            CheckTag("v0.85: DeduplicatePartedBuildings сохраняет базовый building при min_height > 0.5 у part",
+                (edW == 0 && elevOsm.Ways.Count == 2)
+                    ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+        }
         addrHost.Free();
         mainInst.Free();
 

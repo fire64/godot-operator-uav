@@ -1374,6 +1374,9 @@ void fragment() {
             {
                 if (p.NodeIds == null || p.NodeIds.Length != w.NodeIds.Length)
                     continue;
+                // Не удаляем базовый корпус, если совпадающая по контуру часть приподнята (min_height > 0.5 м)
+                if (BuildingSpec.Parse(p.Tags, Colors.White).MinHeight > 0.5f)
+                    continue;
                 var mainNodes = new HashSet<long>(w.NodeIds);
                 bool all = true;
                 foreach (long id in p.NodeIds)
@@ -1527,7 +1530,7 @@ void fragment() {
                     continue;
                 }
                 int s = bAcc.VertCount;
-                BuildBuilding(w.Tags, ring, null, grid, bAcc, res, w.Id);
+                BuildBuilding(w.Tags, ring, null, grid, bAcc, res, w.Id, isPart: bPart);
                 Record(res, bAcc, s, 0, "way", w.Id, w.Tags, "building");
             }
             else if (w.Tags.TryGetValue("highway", out string hw))
@@ -3242,11 +3245,15 @@ void fragment() {
     }
 
     private static void BuildBuilding(Dictionary<string, string> tags, List<P2> outer,
-        List<List<P2>> holes, TerrainData grid, Acc acc, Result res, long id = 0)
+        List<List<P2>> holes, TerrainData grid, Acc acc, Result res, long id = 0,
+        bool isPart = false)
     {
         if (outer.Count < 3) return;
         double area = Math.Abs(PolyMath.Shoelace(outer)) / 2.0;
-        if (area < 2.0) return; // мельче 2 м² — мусор
+        bool part = isPart || tags.ContainsKey("building:part");
+        // Для архитектурных деталей (building:part: пилястры, колонны, главки) порог 0.05 м²,
+        // для целых зданий сохраняем 2.0 м² для отсева геометрий-сливеров.
+        if (area < (part ? 0.05 : 2.0)) return;
 
         // building=roof — навес: плита-крыша на колоннах, без стен (Ф4.1).
         if (tags.GetValueOrDefault("building") == "roof")
@@ -3391,10 +3398,11 @@ void fragment() {
             or BuildingSpec.RoofShape.Onion
             or BuildingSpec.RoofShape.Round;
         bool hasHoles = holes != null && holes.Count > 0;
+        double minDomeArea = part ? 0.25 : 2.0;
         bool roofable = spec.Shape == BuildingSpec.RoofShape.Plants
             ? outer.Count >= 3
             : domeLike
-                ? !hasHoles && outer.Count >= 4 && area >= 2
+                ? !hasHoles && outer.Count >= 4 && area >= minDomeArea
                 // Ф14.2: скатные крыши строятся и на зданиях с внутренними дворами-колодцами
                 : outer.Count >= 3;
             // v0.58.0: скатные формы — любой простой контур от 3 вершин,
@@ -3409,7 +3417,7 @@ void fragment() {
         string rawShapeTag = tags.GetValueOrDefault("roof:shape") ??
             tags.GetValueOrDefault("building:roof:shape");
         string flatReason = RoofFlatReason(spec.Shape, rawShapeTag,
-            holes != null && holes.Count > 0, outer.Count, area);
+            holes != null && holes.Count > 0, outer.Count, area, minDomeArea);
         if (roofBuilt)
             res.RoofShapedCount++;
         else if (flatReason != null)
@@ -3612,7 +3620,8 @@ void fragment() {
     /// отсечения по вогнутости/4-угольности/порогу 40 м² убраны.
     /// Чистая функция — покрыта самтестами.</summary>
     internal static string RoofFlatReason(BuildingSpec.RoofShape shape,
-        string rawShape, bool hasHoles, int vertCount, double area)
+        string rawShape, bool hasHoles, int vertCount, double area,
+        double minDomeArea = 2.0)
     {
         if (shape == BuildingSpec.RoofShape.Flat)
             return rawShape != null &&
@@ -3630,7 +3639,7 @@ void fragment() {
         if (domeLike)
         {
             if (vertCount < 4) return $"меньше 4 вершин ({vertCount})";
-            if (area < 2) return $"площадь {area:F1} м² < 2";
+            if (area < minDomeArea) return $"площадь {area:F1} м² < {minDomeArea:0.#}";
         }
         else
         {
