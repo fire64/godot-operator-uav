@@ -1456,6 +1456,8 @@ public partial class Main : Node3D
             else
                 _worldEnv.Environment.Sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() };
             DynamicSky.ApplyToScene(_worldEnv.Environment, _sunRef, _skyMode, st, _skyTimeSec);
+        OsmMeshBuilder.SetNightEmission(st.IsNightLights, st.WindowFactor);
+        SetNightLightsVisible(st.IsNightLights);
         }
 
         GD.Print($"[settings] сохранены в {path} (reload={reload})");
@@ -1698,6 +1700,8 @@ public partial class Main : Node3D
         var st = DynamicSky.Evaluate(_daytimeHour, _curWeather, _targetWeather, _weatherLerp);
         if (_worldEnv?.Environment != null)
             DynamicSky.ApplyToScene(_worldEnv.Environment, _sunRef, _skyMode, st, _skyTimeSec);
+        OsmMeshBuilder.SetNightEmission(st.IsNightLights, st.WindowFactor);
+        SetNightLightsVisible(st.IsNightLights);
         GD.Print($"[hotkey] время суток: {_curTimePreset} ({_daytimeHour:F1} ч)");
     }
 
@@ -1721,6 +1725,16 @@ public partial class Main : Node3D
         if (_rainNode != null)
             _rainNode.Emitting = _targetWeather == GfxEnvironment.WeatherPreset.Rain;
         GD.Print($"[hotkey] погода (Shift+W): {_curWeather} → {_targetWeather}");
+    }
+
+    private void SetNightLightsVisible(bool on)
+    {
+        if (GetNodeOrNull<Node3D>("osm_night_lights") is { } rootNl)
+            rootNl.Visible = on;
+        foreach (Node ch in GetChildren())
+            if (ch is Node3D n && n.Name.ToString().StartsWith("region_") &&
+                n.GetNodeOrNull<Node3D>("osm_night_lights") is { } rnl)
+                rnl.Visible = on;
     }
 
     private void SetLabelsVisible(bool on)
@@ -1792,6 +1806,8 @@ public partial class Main : Node3D
         {
             var st = DynamicSky.Evaluate(_daytimeHour, _curWeather, _targetWeather, _weatherLerp);
             DynamicSky.ApplyToScene(_worldEnv.Environment, _sunRef, _skyMode, st, _skyTimeSec);
+        OsmMeshBuilder.SetNightEmission(st.IsNightLights, st.WindowFactor);
+        SetNightLightsVisible(st.IsNightLights);
         }
         else if (_worldEnv?.Environment?.Sky?.SkyMaterial is ShaderMaterial smSky)
         {
@@ -5280,6 +5296,65 @@ public partial class Main : Node3D
         CheckTag("UI/Map: MaxZoom == 16 и точность LatLonToPx на z16",
             (MapOverlay.MaxZoom == 16 &&
              Math.Abs(r16lat - 46.715) < 1e-5 && Math.Abs(r16lon - 38.285) < 1e-5)
+                ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
+
+        // Фиксы: landuse-фильтр рендера, провода только с power, nested relation, roof:height от площади, окна день/ночь
+        bool luFilterOk =
+            OsmMeshBuilder.ShouldRenderLanduse(new() { ["landuse"] = "forest" }) &&
+            OsmMeshBuilder.ShouldRenderLanduse(new() { ["natural"] = "beach" }) &&
+            OsmMeshBuilder.ShouldRenderLanduse(new() { ["leisure"] = "pitch" }) &&
+            !OsmMeshBuilder.ShouldRenderLanduse(new() { ["landuse"] = "residential" }) &&
+            !OsmMeshBuilder.ShouldRenderLanduse(new() { ["landuse"] = "industrial" });
+        float rSmall = BuildingSpec.DefaultRoofHeight(BuildingSpec.RoofShape.Gable, 10f, 3f, 9f);
+        float rLarge = BuildingSpec.DefaultRoofHeight(BuildingSpec.RoofShape.Gable, 10f, 12f, 400f);
+        var stDayW = DynamicSky.Evaluate(14.0f, GfxEnvironment.WeatherPreset.Clear, GfxEnvironment.WeatherPreset.Clear, 1f);
+        var stNightW = DynamicSky.Evaluate(23.0f, GfxEnvironment.WeatherPreset.Clear, GfxEnvironment.WeatherPreset.Clear, 1f);
+        OsmMeshBuilder.SetNightEmission(false, 0f);
+        var sfDay = OsmMeshBuilder.ShopfrontMat() as StandardMaterial3D;
+        bool winOffDay = sfDay != null && !sfDay.EmissionEnabled;
+        OsmMeshBuilder.SetNightEmission(true, 1f);
+        bool winOnNight = sfDay != null && sfDay.EmissionEnabled;
+        bool litNow = GfxEnvironment.IsLitMode(GfxEnvironment.ActivePreset);
+        OsmMeshBuilder.SetNightEmission(litNow, litNow ? 1f : 0f);
+
+        var osmNest = new OsmData();
+        osmNest.Ways.Add(new OsmWay
+        {
+            Id = 99001,
+            Geometry = new[]
+            {
+                new[] { 46.7000, 38.2000 }, new[] { 46.7000, 38.2010 },
+                new[] { 46.7008, 38.2010 }, new[] { 46.7008, 38.2000 },
+                new[] { 46.7000, 38.2000 },
+            },
+        });
+        osmNest.Ways.Add(new OsmWay
+        {
+            Id = 99002,
+            Geometry = new[]
+            {
+                new[] { 46.7000, 38.2000 }, new[] { 46.7010, 38.2000 },
+            },
+            Tags = new() { { "highway", "residential" } },
+        });
+        osmNest.Relations.Add(new OsmRelation
+        {
+            Id = 99010,
+            Tags = new() { { "type", "multipolygon" } },
+            Members = new() { new OsmMember { Type = "way", Ref = 99001, Role = "outer" } },
+        });
+        osmNest.Relations.Add(new OsmRelation
+        {
+            Id = 99011,
+            Tags = new() { { "type", "multipolygon" }, { "building", "yes" } },
+            Members = new() { new OsmMember { Type = "relation", Ref = 99010, Role = "outer" } },
+        });
+        var resNest = OsmMeshBuilder.Build(osmNest, awGrid, awFrame);
+        CheckTag("Фиксы: landuse-рендер, провода power-only, nested relation, roof:height(area), окна день/ночь",
+            (luFilterOk && rSmall >= 1.2f && rLarge > rSmall + 1.0f &&
+             stDayW.WindowFactor < 0.01f && stNightW.WindowFactor > 0.99f &&
+             winOffDay && winOnNight &&
+             resNest.PowerPoleCount == 0 && resNest.BuildingCount >= 1)
                 ? new Color(0, 1, 0) : new Color(1, 0, 0), new Color(0, 1, 0));
 
         return fails;

@@ -1,5 +1,19 @@
 # Журнал разработки
 
+## 2026-11-29 — v0.81.0 (fixes): фильтр рендера landuse, провода power-only, nested relations, roof:height от площади и динамическая подсветка окон
+
+- **Фильтр рендера местностей (`src/OsmMeshBuilder.cs`)**:
+  - Добавлен `ShouldRenderLanduse(tags)`: в меш `lAcc` строятся только природные зоны (`natural=*`, `forest/grass/meadow/village_green/plant_nursery`), пляжи (`sand/beach/resort/water_park`) и спорт/парки (`park/garden/pitch/playground/track/stadium/golf_course/...`). Для `residential`, `commercial`, `industrial`, `garages`, `construction` и т.д. рендер полигона отключён, но сохранены `StoreLanduseRing` и `EmitLanduseInventory` для будущей семантики NPC/спавна.
+- **Провода только по тегам `power` (`src/OsmMeshBuilder.cs`)**:
+  - Удалена процедурная генерация столбов и проводов вдоль городских дорог без тегов `power`; в `BuildPowerLines` оставлены реальные `power=line|minor_line`.
+- **Вложенные `relation` members (`src/OsmMeshBuilder.cs`)**:
+  - Добавлен рекурсивный `CollectRelationWays` (глубина до 4, защита от циклов `visitedRels`, инверсия роли `inner`): теперь мультиполигоны с `member type="relation"` корректно разворачиваются и рендерятся.
+- **Высота крыш без `roof:height` (`src/BuildingSpec.cs`, `src/OsmMeshBuilder.cs`)**:
+  - В `DefaultRoofHeight` / `ResolveRoofHeight` добавлен расчёт от площади поверхности основания крыши (`areaScale = sqrt(baseArea)`) с минимальным клампом по форме (и поправлен сдвиг подземных зданий `layer < 0` с учётом высоты крыши).
+- **Подсветка окон и фонарей при смене суток (`src/OsmMeshBuilder.cs`, `src/DynamicSky.cs`, `src/Main.cs`)**:
+  - Добавлены `OsmMeshBuilder.SetNightEmission(lit, factor)`, `DynamicSky.CycleState.WindowFactor` (плавное включение 18:30–19:30, выключение 05:30–06:30) и `Main.SetNightLightsVisible`: при переходе с вечера/ночи на день кэшированные материалы окон (`_glassNight`, `_windowPhotoMats`), витрин (`_shopfrontMat`) и ночные фонари корректно гаснут.
+- **Проверки**: `dotnet build` — 0 ошибок, `GOR_SELFTEST=1` — **все проверки пройдены** (+комплексный тест 5 фиксов); Ейск под Xvfb+GL: `[power] опор 9 OSM + 0 уличных, пролётов 8`, `land=15216`, `EXIT=0`.
+
 ## 2026-11-29 — v0.80.0 (UI): фикс закрытия карты (M/Esc), зум до z16 и круглая мини-карта
 
 - **Фикс закрытия карты и меню настроек (`src/Main.cs`)**:

@@ -535,35 +535,55 @@ internal static class BuildingSpec
         };
     }
 
-    /// <summary>Высота крыши по умолчанию для формы (нет roof:height/angle).</summary>
-    public static float DefaultRoofHeight(RoofShape shape, float buildingH, float span)
+    /// <summary>Высота крыши по умолчанию для формы (нет roof:height/angle):
+    /// вычисляется от площади поверхности основания крыши (areaScale = sqrt(baseArea))
+    /// с клампом по минимальной высоте.</summary>
+    public static float DefaultRoofHeight(RoofShape shape, float buildingH, float span,
+        float baseArea = 0f)
     {
-        float spanH = Math.Clamp(span * 0.35f, 1.2f, 3.5f);
+        if (baseArea <= 0f)
+        {
+            return shape switch
+            {
+                RoofShape.Gable => Math.Clamp(buildingH * 0.22f, 1.2f, 2.6f),
+                RoofShape.Hip => Math.Clamp(buildingH * 0.18f, 1.0f, 2.2f),
+                RoofShape.Pyramid => Math.Clamp(span * 0.30f, 1.5f, 4f),
+                RoofShape.Skillion => Math.Clamp(span * 0.12f, 0.8f, 2.5f),
+                RoofShape.Dome => Math.Clamp(span * 0.32f, 1.5f, 5f),
+                RoofShape.HalfHipped => Math.Clamp(buildingH * 0.18f, 1.0f, 2.2f),
+                RoofShape.Gambrel => Math.Clamp(buildingH * 0.24f, 1.4f, 3.0f),
+                RoofShape.Mansard => Math.Clamp(buildingH * 0.20f, 1.2f, 2.6f),
+                RoofShape.Round => Math.Clamp(span * 0.30f, 1.5f, 4f),
+                RoofShape.Onion => Math.Clamp(span * 0.45f, 2.0f, 6f),
+                RoofShape.Saltbox => Math.Clamp(buildingH * 0.22f, 1.2f, 2.6f),
+                RoofShape.Sawtooth => Math.Clamp(span * 0.22f, 1.0f, 2.4f),
+                RoofShape.Butterfly => Math.Clamp(buildingH * 0.18f, 1.0f, 2.2f),
+                _ => 0f,
+            };
+        }
+        float areaScale = MathF.Sqrt(MathF.Max(baseArea, 1f));
         return shape switch
         {
-            RoofShape.Gable => Math.Clamp(buildingH * 0.22f, 1.2f, 2.6f),
-            RoofShape.Hip => Math.Clamp(buildingH * 0.18f, 1.0f, 2.2f),
-            RoofShape.Pyramid => Math.Clamp(span * 0.30f, 1.5f, 4f),
-            RoofShape.Skillion => Math.Clamp(span * 0.12f, 0.8f, 2.5f),
-            RoofShape.Dome => Math.Clamp(span * 0.32f, 1.5f, 5f),
-            RoofShape.HalfHipped => Math.Clamp(buildingH * 0.18f, 1.0f, 2.2f),
-            RoofShape.Gambrel => Math.Clamp(buildingH * 0.24f, 1.4f, 3.0f),
-            RoofShape.Mansard => Math.Clamp(buildingH * 0.20f, 1.2f, 2.6f),
-            RoofShape.Round => Math.Clamp(span * 0.30f, 1.5f, 4f),
-            RoofShape.Onion => Math.Clamp(span * 0.45f, 2.0f, 6f),
-            RoofShape.Saltbox => Math.Clamp(buildingH * 0.22f, 1.2f, 2.6f),
-            RoofShape.Sawtooth => Math.Clamp(span * 0.22f, 1.0f, 2.4f),
-            RoofShape.Butterfly => Math.Clamp(buildingH * 0.18f, 1.0f, 2.2f),
+            RoofShape.Gable => Math.Clamp(areaScale * 0.16f, 1.2f, 6.5f),
+            RoofShape.Hip => Math.Clamp(areaScale * 0.14f, 1.0f, 5.5f),
+            RoofShape.Pyramid => Math.Clamp(areaScale * 0.18f, 1.5f, 6.0f),
+            RoofShape.Skillion => Math.Clamp(areaScale * 0.08f, 0.8f, 3.5f),
+            RoofShape.Dome => Math.Clamp(areaScale * 0.20f, 1.5f, 7.0f),
+            RoofShape.HalfHipped => Math.Clamp(areaScale * 0.14f, 1.0f, 5.5f),
+            RoofShape.Gambrel => Math.Clamp(areaScale * 0.18f, 1.4f, 7.0f),
+            RoofShape.Mansard => Math.Clamp(areaScale * 0.15f, 1.2f, 6.0f),
+            RoofShape.Round => Math.Clamp(areaScale * 0.17f, 1.5f, 5.5f),
+            RoofShape.Onion => Math.Clamp(areaScale * 0.26f, 2.0f, 8.0f),
+            RoofShape.Saltbox => Math.Clamp(areaScale * 0.16f, 1.2f, 6.5f),
+            RoofShape.Sawtooth => Math.Clamp(areaScale * 0.12f, 1.0f, 4.0f),
+            RoofShape.Butterfly => Math.Clamp(areaScale * 0.13f, 1.0f, 4.5f),
             _ => 0f,
         };
     }
 
-    /// <summary>Высота крыши из spec: roof:height → roof:angle → умолчание.
-    /// span — характерный полупролёт (для угла: h = tan(angle)·span).
-    /// Потолок не жёсткий (8 м резал законные 9 м у башен, way 1067655673),
-    /// а 1.5·высоты стен, минимум 16 м.</summary>
+    /// <summary>Высота крыши из spec: roof:height → roof:angle → умолчание (от площади основания).</summary>
     public static float ResolveRoofHeight(Spec sp, RoofShape shape, float buildingH,
-        float span)
+        float span, float baseArea = 0f)
     {
         float cap = Math.Max(16f, buildingH * 1.5f);
         if (sp.RoofHeight != null)
@@ -574,6 +594,6 @@ internal static class BuildingSpec
                 Math.Clamp(sp.RoofAngle.Value, 5f, 60f) * Math.PI / 180.0);
             return Math.Clamp(tan * span, 0.4f, cap);
         }
-        return DefaultRoofHeight(shape, buildingH, span);
+        return DefaultRoofHeight(shape, buildingH, span, baseArea);
     }
 }

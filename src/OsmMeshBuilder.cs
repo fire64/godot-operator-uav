@@ -390,7 +390,7 @@ void fragment() {
     private static Material GlassNightMat(string key)
     {
         if (_glassNight.TryGetValue(key, out Material m)) return m;
-        if (!NightMode)
+        if (!key.EndsWith("_lit") && !NightMode)
         {
             m = GD.Load<Material>("res://materials/buildingwindow/glass.tres");
         }
@@ -398,16 +398,16 @@ void fragment() {
         {
             var sm = new StandardMaterial3D
             {
-                AlbedoColor = new Color(0.05f, 0.06f, 0.08f),
+                AlbedoColor = NightMode ? new Color(0.05f, 0.06f, 0.08f) : new Color(0.16f, 0.22f, 0.28f),
                 Roughness = 0.2f,
-                Metallic = 0f,
+                Metallic = 0.1f,
                 CullMode = BaseMaterial3D.CullModeEnum.Disabled,
             };
             if (key.EndsWith("_lit"))
             {
-                sm.EmissionEnabled = true;
+                sm.EmissionEnabled = NightMode;
                 sm.Emission = new Color(1.0f, 0.72f, 0.38f);
-                sm.EmissionEnergyMultiplier = 2.3f;
+                sm.EmissionEnergyMultiplier = NightMode ? 2.3f : 0f;
             }
             m = sm;
         }
@@ -456,13 +456,14 @@ void fragment() {
         {
             tex = GD.Load<Texture2D>("res://materials/buildingwindow/" + file);
         }
-        if (NightMode && lit && tex != null)
+        if (lit && tex != null)
         {
             var sh = new ShaderMaterial
             {
                 Shader = new Shader { Code = WindowLitShader },
             };
             sh.SetShaderParameter("tex", tex);
+            sh.SetShaderParameter("glow_energy", NightMode ? 2.1f : 0.0f);
             m = sh;
         }
         else
@@ -501,14 +502,44 @@ void fragment() {
             Metallic = 0.15f,
             CullMode = BaseMaterial3D.CullModeEnum.Disabled,
         };
-        if (NightMode)
-        {
-            sm.EmissionEnabled = true;
-            sm.Emission = new Color(1.0f, 0.84f, 0.55f);
-            sm.EmissionEnergyMultiplier = 2.6f;
-        }
+        sm.EmissionEnabled = NightMode;
+        sm.Emission = new Color(1.0f, 0.84f, 0.55f);
+        sm.EmissionEnergyMultiplier = NightMode ? 2.6f : 0f;
         _shopfrontMat = sm;
         return sm;
+    }
+
+    /// <summary>Ф16.10/fix: динамически включает или отключает ночную подсветку
+    /// кэшированных материалов окон и витрин при смене времени суток.</summary>
+    internal static void SetNightEmission(bool lit, float factor = -1f)
+    {
+        float f = factor >= 0f ? Math.Clamp(factor, 0f, 1f) : (lit ? 1f : 0f);
+        bool on = f > 0.02f;
+        foreach (var kv in _glassNight)
+        {
+            if (kv.Value is StandardMaterial3D sm)
+            {
+                sm.AlbedoColor = on ? new Color(0.05f, 0.06f, 0.08f) : new Color(0.16f, 0.22f, 0.28f);
+                if (kv.Key.EndsWith("_lit"))
+                {
+                    sm.EmissionEnabled = on;
+                    sm.EmissionEnergyMultiplier = 2.3f * f;
+                }
+            }
+        }
+        foreach (var kv in _windowPhotoMats)
+        {
+            if (kv.Value is ShaderMaterial sh)
+                sh.SetShaderParameter("glow_energy", 2.1f * f);
+            else if (kv.Value is StandardMaterial3D sm)
+                sm.AlbedoColor = on ? new Color(0.55f, 0.58f, 0.65f) : new Color(1f, 1f, 1f);
+        }
+        if (_shopfrontMat is StandardMaterial3D sfm)
+        {
+            sfm.AlbedoColor = on ? new Color(0.95f, 0.86f, 0.68f) : new Color(0.18f, 0.24f, 0.30f);
+            sfm.EmissionEnabled = on;
+            sfm.EmissionEnergyMultiplier = 2.6f * f;
+        }
     }
 
     internal static bool IsShopfrontBuilding(Dictionary<string, string> tags)
@@ -2173,8 +2204,9 @@ void fragment() {
                     col = new Color(1f, 1f, 1f);
                 }
                 int lLay = ParseLayer(w.Tags);
-                BuildAreaPolygon(ring, null, grid, col, lAcc, res,
-                    lLay < 0 ? UndergroundDepth(lLay) : LanduseLiftLevel);
+                if (ShouldRenderLanduse(w.Tags))
+                    BuildAreaPolygon(ring, null, grid, col, lAcc, res,
+                        lLay < 0 ? UndergroundDepth(lLay) : LanduseLiftLevel);
                 if (sandy) lAcc.SetMaterial(null);
                 // v0.39 (Ф7.3): лодки на пляже / инвентарь на детских
                 // площадках — по хешу полигона
@@ -2501,7 +2533,9 @@ void fragment() {
                 }
         var viaStack = new Dictionary<long, int>();   // v0.47.1: стопка знаков
 
-        // --- отношения-мультиполигоны ---
+        // --- отношения-мультиполигоны (включая вложенные relation members) ---
+        var relById = new Dictionary<long, OsmRelation>(osm.Relations.Count);
+        foreach (OsmRelation r in osm.Relations) relById[r.Id] = r;
         int relIdx = 0;
         foreach (OsmRelation rel in osm.Relations)
         {
@@ -2543,14 +2577,8 @@ void fragment() {
 
             var outerWays = new List<OsmWay>();
             var innerWays = new List<OsmWay>();
-            foreach (OsmMember mem in rel.Members ?? new List<OsmMember>())
-            {
-                if (mem.Type != "way" || !wayById.TryGetValue(mem.Ref, out OsmWay mw) ||
-                    mw.Geometry is not { Length: >= 2 })
-                    continue;
-                if (mem.Role == "inner") innerWays.Add(mw);
-                else outerWays.Add(mw); // outer или без роли
-            }
+            var visitedRels = new HashSet<long> { rel.Id };
+            CollectRelationWays(rel, relById, wayById, outerWays, innerWays, visitedRels, false, 0);
             if (outerWays.Count == 0)
             {
                 NotImplementedLog.Skip($"{(isBuilding ? "здание" : isWater ? "вода" : "area")}: " +
@@ -2826,6 +2854,33 @@ void fragment() {
     }
 
     /// <summary>Склеивает члены мультиполигона в замкнутые кольца (по узлам/координатам).</summary>
+    private static void CollectRelationWays(OsmRelation rel,
+        Dictionary<long, OsmRelation> relById, Dictionary<long, OsmWay> wayById,
+        List<OsmWay> outerWays, List<OsmWay> innerWays, HashSet<long> visited,
+        bool invertRole, int depth)
+    {
+        if (rel?.Members == null || depth > 4) return;
+        foreach (OsmMember mem in rel.Members)
+        {
+            if (mem.Type == "way")
+            {
+                if (!wayById.TryGetValue(mem.Ref, out OsmWay mw) || mw.Geometry is not { Length: >= 2 })
+                    continue;
+                bool isInner = mem.Role == "inner";
+                if (invertRole) isInner = !isInner;
+                if (isInner) innerWays.Add(mw);
+                else outerWays.Add(mw);
+            }
+            else if (mem.Type == "relation" && relById.TryGetValue(mem.Ref, out OsmRelation sub) &&
+                     visited.Add(sub.Id))
+            {
+                bool subInvert = invertRole ^ (mem.Role == "inner");
+                CollectRelationWays(sub, relById, wayById, outerWays, innerWays,
+                    visited, subInvert, depth + 1);
+            }
+        }
+    }
+
     private static List<List<P2>> StitchRings(List<OsmWay> ways, OsmGeoFrame frame,
         float extent, Result res)
     {
@@ -3220,7 +3275,8 @@ void fragment() {
         int bLay = ParseLayer(tags);
         if (bLay < 0 && spec.MinHeight <= 0f)
         {
-            float shift = spec.Height + (spec.RoofHeight ?? 0f) + Math.Abs(UndergroundDepth(bLay));
+            float estRoof = spec.RoofHeight ?? BuildingSpec.DefaultRoofHeight(spec.Shape, spec.Height, 10f, (float)area);
+            float shift = spec.Height + estRoof + Math.Abs(UndergroundDepth(bLay));
             baseY -= shift;
             maxG -= shift;
             for (int i = 0; i < vn; i++) grounds[i] -= shift;
@@ -4127,7 +4183,7 @@ void fragment() {
         Vector3 a1 = side == 0 ? P(3) : P(0), b1 = side == 0 ? P(2) : P(3);
         float span = (a0 - b0).Length() * 0.5f;
         float roofH = BuildingSpec.ResolveRoofHeight(spec,
-            BuildingSpec.RoofShape.Sawtooth, spec.Height, span);
+            BuildingSpec.RoofShape.Sawtooth, spec.Height, span, (float)(Math.Abs(PolyMath.Shoelace(pts)) * 0.5));
         const int bays = 3;
         for (int b = 0; b < bays; b++)
         {
@@ -4156,7 +4212,7 @@ void fragment() {
         Vector2 mB = side == 0 ? Mid(2, 3, pts) : Mid(3, 0, pts);
         float halfSpan = (float)((side == 0 ? Len(0, 1, pts) : Len(1, 2, pts)) * 0.5);
         float roofH = BuildingSpec.ResolveRoofHeight(spec,
-            BuildingSpec.RoofShape.Butterfly, spec.Height, halfSpan);
+            BuildingSpec.RoofShape.Butterfly, spec.Height, halfSpan, (float)(Math.Abs(PolyMath.Shoelace(pts)) * 0.5));
         float valleyY = topY + 0.08f;
         float outerY = topY + roofH;
 
@@ -4210,7 +4266,7 @@ void fragment() {
         float halfSpan = side == 0
             ? (float)(Len(0, 1, pts) / 2) : (float)(Len(1, 2, pts) / 2);
         float gableH = BuildingSpec.ResolveRoofHeight(spec,
-            BuildingSpec.RoofShape.Gable, spec.Height, halfSpan);
+            BuildingSpec.RoofShape.Gable, spec.Height, halfSpan, (float)(Math.Abs(PolyMath.Shoelace(pts)) * 0.5));
         float ridgeY = topY + gableH;
 
         Vector3 P(int i) => new((float)pts[i].X, topY, (float)pts[i].Z);
@@ -6011,6 +6067,27 @@ void fragment() {
         return AreaRelKind.None;
     }
 
+    /// <summary>Рендерим полигон местности только для природных зон, пляжей и спорта;
+    /// остальные (residential, industrial, commercial и др.) обрабатываются в StoreLanduseRing/EmitLanduseInventory без покраски.</summary>
+    internal static bool ShouldRenderLanduse(Dictionary<string, string> tags)
+    {
+        if (tags == null) return false;
+        if (tags.ContainsKey("natural")) return true;
+        if (tags.TryGetValue("leisure", out string le))
+        {
+            return le is "park" or "garden" or "pitch" or "playground" or "track"
+                or "stadium" or "golf_course" or "recreation_ground"
+                or "bleachers" or "fitness_station" or "fitness_centre"
+                or "sports_centre" or "water_park" or "beach_resort" or "resort";
+        }
+        if (tags.TryGetValue("landuse", out string lu))
+        {
+            return lu is "forest" or "grass" or "meadow" or "village_green"
+                or "recreation_ground" or "plant_nursery";
+        }
+        return false;
+    }
+
     internal static bool LanduseStyle(Dictionary<string, string> tags, out Color col)
     {
         col = default;
@@ -6648,8 +6725,9 @@ void fragment() {
             col = new Color(1f, 1f, 1f);
         }
         int rlLay2 = ParseLayer(tags);
-        BuildAreaPolygon(outer, holes, grid, col, acc, res,
-            rlLay2 < 0 ? UndergroundDepth(rlLay2) : LanduseLiftLevel);
+        if (ShouldRenderLanduse(tags))
+            BuildAreaPolygon(outer, holes, grid, col, acc, res,
+                rlLay2 < 0 ? UndergroundDepth(rlLay2) : LanduseLiftLevel);
         if (sandy)
         {
             acc.SetMaterial(null);
@@ -9289,7 +9367,7 @@ void fragment() {
         foreach (var w in osm.Ways)
         {
             if (w.Tags == null ||
-                !w.Tags.TryGetValue("power", out string pw) || pw != "line")
+                !w.Tags.TryGetValue("power", out string pw) || (pw != "line" && pw != "minor_line"))
                 continue;
             if (w.Geometry is not { Length: >= 2 }) continue;
             foreach (var run in ClipToWorldRuns(w.Geometry, frame, extent))
@@ -9333,76 +9411,7 @@ void fragment() {
             }
         }
 
-        // --- 2. Процедурные уличные линии вдоль дорог жилой зоны ---
-        var streetClasses = new HashSet<string>
-        {
-            "primary", "secondary", "tertiary", "unclassified",
-            "residential", "living_street",
-        };
-        foreach (var w in osm.Ways)
-        {
-            if (w.Tags == null ||
-                !w.Tags.TryGetValue("highway", out string hw) ||
-                !streetClasses.Contains(hw))
-                continue;
-            if (w.Geometry is not { Length: >= 2 }) continue;
-            var pts = new List<(float x, float z)>();
-            foreach (var g in w.Geometry)
-            {
-                var (x, z) = frame.ToWorld(g[0], g[1]);
-                if (x < 0 || z < 0 || x > extent || z > extent) continue;
-                if (grid.SampleClamped(x, z) < -1.2f) continue; // вода
-                pts.Add((x, z));
-            }
-            if (pts.Count < 2) continue;
-            float cum = 0, next = 0;
-            Vector3 last = new(pts[0].x, 0, pts[0].z);
-            var pinsPrev = new List<Vector3>();
-            for (int i = 1; i < pts.Count; i++)
-            {
-                var p = new Vector3(pts[i].x, 0, pts[i].z);
-                cum += p.DistanceTo(last);
-                last = p;
-                if (cum < next) continue;
-                next = cum + 46f;
-                float gy = grid.SampleClamped(pts[i].x, pts[i].z);
-                Vector2 dir = new(pts[i].x - pts[i - 1].x,
-                    pts[i].z - pts[i - 1].z);
-                if (dir.LengthSquared() < 1e-6f) continue;
-                dir = dir.Normalized();
-                var pins = EmitPole(acc, pts[i].x, pts[i].z, gy, 8.6f,
-                    1.15f, dir, false);
-                if (pinsPrev.Count == 2)
-                {
-                    float span = pins[0].DistanceTo(pinsPrev[0]);
-                    EmitWire(acc, pinsPrev[0], pins[0],
-                        MathF.Max(0.25f, span * 0.02f), wireCol, segs: 4);
-                    EmitWire(acc, pinsPrev[1], pins[1],
-                        MathF.Max(0.25f, span * 0.02f), wireCol, segs: 4);
-                    spans++;
-                }
-                // v0.32 (Ф9.8): процедурная мебель у опор — в OSM Ейска
-                // bench/урн почти нет (16 shelter на всю сцену)
-                float dr = Hash01(w.Id + (long)i, 55);
-                if (dr < 0.4f)
-                {
-                    string cat = dr < 0.18f ? "bench"
-                        : dr < 0.30f ? "waste_basket" : "waste_disposal";
-                    float side = Hash01(w.Id + i * 3, 56) < 0.5f ? 1f : -1f;
-                    var rs = RoadSpec.Parse(w.Tags, hw);
-                    float edge = rs.FullWidth / 2f + 1.4f;
-                    var rot = Transform3D.Identity
-                        .Rotated(Vector3.Up,
-                            MathF.Atan2(-dir.Y, dir.X))
-                        .Translated(new Vector3(
-                            pts[i].x - dir.Y * side * edge, gy,
-                            pts[i].z + dir.X * side * edge));
-                    AddPoi(res, cat, false, rot, new Color(1, 1, 1));
-                }
-                pinsPrev = pins;
-                polesStreet++;
-            }
-        }
+        // Процедурные уличные провода без тегов power удалены.
         res.PowerPoleCount = polesHv + polesStreet;
         res.PowerSpanCount = spans;
         GD.Print($"[power] опор {polesHv} OSM + {polesStreet} уличных, " +

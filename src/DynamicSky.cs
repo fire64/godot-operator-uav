@@ -36,12 +36,13 @@ public static class DynamicSky
         public readonly float NightFactor;
         public readonly float Saturation;
         public readonly bool IsNightLights;
+        public readonly float WindowFactor;
 
         public CycleState(float hour, float sunElevDeg, float sunAzimDeg, float sunEnergy,
             Color sunColor, Color skyTopColor, Color skyHorizonColor, Color groundColor,
             Color ambientColor, float ambientEnergy, Color fogColor, float fogDensity,
             float fogSkyAffect, float cloudCoverage, float nightFactor, float saturation,
-            bool isNightLights)
+            bool isNightLights, float windowFactor = 0f)
         {
             Hour = hour;
             SunElevDeg = sunElevDeg;
@@ -60,6 +61,7 @@ public static class DynamicSky
             NightFactor = nightFactor;
             Saturation = saturation;
             IsNightLights = isNightLights;
+            WindowFactor = windowFactor;
         }
     }
 
@@ -222,9 +224,14 @@ public static class DynamicSky
         }
 
         bool isLit = nightF >= 0.35f || h >= 19.2f || h < 6.2f;
+        float winFactor = 0f;
+        if (h >= 19.5f || h < 5.5f) winFactor = 1f;
+        else if (h >= 18.5f && h < 19.5f) winFactor = (h - 18.5f);
+        else if (h >= 5.5f && h < 6.5f) winFactor = 1f - (h - 5.5f);
+        if (nightF >= 0.35f) winFactor = MathF.Max(winFactor, Math.Clamp(nightF, 0f, 1f));
         return new CycleState(h, elev, azim, sunE * wSun, sunCol,
             skyTop, skyHor, gnd, ambCol, ambE, fogCol, fogDens,
-            skyAff, cov, nightF, sat, isLit);
+            skyAff, cov, nightF, sat, isLit, winFactor);
     }
 
     private const string SkyShaderCode = @"
