@@ -39,6 +39,13 @@ public partial class GameRoot : Node3D
     private WindModel _wind = new(1.5f, 0.7f, 0.3f);
     private readonly Random _rng;
 
+    // v0.87: звук и главное меню
+    private GameAudio _audio;
+    private MainMenu _menu;
+    private bool _menuOpen;
+    private bool _started;
+    private float _menuOrbit;
+
     private readonly bool _auto;
     private readonly bool _autoSmoke;
     private float _autoPhase;
@@ -111,6 +118,7 @@ public partial class GameRoot : Node3D
         _drone.Landed2 += OnLanded;
         _drone.LowBatteryRth += () =>
         {
+            _audio?.BatteryWarn();
             _hud?.Toast("Батарея 8% — автовозврат на базу", GameHudColorWarn());
         };
         _drone.BatteryDead += () => _hud?.Toast("Батарея разряжена!", GameHudColorBad());
@@ -123,6 +131,12 @@ public partial class GameRoot : Node3D
         _hud.QuestSelected += StartQuest;
         _hud.UpgradeBought += BuyUpgrade;
         _hud.QuestAbandoned += AbandonQuest;
+        _hud.MenuRequested += () => ShowMenu(first: false);
+
+        // v0.87: звуковая система (мотор/ветер/город/трафик/UI)
+        _audio = new GameAudio();
+        AddChild(_audio);
+        _audio.Setup(_drone, _ground);
 
         NewLineup(quiet: true);
         GD.Print($"[game] площадка {home}, зданий в коллизии {_collision.BuildingCount}, " +
@@ -134,14 +148,83 @@ public partial class GameRoot : Node3D
             _autoPhase = 0f;
             // CI-прогоны под llvmpipe идут ~1 FPS, а Godot ограничивает delta
             // (~0.05 с) — без ускорения сценарий растягивается в 20 раз.
-            Engine.TimeScale = 8f;
+            // GOR_GAME_TIMESCALE — переопределение ускорения (Xvfb: 20).
+            Engine.TimeScale = EnvF("GOR_GAME_TIMESCALE", 8f);
             _hud.Toast("АВТОТЕСТ: взлёт → съёмка → возврат");
         }
         else
         {
+            // v0.87: главное меню — игра стартует после «НАЧАТЬ ПОЛЁТ»
+            _menu = new MainMenu { Audio = _audio };
+            AddChild(_menu);
+            _menu.StartRequested += HideMenu;
+            _menu.QuitRequested += () => GetTree().Quit();
+            ShowMenu(first: true);
+            if (EnvF("GOR_MENU_SHOT", 0f) > 0f)
+                _ = MenuShot();
+        }
+    }
+
+    /// <summary>Снимок главного меню для проверки вёрстки (GOR_MENU_SHOT=1).</summary>
+    private async System.Threading.Tasks.Task MenuShot()
+    {
+        for (int i = 0; i < 40; i++)
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        try
+        {
+            await _capture(Path.Combine(_shotDir, "menu_preview.png"));
+            GD.Print("[game] кадр меню сохранён: menu_preview.png");
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[game] кадр меню не снят: {ex.Message}");
+        }
+        GetTree().Quit(0);
+    }
+
+    // ------------------------------------------------------------------
+    // Главное меню (v0.87)
+    // ------------------------------------------------------------------
+
+    /// <summary>Открыть меню (старт игры или пауза с доски квестов).</summary>
+    private void ShowMenu(bool first)
+    {
+        _menuOpen = true;
+        _menu?.Open(first, _profile);
+        if (_hud.BoardVisible) _hud.ShowBoard(false);
+        _hud.Visible = false;
+        Input.MouseMode = Input.MouseModeEnum.Visible;
+        _audio?.SetPaused(true);
+        if (!first)
+            _hud.Toast("Пауза — меню открыто");
+    }
+
+    /// <summary>Закрыть меню и отдать управление пилоту.</summary>
+    private void HideMenu()
+    {
+        _menuOpen = false;
+        _menu?.Close();
+        _hud.Visible = true;
+        Input.MouseMode = Input.MouseModeEnum.Captured;
+        _mouseCaptured = true;
+        _audio?.SetPaused(false);
+        _started = true;
+        if (_menu?.IsFirstStart == true)
             _hud.Toast("Управление: W/S газ · A/D рыскание · стрелки наклон · " +
                        "Space фото · V вид · H возврат · Tab задания", GameHudColorAccent());
-        }
+    }
+
+    /// <summary>Облёт площадки в меню: камера медленно кружит над базой.</summary>
+    private void MenuCamera(float dt)
+    {
+        var hp = _drone.HomePos;
+        _menuOrbit += dt * 0.12f;
+        var want = hp + new Vector3(MathF.Sin(_menuOrbit) * 26f, 10f, MathF.Cos(_menuOrbit) * 26f);
+        float g = _ground(want.X, want.Z);
+        if (want.Y < g + 5f) want.Y = g + 5f;
+        _cam.GlobalPosition = _cam.GlobalPosition.Lerp(want, 1f - MathF.Exp(-2.5f * dt));
+        _cam.LookAt(hp + new Vector3(0f, 2.2f, 0f), Vector3.Up);
+        _cam.Fov = 65f;
     }
 
     private static Color GameHudColorWarn() => new(1f, 0.55f, 0.1f);
@@ -242,6 +325,7 @@ public partial class GameRoot : Node3D
     {
         q.Active = false;
         q.Done = true;
+        _audio?.QuestDone();
         _profile.ApplyReward((int)q.RewardMoney, (int)q.RewardXp);
         _profile.Save();
         _hud.Toast($"Квест выполнен! +{q.RewardMoney:F0}₽ +{q.RewardXp:F0}XP",
@@ -261,6 +345,7 @@ public partial class GameRoot : Node3D
     {
         q.Active = false;
         q.Failed = true;
+        _audio?.QuestFail();
         _hud.ActiveQuest = null;
         _hud.Toast($"Квест провален: {reason}", GameHudColorBad());
         _hud.RefreshBoard();
@@ -326,6 +411,7 @@ public partial class GameRoot : Node3D
         if (!_autoSmoke)
         {
             _hud.PhotoFlash();
+            _audio?.Photo();
             await _capture(path);
         }
         _profile.PhotosTotal++;
@@ -385,6 +471,7 @@ public partial class GameRoot : Node3D
     private void OnCrash(Vector3 pos, float impact)
     {
         _hud.Toast($"КРУШЕНИЕ! Удар {impact:F0} м/с — дрон списан", GameHudColorBad());
+        _audio?.Crash();
         _profile.Crashes++;
         _profile.Money = Math.Max(0, _profile.Money - 100);
         _profile.Save();
@@ -415,6 +502,13 @@ public partial class GameRoot : Node3D
 
     public override void _UnhandledInput(InputEvent e)
     {
+        // В меню — только Esc/клик по кнопкам; остальное глушим
+        if (_menuOpen)
+        {
+            if (e is InputEventKey k && k.Pressed && !k.Echo && k.Keycode == Key.Escape)
+                HideMenu();
+            return;
+        }
         switch (e)
         {
             case InputEventMouseButton mb when mb.Pressed:
@@ -456,6 +550,7 @@ public partial class GameRoot : Node3D
                         break;
                     case Key.Tab:
                         _hud.ShowBoard(!_hud.BoardVisible);
+                        _audio?.UiClick();
                         break;
                     case Key.Escape:
                         if (_hud.BoardVisible) _hud.ShowBoard(false);
@@ -468,6 +563,7 @@ public partial class GameRoot : Node3D
                         {
                             _hud.ShowBoard(true);   // «пауза» = доска с кнопкой выхода
                         }
+                        _audio?.UiClick();
                         break;
                 }
                 break;
@@ -482,6 +578,16 @@ public partial class GameRoot : Node3D
     {
         float dt = (float)delta;
         if (_hud == null || _drone == null) return;
+
+        // --- Главное меню: симуляция стоит, камера облетает площадку ---
+        if (_menuOpen)
+        {
+            MenuCamera(dt);
+            _audio.DronePos = _drone.State.Position;
+            _audio.SetMotor(0f, running: false);
+            _audio.SetWind(0f, 0f, 0f);
+            return;
+        }
 
         // --- Возрождение после крушения ---
         if (_respawnTimer > 0f)
@@ -541,6 +647,25 @@ public partial class GameRoot : Node3D
 
         if (!_drone.Crashed)
             _drone.Simulate(dt, input, autopilot: _auto || _drone.RthActive);
+
+        // --- Звук (v0.87): мотор по газу, ветер по погоде/скорости/высоте ---
+        _audio.DronePos = _drone.State.Position;
+        bool motorsOn = !_drone.Crashed && _drone.State.MotorsRunning;
+        float throttle = 0f;
+        if (motorsOn)
+        {
+            var li = _drone.LastInput;
+            throttle = Math.Clamp(0.55f + li.Climb * 0.30f
+                                  + MathF.Abs(li.Pitch) * 0.15f + MathF.Abs(li.Roll) * 0.15f
+                                  + _drone.State.HorizontalSpeed * 0.012f, 0f, 1f);
+            if (_drone.Landed && li.Climb <= 0.05f)
+                throttle = 0.18f;                 // холостой ход на площадке
+        }
+        _audio.SetMotor(throttle, motorsOn);
+        var windNow = _wind.Sample(_drone.State.TimeSec);
+        float aglSnd = _drone.State.Position.Y
+                       - _ground(_drone.State.Position.X, _drone.State.Position.Z);
+        _audio.SetWind(windNow.Speed, _drone.State.HorizontalSpeed, aglSnd);
 
         // --- Квесты ---
         if (_hud.ActiveQuest is { Done: false, Failed: false } q && !_drone.Crashed)
@@ -666,8 +791,8 @@ public partial class GameRoot : Node3D
                     back = -hv.Normalized();
                 else
                     back = new Vector3(MathF.Sin(yaw), 0f, MathF.Cos(yaw));
-                float dist = 9f + MathF.Min(8f, hv.Length() * 0.4f);
-                var want = pos + back * dist + new Vector3(0f, 3.6f, 0f);
+                float dist = 5.6f + MathF.Min(3.2f, hv.Length() * 0.22f);
+                var want = pos + back * dist + new Vector3(0f, 2.4f, 0f);
                 float g = _ground(want.X, want.Z);
                 if (want.Y < g + 1.2f) want.Y = g + 1.2f;
                 if (!_chaseInit)

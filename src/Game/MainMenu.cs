@@ -1,0 +1,167 @@
+using Godot;
+using System;
+
+namespace GodotOsmRender;
+
+/// <summary>
+/// Главное меню игры «Оператор БПЛА» (v0.87): сгенерированный фон
+/// (assets/menu/menu_bg.png), название, профиль пилота, кнопки
+/// «Начать полёт / Продолжить» и «Выход». Показывается при запуске игры
+/// (GOR_GAME=1, кроме GOR_GAME_AUTO) и по «Меню (пауза)» с доски квестов.
+/// Вся вёрстка — кодом (как GameHud).
+/// </summary>
+public sealed partial class MainMenu : CanvasLayer
+{
+    public event Action StartRequested;
+    public event Action QuitRequested;
+    /// <summary>Звук UI (назначается GameRoot, может быть null).</summary>
+    public GameAudio Audio;
+
+    private TextureRect _bg;
+    private ColorRect _dim;
+    private Label _title, _subtitle, _profileLine;
+    private Button _start, _quit;
+    private bool _firstStart = true;
+
+    public MainMenu() => Layer = 40;
+
+    public override void _Ready()
+    {
+        // Фон: сгенерированная картинка (если импортирована) — во весь экран.
+        const string bgPath = "res://assets/menu/menu_bg.png";
+        if (ResourceLoader.Exists(bgPath))
+        {
+            _bg = new TextureRect
+            {
+                Texture = GD.Load<Texture2D>(bgPath),
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            _bg.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+            AddChild(_bg);
+        }
+
+        _dim = new ColorRect
+        {
+            Color = new Color(0.01f, 0.03f, 0.06f, 0.55f),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        _dim.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        AddChild(_dim);
+
+        // Центральный блок
+        var center = new CenterContainer
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        center.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        AddChild(center);
+
+        var box = new VBoxContainer
+        {
+            CustomMinimumSize = new Vector2(420f, 0f),
+            Alignment = BoxContainer.AlignmentMode.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        center.AddChild(box);
+
+        _title = MakeLabel("ОПЕРАТОР БПЛА", 54, new Color(0.45f, 0.85f, 1f), 10);
+        _title.HorizontalAlignment = HorizontalAlignment.Center;
+        box.AddChild(_title);
+
+        _subtitle = MakeLabel("Симулятор пилотирования дрона в живом мире OpenStreetMap",
+            15, new Color(0.85f, 0.92f, 1f, 0.9f));
+        _subtitle.HorizontalAlignment = HorizontalAlignment.Center;
+        box.AddChild(_subtitle);
+
+        var pad = new Control { CustomMinimumSize = new Vector2(0f, 26f) };
+        box.AddChild(pad);
+
+        _start = new Button { Text = "НАЧАТЬ ПОЛЁТ", CustomMinimumSize = new Vector2(360f, 48f) };
+        _start.AddThemeFontSizeOverride("font_size", 20);
+        _start.Pressed += OnStartPressed;
+        box.AddChild(_start);
+
+        var pad2 = new Control { CustomMinimumSize = new Vector2(0f, 10f) };
+        box.AddChild(pad2);
+
+        _quit = new Button { Text = "ВЫХОД", CustomMinimumSize = new Vector2(360f, 38f) };
+        _quit.AddThemeFontSizeOverride("font_size", 15);
+        _quit.Pressed += OnQuitPressed;
+        box.AddChild(_quit);
+
+        var pad3 = new Control { CustomMinimumSize = new Vector2(0f, 16f) };
+        box.AddChild(pad3);
+
+        _profileLine = MakeLabel("", 13, new Color(0.6f, 0.85f, 1f, 0.9f));
+        _profileLine.HorizontalAlignment = HorizontalAlignment.Center;
+        box.AddChild(_profileLine);
+
+        // Подсказка по управлению (низ экрана) и версия (левый низ)
+        var hint = MakeLabel(
+            "W/S — газ · A/D — рыскание · стрелки / IJKL — наклон · мышь — камера · " +
+            "Space — фото · V — вид (FPV/3-е лицо/станция) · H — возврат · Tab — задания · Esc — пауза",
+            12, new Color(0.75f, 0.85f, 0.95f, 0.8f), wrap: true);
+        hint.SetAnchorsPreset(Control.LayoutPreset.CenterBottom);
+        hint.OffsetLeft = -430f;
+        hint.OffsetRight = 430f;
+        hint.OffsetTop = -66f;
+        hint.OffsetBottom = -14f;
+        hint.HorizontalAlignment = HorizontalAlignment.Center;
+        AddChild(hint);
+
+        var ver = MakeLabel("v0.87.0 · Godot 4.7 · данные OpenStreetMap (ODbL)", 11,
+            new Color(0.55f, 0.65f, 0.78f, 0.8f));
+        ver.SetAnchorsPreset(Control.LayoutPreset.BottomLeft);
+        ver.Position = new Vector2(14f, -26f);
+        AddChild(ver);
+    }
+
+    private void OnStartPressed()
+    {
+        Audio?.UiClick();
+        StartRequested?.Invoke();
+    }
+
+    private void OnQuitPressed()
+    {
+        Audio?.UiClick();
+        QuitRequested?.Invoke();
+    }
+
+    /// <summary>Открыть меню: first=true — старт игры («НАЧАТЬ ПОЛЁТ»),
+    /// иначе пауза («ПРОДОЛЖИТЬ»). profile — строка профиля пилота.</summary>
+    public void Open(bool first, GameProfile profile)
+    {
+        _firstStart = first;
+        Visible = true;
+        _start.Text = first ? "НАЧАТЬ ПОЛЁТ" : "ПРОДОЛЖИТЬ";
+        _profileLine.Text = profile == null ? "" :
+            $"Пилот: уровень {profile.Level} · {profile.Money} ₽ · " +
+            $"миссий {profile.MissionsDone} · фото {profile.PhotosTotal} · крашей {profile.Crashes}";
+    }
+
+    public void Close() => Visible = false;
+
+    public bool IsFirstStart => _firstStart;
+
+    private static Label MakeLabel(string text, int size, Color color,
+        int outline = 0, bool wrap = false)
+    {
+        var l = new Label { Text = text };
+        l.AddThemeFontSizeOverride("font_size", size);
+        l.AddThemeColorOverride("font_color", color);
+        l.MouseFilter = Control.MouseFilterEnum.Ignore;
+        if (outline > 0)
+        {
+            l.AddThemeColorOverride("font_outline_color", new Color(0, 0.05f, 0.1f, 0.95f));
+            l.AddThemeConstantOverride("outline_size", outline);
+        }
+        if (wrap)
+        {
+            l.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        }
+        return l;
+    }
+}

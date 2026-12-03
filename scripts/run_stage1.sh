@@ -9,6 +9,9 @@ source /home/z/my-project/scripts/env.sh
 export LIBGL_ALWAYS_SOFTWARE=1
 export GALLIUM_DRIVER=llvmpipe
 export GOR_FLY=${GOR_FLY:-0}
+# v0.87: GOR_GAME=1 стал умолчанием — CI-прогон рендерера должен явно
+# выключать игровой режим, иначе вместо 4 ракурсов стартует меню игры.
+export GOR_GAME=${GOR_GAME:-0}
 
 DISP=$(( 90 + RANDOM % 20 ))
 /usr/bin/Xvfb ":$DISP" -screen 0 1600x900x24 -nolisten tcp >/dev/null 2>&1 &

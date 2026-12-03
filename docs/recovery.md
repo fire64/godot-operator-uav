@@ -17,6 +17,14 @@
 | Скриншоты прогонов | `/home/z/my-project/godot_osm_render/screenshots/` |
 | Логи прогонов | `/home/z/my-project/godot_osm_render/docs/logs/` |
 
+## Режимы запуска (v0.87)
+
+- `GOR_GAME=1` — **по умолчанию**: старт игры «Оператор БПЛА» через главное меню.
+- `GOR_GAME=0` — режим разработки рендерера (4 ракурса и т.д.).
+- CI-прогон рендерера: `GOR_FLY=0 GOR_GAME=0` (run_stage1.sh делает это сам).
+- Автопрогон игры: `GOR_GAME_AUTO=smoke` (headless) или `GOR_GAME_AUTO=1` (Xvfb,
+  со скриншотами). Снимок меню: `GOR_MENU_SHOT=1`.
+
 ## Порядок восстановления
 
 1. **APT-пакеты** (если пропали): `sudo apt-get install -y xvfb mesa-utils libgl1-mesa-dri`

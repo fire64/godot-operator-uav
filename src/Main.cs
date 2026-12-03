@@ -23,16 +23,17 @@ namespace GodotOsmRender;
 public partial class Main : Node3D
 {
     // --- Параметры Этапа 1 (переопределяются переменными окружения GOR_*) ---
-    // v0.86: игра «Оператор БПЛА» (GOR_GAME=1) — свой регион по умолчанию:
+    // v0.86: игра «Оператор БПЛА» — основной режим приложения.
+    // v0.87: GOR_GAME=1 ПО УМОЛЧАНИЮ; GOR_GAME=0 — режим разработки рендерера.
     // Горно-Алтайск (город с застройкой, влезает в 4 ГБ песочницы; Москва-Сити
     // в игре — только через GOR_SCENE_SAVE/LOAD или на пользовательском GPU).
-    private static readonly bool GameMode = EnvS("GOR_GAME", "0") == "1";
+    private static readonly bool GameMode = EnvS("GOR_GAME", "1") == "1";
     // Основной полигон разработки: Москва-Сити (небоскрёбы, building:part,
     // Москва-река, мосты/развязки, метро/МЦК, плотная городская застройка).
     private readonly double _centerLat = EnvD("GOR_CENTER_LAT",
-        EnvS("GOR_GAME", "0") == "1" ? 51.9585 : 55.7490604);
+        EnvS("GOR_GAME", "1") == "1" ? 51.9585 : 55.7490604);
     private readonly double _centerLon = EnvD("GOR_CENTER_LON",
-        EnvS("GOR_GAME", "0") == "1" ? 85.9602 : 37.5393920);
+        EnvS("GOR_GAME", "1") == "1" ? 85.9602 : 37.5393920);
     private readonly int _terrainZoom = EnvI("GOR_TERRAIN_ZOOM", 13);
     // Дефолт 0 = 1 z13-тайл (3.4 км, режим разработки); полный полигон
     // 10.1 км — GOR_TERRAIN_RADIUS=1 (Ф5.4).
@@ -59,8 +60,9 @@ public partial class Main : Node3D
 
     // --- Режим работы ---
     /// <summary>Свободная камера (по умолчанию); автоматические прогоны: GOR_FLY=0.
-    /// Игра (GOR_GAME=1) требует _fly=true — _Process Main ведёт небо/стриминг.</summary>
-    private readonly bool _fly = EnvS("GOR_FLY", "1") == "1" || EnvS("GOR_GAME", "0") == "1";
+    /// Игра (GOR_GAME=1, v0.87 — по умолчанию) требует _fly=true — _Process Main
+    /// ведёт небо/стриминг.</summary>
+    private readonly bool _fly = EnvS("GOR_FLY", "1") == "1" || EnvS("GOR_GAME", "1") == "1";
     // --- Ф12.1: автоматическая подгрузка локаций при движении камеры ---
     private readonly bool _streamEnabled = EnvS("GOR_STREAM", EnvS("GOR_FLY", "1")) == "1";
     // --- Ф16.1: неблокирующая загрузка тайлов (фон: декод/геометрия/кеш,
@@ -765,8 +767,8 @@ public partial class Main : Node3D
                     SampleWorldGround, osm, grid, frame, extent,
                     focusPoint, shotDir);
                 AddChild(gameRoot);
-                SetStatus("Игра «Оператор БПЛА»: H — возврат, Tab — задания, V — вид");
-                GD.Print($"[game] режим игры активен: центр {_centerLat:F4},{_centerLon:F4}, " +
+                SetStatus("Игра «Оператор БПЛА»");
+                GD.Print($"[game] режим игры активен (GOR_GAME=1 по умолчанию): центр {_centerLat:F4},{_centerLon:F4}, " +
                          $" extents {extent / 1000f:F1} км, osm={osm?.Nodes.Count ?? 0} узлов");
                 return;
             }
@@ -1218,7 +1220,7 @@ public partial class Main : Node3D
         hud.AddChild(_status);
         hud.AddChild(_info);
         hud.AddChild(_hint);
-        if (_fly)
+        if (_fly && !GameMode)   // v0.87: в игре OSM-миникарта выключена (перекрывает игровой HUD)
         {
             _miniMap = new MiniMap(_cacheDirRef, LoadTokens());
             hud.AddChild(_miniMap);
@@ -1230,7 +1232,7 @@ public partial class Main : Node3D
         _compassLabel.OffsetRight = -16f;
         _compassLabel.OffsetTop = 178f;
         _compassLabel.HorizontalAlignment = HorizontalAlignment.Center;
-        _compassLabel.Visible = _fly;
+        _compassLabel.Visible = _fly && !GameMode;
         hud.AddChild(_compassLabel);
 
         _coordsLabel = MakeLabel(14, new Vector2(0, 202));
@@ -1240,10 +1242,10 @@ public partial class Main : Node3D
         _coordsLabel.OffsetRight = -16f;
         _coordsLabel.OffsetTop = 202f;
         _coordsLabel.HorizontalAlignment = HorizontalAlignment.Center;
-        _coordsLabel.Visible = _fly;
+        _coordsLabel.Visible = _fly && !GameMode;
         hud.AddChild(_coordsLabel);
 
-        if (_fly)
+        if (_fly && !GameMode)   // кнопка настроек — только в режиме рендерера
         {
             var btnSet = new Button
             {

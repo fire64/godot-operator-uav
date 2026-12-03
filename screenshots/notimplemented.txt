@@ -1,44 +1,17 @@
 # notimplemented.txt — что рендер ещё не поддерживает
-# 2026-11-28 14:19 UTC
+# 2026-12-03 21:30 UTC
 
 ## Неизвестные значения: категория | значение | объектов | пример OSM
-noexit | yes | 20 | node 625960812
-man_made | works | 10 | node 7402925235
-amenity | dentist | 9 | node 3708248143
-amenity | vehicle_inspection | 4 | node 7466098617
-leisure | sauna | 4 | node 7632090029
-leisure | pitch | 4 | node 9214824639
-natural | tree_stump | 4 | node 13656732545
-amenity | post_office | 3 | node 1365301175
-amenity | arts_centre | 3 | node 8935300236
-amenity | veterinary | 3 | node 10576313398
-tourism | zoo | 3 | node 9317744453
-amenity | language_school | 2 | node 8767735688
-leisure | sports_hall | 2 | node 8420323601
-leisure | beach_resort | 2 | node 9191051125
-leisure | adult_gaming_centre | 2 | node 9217147638
-leisure | amusement_arcade | 2 | node 10576313397
-leisure | sports_centre | 2 | node 13316031802
-man_made | silo | 2 | node 9781334888
-memorial | bust | 2 | node 5919668685
-tourism | chalet | 2 | node 9131505669
-amenity | car_rental | 1 | node 7866263198
-amenity | parking_space | 1 | node 13656668397
-amenity | biergarten | 1 | node 1410846679
-amenity | police | 1 | node 7902535455
-amenity | school | 1 | node 8485912104
-amenity | driving_school | 1 | node 9474358650
-amenity | studio | 1 | node 9833289223
-amenity | doctors | 1 | node 11046717638
-amenity | hookah_lounge | 1 | node 11804740365
-amenity | training | 1 | node 13401397834
-leisure | fitness_centre | 1 | node 13316031804
-leisure | escape_game | 1 | node 13556727117
-leisure | dog_park | 1 | node 9664198963
-leisure | indoor_play | 1 | node 13951413355
-power | generator | 1 | node 13659444243
-railway | halt | 1 | node 3721100504
-road:surface | rock | 1 | way 988882366
+amenity | townhall | 2 | node 1233634295
+amenity | marketplace | 1 | node 2439558190
+amenity | restaurant | 1 | node 6752825594
+amenity | car_rental | 1 | node 10845550404
+amenity | post_office | 1 | node 12298969588
+amenity | dentist | 1 | node 12656581258
+emergency | yes | 1 | node 10991306405
+information | office | 1 | node 12823289210
+natural | spring | 1 | node 11104038005
 
 ## Скипнутые объекты: причина [объект]
-полигон: незамкнутое кольцо (197 точек, кусков 2)
+полигон: незамкнутое кольцо (159 точек, кусков 3)
+полигон: незамкнутое кольцо (60 точек, кусков 1)

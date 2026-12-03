@@ -57,6 +57,7 @@ public partial class GameHud : CanvasLayer
     public event Action<int> QuestSelected;   // индекс линейки
     public event Action<string> UpgradeBought; // battery|motor|camera
     public event Action QuestAbandoned;
+    public event Action MenuRequested;        // v0.87: «Меню (пауза)» → главное меню
 
     private static readonly Color PanelBg = new(0.03f, 0.05f, 0.08f, 0.82f);
     private static readonly Color Accent = new(0.35f, 0.75f, 1f);
@@ -192,10 +193,20 @@ public partial class GameHud : CanvasLayer
         root.AddChild(MakeLabel("— Мастерская —", 13, Accent));
         _shopBox = new VBoxContainer();
         root.AddChild(_shopBox);
+        var row = new HBoxContainer();
         var close = new Button { Text = "Закрыть [Tab]" };
         close.AddThemeFontSizeOverride("font_size", 13);
         close.Pressed += () => ShowBoard(false);
-        root.AddChild(close);
+        row.AddChild(close);
+        var menuBtn = new Button { Text = "Меню (пауза)" };
+        menuBtn.AddThemeFontSizeOverride("font_size", 13);
+        menuBtn.Pressed += () =>
+        {
+            ShowBoard(false);
+            MenuRequested?.Invoke();
+        };
+        row.AddChild(menuBtn);
+        root.AddChild(row);
         AddChild(_board);
         RefreshShop();
     }
