@@ -23,10 +23,16 @@ namespace GodotOsmRender;
 public partial class Main : Node3D
 {
     // --- Параметры Этапа 1 (переопределяются переменными окружения GOR_*) ---
+    // v0.86: игра «Оператор БПЛА» (GOR_GAME=1) — свой регион по умолчанию:
+    // Горно-Алтайск (город с застройкой, влезает в 4 ГБ песочницы; Москва-Сити
+    // в игре — только через GOR_SCENE_SAVE/LOAD или на пользовательском GPU).
+    private static readonly bool GameMode = EnvS("GOR_GAME", "0") == "1";
     // Основной полигон разработки: Москва-Сити (небоскрёбы, building:part,
     // Москва-река, мосты/развязки, метро/МЦК, плотная городская застройка).
-    private readonly double _centerLat = EnvD("GOR_CENTER_LAT", 55.7490604);
-    private readonly double _centerLon = EnvD("GOR_CENTER_LON", 37.5393920);
+    private readonly double _centerLat = EnvD("GOR_CENTER_LAT",
+        EnvS("GOR_GAME", "0") == "1" ? 51.9585 : 55.7490604);
+    private readonly double _centerLon = EnvD("GOR_CENTER_LON",
+        EnvS("GOR_GAME", "0") == "1" ? 85.9602 : 37.5393920);
     private readonly int _terrainZoom = EnvI("GOR_TERRAIN_ZOOM", 13);
     // Дефолт 0 = 1 z13-тайл (3.4 км, режим разработки); полный полигон
     // 10.1 км — GOR_TERRAIN_RADIUS=1 (Ф5.4).
@@ -52,8 +58,9 @@ public partial class Main : Node3D
     private bool _noLabels = EnvS("GOR_NO_LABELS", "0") == "1";  // этап 3: подписи
 
     // --- Режим работы ---
-    /// <summary>Свободная камера (по умолчанию); автоматические прогоны: GOR_FLY=0.</summary>
-    private readonly bool _fly = EnvS("GOR_FLY", "1") == "1";
+    /// <summary>Свободная камера (по умолчанию); автоматические прогоны: GOR_FLY=0.
+    /// Игра (GOR_GAME=1) требует _fly=true — _Process Main ведёт небо/стриминг.</summary>
+    private readonly bool _fly = EnvS("GOR_FLY", "1") == "1" || EnvS("GOR_GAME", "0") == "1";
     // --- Ф12.1: автоматическая подгрузка локаций при движении камеры ---
     private readonly bool _streamEnabled = EnvS("GOR_STREAM", EnvS("GOR_FLY", "1")) == "1";
     // --- Ф16.1: неблокирующая загрузка тайлов (фон: декод/геометрия/кеш,
@@ -123,7 +130,7 @@ public partial class Main : Node3D
     private string _shotDirRef;
 
     // --- Отладка: выделение OSM-объектов (GOR_PICK=1, режим полёта) ---
-    private readonly bool _pick = EnvS("GOR_PICK", "1") == "1";
+    private readonly bool _pick = EnvS("GOR_PICK", GameMode ? "0" : "1") == "1";
     private OsmPicker _picker;
     private OsmInfoPanel _panel;
     private Control _crosshair;
@@ -735,6 +742,34 @@ public partial class Main : Node3D
             // --- Режим свободной камеры: мир построен, автоскриншотов и выхода нет ---
             fly.ScreenshotRequested += OnManualShot;
             _shotDirRef = shotDir;
+
+            // v0.86: игра «Оператор БПЛА» (GOR_GAME=1) — камера переходит под
+            // управление GameRoot (FlyEnabled=false), Main продолжает вести
+            // небо/погоду/стриминг через _Process (_fly=true обязателен).
+            if (GameMode)
+            {
+                fly.FlyEnabled = false;
+                _gridRef = grid;
+                _extentRef = extent;
+                _westRef = west;
+                _eastRef = east;
+                _northRef = north;
+                _southRef = south;
+                _camera.Far = Math.Max(extent * 2.5f, 9000f);
+                if (_sunRef != null)
+                    _sunRef.DirectionalShadowMaxDistance =
+                        Math.Max(2000f, extent * 1.2f);
+                _info.Visible = false;
+                _hint.Visible = false;
+                var gameRoot = new GameRoot(this, (FreeFlyCamera)_camera, path => CaptureTo(path),
+                    SampleWorldGround, osm, grid, frame, extent,
+                    focusPoint, shotDir);
+                AddChild(gameRoot);
+                SetStatus("Игра «Оператор БПЛА»: H — возврат, Tab — задания, V — вид");
+                GD.Print($"[game] режим игры активен: центр {_centerLat:F4},{_centerLon:F4}, " +
+                         $" extents {extent / 1000f:F1} км, osm={osm?.Nodes.Count ?? 0} узлов");
+                return;
+            }
 
             // v0.57.1: спавн ровно в точке (_centerLat, _centerLon), на высоте
             // глаз (GOR_SPAWN_ALT, по умолчанию 1.7 м над рельефом), лицом к
@@ -5656,7 +5691,22 @@ public partial class Main : Node3D
         addrHost.Free();
         mainInst.Free();
 
+        // v0.86: самотест игры «Оператор БПЛА» — физика, коллизии, квесты, экономика
+        fails += GameSelfTest.RunAll(Check);
+
         return fails;
+    }
+
+    /// <summary>v0.86 (GOR_GAME): установка времени суток для квестов
+    /// (ночные задания 22.4 ч, дневные 10.5 ч). Отключает автопрогресс времени.</summary>
+    public void SetGameDaytime(float hour)
+    {
+        _daytimeHour = Mathf.Clamp(hour, 0f, 24f);
+        _daytimeAuto = false;
+        var st = DynamicSky.Evaluate(_daytimeHour, _curWeather, _targetWeather, 1f);
+        if (_worldEnv?.Environment != null)
+            DynamicSky.ApplyToScene(_worldEnv.Environment, _sunRef, _skyMode, st, _skyTimeSec);
+        GD.Print($"[game] время суток: {_daytimeHour:F1} ч (ночь: {st.IsNightLights})");
     }
 
     /// <summary>Добавляет OSM-меш (здания/дороги/вода) с материалом вершинных цветов.</summary>

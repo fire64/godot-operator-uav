@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+
+namespace GodotOsmRender;
+
+/// <summary>
+/// Профиль оператора БПЛА: деньги, опыт, уровень и апгрейды дрона.
+/// Сохраняется в JSON (user://drone_save.json) между сессиями.
+/// Вся математика (кривая уровня, награды, цены) — здесь, чтобы покрывалась
+/// численным самотестом GOR_SELFTEST без мира и рендера.
+/// </summary>
+public sealed class GameProfile
+{
+    public int Money { get; set; } = 500;
+    public int Xp { get; set; }
+    public int MissionsDone { get; set; }
+    public int PhotosTotal { get; set; }
+    public int Crashes { get; set; }
+    public int BatteryTier { get; set; }      // 0..3 — ёмкость батареи
+    public int MotorTier { get; set; }        // 0..3 — тяга/скорость
+    public int CameraTier { get; set; }       // 0..3 — радиус засчитываемой съёмки
+
+    // --- Кривая прогрессии -------------------------------------------------
+
+    /// <summary>Уровень оператора из опыта: 1 + floor(sqrt(xp / 120)).
+    /// Монотонная, без «плато» — каждый следующий уровень дороже.</summary>
+    public static int LevelFromXp(int xp) => 1 + (int)Math.Sqrt(Math.Max(0, xp) / 120);
+
+    /// <summary>Опыт до следующего уровня (0 — уже на пороге).</summary>
+    public static int XpToNext(int xp)
+    {
+        int lvl = LevelFromXp(xp);
+        int next = XpForLevel(lvl + 1);
+        return Math.Max(0, next - xp);
+    }
+
+    public static int XpForLevel(int level) => (level - 1) * (level - 1) * 120;
+
+    public int Level => LevelFromXp(Xp);
+    public int XpToNextLevel => XpToNext(Xp);
+
+    // --- Апгрейды ----------------------------------------------------------
+
+    public static readonly int[] UpgradeCost = { 400, 900, 1600 };  // тир 1..3
+
+    /// <summary>Множитель ёмкости батареи: +20 % за тир (до 1.6).</summary>
+    public float BatteryFactor => 1f + 0.2f * BatteryTier;
+
+    /// <summary>Множитель тяги/скоростей: +8 % за тир (до 1.24).</summary>
+    public float MotorFactor => 1f + 0.08f * MotorTier;
+
+    /// <summary>Бонус радиуса засчитываемой съёмки: +6 м за тир.</summary>
+    public float CameraRadiusBonus => 6f * CameraTier;
+
+    /// <summary>Покупка апгрейда: true — куплено (сняты деньги).</summary>
+    public bool TryBuy(string kind, int currentCostTier)
+    {
+        int tier = kind switch
+        {
+            "battery" => BatteryTier,
+            "motor" => MotorTier,
+            "camera" => CameraTier,
+            _ => 3,
+        };
+        if (tier >= 3) return false;
+        int cost = UpgradeCost[Math.Clamp(currentCostTier, 0, 2)];
+        if (Money < cost) return false;
+        Money -= cost;
+        switch (kind)
+        {
+            case "battery": BatteryTier++; break;
+            case "motor": MotorTier++; break;
+            case "camera": CameraTier++; break;
+        }
+        return true;
+    }
+
+    // --- Награды -----------------------------------------------------------
+
+    /// <summary>Базовая выплата за квест по типу и уровню сложности.
+    /// Сложность = уровень оператора (растут радиусы/ветер/ночь).</summary>
+    public static (int money, int xp) QuestReward(string type, int level)
+    {
+        int baseMoney = type switch
+        {
+            "photo" => 180,
+            "delivery" => 240,
+            "search" => 300,
+            "patrol" => 340,
+            "race" => 380,
+            _ => 150,
+        };
+        int baseXp = type switch
+        {
+            "photo" => 60,
+            "delivery" => 80,
+            "search" => 100,
+            "patrol" => 110,
+            "race" => 130,
+            _ => 50,
+        };
+        float scale = 1f + 0.15f * (level - 1);
+        return ((int)MathF.Round(baseMoney * scale / 10f) * 10,
+                (int)MathF.Round(baseXp * scale / 5f) * 5);
+    }
+
+    public void ApplyReward(int money, int xp)
+    {
+        Money += money;
+        Xp += xp;
+        MissionsDone++;
+    }
+
+    // --- Сохранение --------------------------------------------------------
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = true,
+    };
+
+    public string ToJson() => JsonSerializer.Serialize(this, JsonOpts);
+
+    public static GameProfile FromJson(string json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<GameProfile>(json) ?? new GameProfile();
+        }
+        catch
+        {
+            return new GameProfile();
+        }
+    }
+
+    public static string DefaultPath() =>
+        Path.Combine(ProjectSettingsUserDir(), "drone_save.json");
+
+    /// <summary>Каталог пользовательских данных Godot (user://) без Godot-вызовов
+    /// в тестах: в рантайме — ProjectSettings.GlobalizePath("user://").</summary>
+    public static Func<string> UserDirResolver = () =>
+        Godot.ProjectSettings.GlobalizePath("user://");
+
+    private static string ProjectSettingsUserDir() =>
+        Path.Combine(UserDirResolver(), "drone_save.json");
+
+    public void Save() =>
+        File.WriteAllText(ProjectSettingsUserDir(), ToJson());
+
+    public static GameProfile Load()
+    {
+        string path = ProjectSettingsUserDir();
+        return File.Exists(path) ? FromJson(File.ReadAllText(path)) : new GameProfile();
+    }
+}

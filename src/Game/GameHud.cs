@@ -1,0 +1,567 @@
+using Godot;
+using System;
+using System.Collections.Generic;
+
+namespace GodotOsmRender;
+
+/// <summary>
+/// HUD «Оператора БПЛА»: панель квеста, телеметрия (высота, скорости,
+/// батарея, ветер), компас, индикаторы стиков Mode 2, радар с целями,
+/// уведомления, вспышка фото, предупреждающие баннеры и доска квестов
+/// с магазином апгрейдов. Вся вёрстка — кодом (как OsmInfoPanel).
+/// </summary>
+public partial class GameHud : CanvasLayer
+{
+    // Панели
+    private PanelContainer _missionPanel;
+    private Label _missionTitle, _missionDesc, _missionProgress, _missionTimer;
+    private PanelContainer _telemetryPanel;
+    private Label _altL, _hdL, _vsL, _batL, _windL, _homeL, _modeL, _viewL;
+    private ProgressBar _batBar;
+    private Label _compass;
+    private Label _warnBanner;
+    private ColorRect _flash;
+    private Label _crosshair;
+
+    // Стики и радар
+    private StickIndicator _stickL, _stickR;
+    private RadarIndicator _radar;
+
+    // Уведомления
+    private VBoxContainer _toasts;
+    private readonly List<(Label l, float t)> _toastTimers = new();
+
+    // Доска квестов / магазин
+    private PanelContainer _board;
+    private VBoxContainer _boardQuests;
+    private Label _boardMoney, _boardProfile;
+    private VBoxContainer _shopBox;
+    private Label _shopMoney;
+
+    // Данные для индикаторов (обновляются GameRoot)
+    public Vector3 DronePos, DroneVel = Vector3.Zero;
+    public float DroneYaw, GimbalPitch;
+    public Vector3 HomePos;
+    public string CompassText = "";
+    public float Battery = 100f;
+    public float WindSpeed;
+    public float WindDirRad;
+    public string ModeText = "GPS";
+    public string ViewText = "ТРЕТЬЕ ЛИЦО";
+    public Quest ActiveQuest;
+    public List<Quest> Lineup = new();
+    public List<QuestTarget> SearchZone;   // зона поиска (круг) для радара
+    public float PhotoRadius;
+    public GameProfile Profile;
+
+    public event Action<int> QuestSelected;   // индекс линейки
+    public event Action<string> UpgradeBought; // battery|motor|camera
+    public event Action QuestAbandoned;
+
+    private static readonly Color PanelBg = new(0.03f, 0.05f, 0.08f, 0.82f);
+    private static readonly Color Accent = new(0.35f, 0.75f, 1f);
+    private static readonly Color Warn = new(1f, 0.55f, 0.1f);
+    private static readonly Color Bad = new(1f, 0.25f, 0.2f);
+    private static readonly Color Good = new(0.4f, 0.9f, 0.5f);
+
+    public override void _Ready()
+    {
+        // --- Панель квеста (верх-лево) ---
+        _missionPanel = MakePanel(12f, 46f, 330f, 0f, false);
+        var mv = new VBoxContainer();
+        _missionPanel.AddChild(mv);
+        _missionTitle = MakeLabel("Квест не выбран", 16, Accent);
+        mv.AddChild(_missionTitle);
+        _missionDesc = MakeLabel("", 12, new Color(0.85f, 0.9f, 1f), wrap: true);
+        mv.AddChild(_missionDesc);
+        _missionProgress = MakeLabel("", 13, Colors.White);
+        mv.AddChild(_missionProgress);
+        _missionTimer = MakeLabel("", 13, Warn);
+        mv.AddChild(_missionTimer);
+        AddChild(_missionPanel);
+
+        // --- Телеметрия (верх-право) ---
+        _telemetryPanel = MakePanel(-250f, 46f, 238f, 0f, right: true);
+        var tv = new VBoxContainer();
+        _telemetryPanel.AddChild(tv);
+        _altL = MakeLabel("ALT 0 м (AGL 0)", 13, Colors.White);
+        _hdL = MakeLabel("Скорость 0 м/с", 13, Colors.White);
+        _vsL = MakeLabel("Верт. 0.0 м/с", 13, Colors.White);
+        _windL = MakeLabel("Ветер 0 м/с", 13, new Color(0.7f, 0.85f, 1f));
+        _homeL = MakeLabel("До базы 0 м", 13, new Color(0.85f, 0.9f, 1f));
+        _modeL = MakeLabel("Режим GPS", 13, Good);
+        _viewL = MakeLabel("V: вид от 3-го лица", 11, new Color(0.6f, 0.7f, 0.8f));
+        tv.AddChild(_altL); tv.AddChild(_hdL); tv.AddChild(_vsL);
+        tv.AddChild(_windL); tv.AddChild(_homeL); tv.AddChild(_modeL);
+        tv.AddChild(_viewL);
+        var batRow = new HBoxContainer();
+        _batBar = new ProgressBar
+        {
+            MinValue = 0, MaxValue = 100, Value = 100,
+            ShowPercentage = false,
+            CustomMinimumSize = new Vector2(150f, 14f),
+            SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+        };
+        _batBar.AddThemeStyleboxOverride("background", new StyleBoxFlat
+        {
+            BgColor = new Color(0.1f, 0.12f, 0.16f),
+            CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3,
+            CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3,
+        });
+        _batBar.AddThemeStyleboxOverride("fill", new StyleBoxFlat
+        {
+            BgColor = Good,
+            CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3,
+            CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3,
+        });
+        batRow.AddChild(_batBar);
+        _batL = MakeLabel("100%", 13, Good);
+        batRow.AddChild(_batL);
+        tv.AddChild(batRow);
+        AddChild(_telemetryPanel);
+
+        // --- Компас (верх-центр) ---
+        _compass = MakeLabel("N", 15, Colors.White);
+        _compass.SetAnchorsPreset(Control.LayoutPreset.CenterTop);
+        _compass.Position = new Vector2(-40f, 12f);
+        _compass.CustomMinimumSize = new Vector2(80f, 20f);
+        _compass.HorizontalAlignment = HorizontalAlignment.Center;
+        AddChild(_compass);
+
+        // --- Предупреждение (центр-верх) ---
+        _warnBanner = MakeLabel("", 18, Colors.White);
+        _warnBanner.SetAnchorsPreset(Control.LayoutPreset.CenterTop);
+        _warnBanner.Position = new Vector2(-260f, 110f);
+        _warnBanner.CustomMinimumSize = new Vector2(520f, 30f);
+        _warnBanner.HorizontalAlignment = HorizontalAlignment.Center;
+        _warnBanner.Visible = false;
+        AddChild(_warnBanner);
+
+        // --- Стики (низ-лево) ---
+        _stickL = new StickIndicator { LabelText = "ГАЗ/РЫСКАНИЕ" };
+        _stickL.Position = new Vector2(16f, -160f);
+        _stickL.SetAnchorsPreset(Control.LayoutPreset.BottomLeft);
+        AddChild(_stickL);
+        _stickR = new StickIndicator { LabelText = "ТАНГАЖ/КРЕН" };
+        _stickR.Position = new Vector2(140f, -160f);
+        _stickR.SetAnchorsPreset(Control.LayoutPreset.BottomLeft);
+        AddChild(_stickR);
+
+        // --- Радар (низ-право) ---
+        _radar = new RadarIndicator();
+        _radar.Position = new Vector2(-210f, -210f);
+        _radar.SetAnchorsPreset(Control.LayoutPreset.BottomRight);
+        AddChild(_radar);
+
+        // --- Уведомления (низ-центр) ---
+        _toasts = new VBoxContainer();
+        _toasts.SetAnchorsPreset(Control.LayoutPreset.CenterBottom);
+        _toasts.Position = new Vector2(-200f, -170f);
+        _toasts.CustomMinimumSize = new Vector2(400f, 0f);
+        AddChild(_toasts);
+
+        // --- Вспышка фото + прицел ---
+        _flash = new ColorRect { Color = new Color(1, 1, 1, 0), MouseFilter = Control.MouseFilterEnum.Ignore };
+        _flash.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        AddChild(_flash);
+        _crosshair = MakeLabel("+", 22, new Color(1f, 1f, 1f, 0.75f));
+        _crosshair.SetAnchorsPreset(Control.LayoutPreset.Center);
+        _crosshair.Position = new Vector2(-10f, -16f);
+        AddChild(_crosshair);
+
+        BuildBoard();
+    }
+
+    // ------------------------------------------------------------------
+    // Доска квестов + магазин
+    // ------------------------------------------------------------------
+
+    private void BuildBoard()
+    {
+        _board = MakePanel(-260f, 60f, 520f, 0f, center: true);
+        _board.Visible = false;
+        var root = new VBoxContainer { CustomMinimumSize = new Vector2(0f, 300f) };
+        _board.AddChild(root);
+        _boardMoney = MakeLabel("", 15, Good);
+        root.AddChild(_boardMoney);
+        _boardProfile = MakeLabel("", 12, new Color(0.7f, 0.8f, 0.9f));
+        root.AddChild(_boardProfile);
+        root.AddChild(MakeLabel("— Задания (выберите) —", 13, Accent));
+        _boardQuests = new VBoxContainer();
+        root.AddChild(_boardQuests);
+        root.AddChild(MakeLabel("— Мастерская —", 13, Accent));
+        _shopBox = new VBoxContainer();
+        root.AddChild(_shopBox);
+        var close = new Button { Text = "Закрыть [Tab]" };
+        close.AddThemeFontSizeOverride("font_size", 13);
+        close.Pressed += () => ShowBoard(false);
+        root.AddChild(close);
+        AddChild(_board);
+        RefreshShop();
+    }
+
+    private void RefreshShop()
+    {
+        foreach (var c in _shopBox.GetChildren())
+            c.QueueFree();
+        var rows = new (string kind, string name)[]
+        {
+            ("battery", "Батарея +20 % (тир 0–3)"),
+            ("motor", "Тяга/скорость +8 % (тир 0–3)"),
+            ("camera", "Оптика: радиус съёмки +6 м (тир 0–3)"),
+        };
+        foreach (var (kind, name) in rows)
+        {
+            var b = new Button { Text = $"{name} — {GameProfile.UpgradeCost[0]} ₽" };
+            b.AddThemeFontSizeOverride("font_size", 12);
+            string k = kind;
+            b.Pressed += () => UpgradeBought?.Invoke(k);
+            _shopBox.AddChild(b);
+        }
+        if (_shopMoney != null)
+        {
+            _shopBox.RemoveChild(_shopMoney);
+            _shopMoney.QueueFree();
+        }
+        _shopMoney = MakeLabel("", 11, new Color(0.6f, 0.7f, 0.8f));
+        _shopBox.AddChild(_shopMoney);
+    }
+
+    public void ShowBoard(bool on)
+    {
+        _board.Visible = on;
+        if (on) RefreshBoard();
+        Input.MouseMode = on
+            ? Input.MouseModeEnum.Visible
+            : Input.MouseModeEnum.Captured;
+    }
+
+    public bool BoardVisible => _board != null && _board.Visible;
+
+    public void RefreshBoard()
+    {
+        if (Profile == null) return;
+        _boardMoney.Text = $"Деньги: {Profile.Money} ₽";
+        _boardProfile.Text =
+            $"Уровень {Profile.Level} · опыт {Profile.Xp} (до следующего {GameProfile.XpToNext(Profile.Xp)}) · " +
+            $"миссий {Profile.MissionsDone} · фото {Profile.PhotosTotal} · крашей {Profile.Crashes}";
+
+        foreach (var c in _boardQuests.GetChildren())
+            c.QueueFree();
+        for (int i = 0; i < Lineup.Count; i++)
+        {
+            var q = Lineup[i];
+            bool locked = ActiveQuest is { Done: false, Failed: false } && ActiveQuest != q;
+            string status = q.Done ? "✓ выполнено"
+                : q.Failed ? "✗ провалено"
+                : ActiveQuest == q ? "▶ выполняется"
+                : locked ? "— завершите текущий" : "";
+            var b = new Button
+            {
+                Text = $"{i + 1}. {q.Title} · +{q.RewardMoney:F0}₽ +{q.RewardXp:F0}XP {status}",
+                Disabled = locked && ActiveQuest != q,
+            };
+            b.AddThemeFontSizeOverride("font_size", 12);
+            int idx = i;
+            b.Pressed += () => QuestSelected?.Invoke(idx);
+            _boardQuests.AddChild(b);
+            var d = MakeLabel(q.Description, 11, new Color(0.65f, 0.75f, 0.85f), wrap: true);
+            _boardQuests.AddChild(d);
+        }
+        if (ActiveQuest is { Done: false, Failed: false })
+        {
+            var ab = new Button { Text = "Отменить текущий квест (без штрафа)" };
+            ab.AddThemeFontSizeOverride("font_size", 12);
+            ab.Pressed += () => QuestAbandoned?.Invoke();
+            _boardQuests.AddChild(ab);
+        }
+        RefreshShop();
+    }
+
+    // ------------------------------------------------------------------
+    // Обновление кадров
+    // ------------------------------------------------------------------
+
+    public override void _Process(double delta)
+    {
+        float dt = (float)delta;
+
+        // Телеметрия
+        float ground = GroundSample?.Invoke(DronePos.X, DronePos.Z) ?? 0f;
+        float agl = DronePos.Y - ground;
+        _altL.Text = $"ALT {DronePos.Y:F0} м (AGL {agl:F0})";
+        _hdL.Text = $"Скорость {new Vector2(DroneVel.X, DroneVel.Z).Length():F1} м/с";
+        _vsL.Text = $"Верт. {(DroneVel.Y >= 0 ? "+" : "")}{DroneVel.Y:F1} м/с";
+        _windL.Text = $"Ветер {WindSpeed:F1} м/с {WindArrow()}";
+        float distHome = new Vector2(DronePos.X - HomePos.X, DronePos.Z - HomePos.Z).Length();
+        _homeL.Text = $"До базы {distHome:F0} м";
+        _modeL.Text = $"Режим {ModeText}";
+        _viewL.Text = $"V: {ViewText} · Q/E подвес {GimbalPitch:F0}°";
+        _batBar.Value = Battery;
+        _batL.Text = $"{Battery:F0}%";
+        var batCol = Battery > 40f ? Good : Battery > 15f ? Warn : Bad;
+        _batL.AddThemeColorOverride("font_color", batCol);
+        ((StyleBoxFlat)_batBar.GetThemeStylebox("fill")).BgColor = batCol;
+        _compass.Text = CompassText;
+
+        // Стики/радар
+        var inp = LastInput;
+        _stickL.SetValues(inp.Climb, inp.Yaw);
+        _stickR.SetValues(inp.Pitch, inp.Roll);
+        _radar.DronePos = DronePos;
+        _radar.DroneYaw = DroneYaw;
+        _radar.HomePos = HomePos;
+        _radar.Quest = ActiveQuest;
+        _radar.Lineup = Lineup;
+        _radar.QueueRedraw();
+        _stickL.QueueRedraw();
+        _stickR.QueueRedraw();
+
+        // Панель квеста
+        if (ActiveQuest is { } q)
+        {
+            _missionTitle.Text = q.Title;
+            _missionDesc.Text = q.Description;
+            _missionProgress.Text = q.ProgressText();
+            _missionTimer.Text = q.TimeLimitSec > 0
+                ? $"Время: {MathF.Max(0f, q.TimeLimitSec - q.Elapsed):F0} с"
+                    + (q.TimeLimitSec - q.Elapsed < 0 ? " — ПРОВАЛ" : "")
+                : "";
+            _missionTimer.Visible = q.TimeLimitSec > 0;
+            _missionPanel.Visible = true;
+        }
+        else
+        {
+            _missionTitle.Text = "Нет активного задания [Tab]";
+            _missionDesc.Text = "Откройте доску заданий и выберите заказ.";
+            _missionProgress.Text = "";
+            _missionTimer.Visible = false;
+        }
+
+        // Таймеры уведомлений
+        for (int i = _toastTimers.Count - 1; i >= 0; i--)
+        {
+            var (l, t) = _toastTimers[i];
+            t -= dt;
+            if (t <= 0f)
+            {
+                _toasts.RemoveChild(l);
+                l.QueueFree();
+                _toastTimers.RemoveAt(i);
+            }
+            else if (t < 1.2f)
+                l.Modulate = new Color(1, 1, 1, t / 1.2f);
+        }
+    }
+
+    public Func<float, float, float> GroundSample;
+    public FlightInput LastInput;
+
+    private string WindArrow()
+    {
+        // Стрелка по экрану: север = −Z,yaw дрона не важен (метео)
+        float deg = WindDirRad * 180f / MathF.PI;
+        string a = deg switch
+        {
+            >= -22.5f and < 22.5f => "↑",      // южный ветер (дует к северу)
+            >= 22.5f and < 67.5f => "↗",
+            >= 67.5f and < 112.5f => "→",
+            >= 112.5f and < 157.5f => "↘",
+            >= 157.5f or < -157.5f => "↓",
+            >= -157.5f and < -112.5f => "↙",
+            >= -112.5f and < -67.5f => "←",
+            _ => "↖",
+        };
+        return a;
+    }
+
+    // ------------------------------------------------------------------
+    // События
+    // ------------------------------------------------------------------
+
+    public void Toast(string text, Color? color = null)
+    {
+        var l = MakeLabel(text, 14, color ?? Colors.White);
+        l.HorizontalAlignment = HorizontalAlignment.Center;
+        l.AddThemeColorOverride("font_outline_color", new Color(0, 0, 0, 0.9f));
+        l.AddThemeConstantOverride("outline_size", 6);
+        _toasts.AddChild(l);
+        _toastTimers.Add((l, 4.5f));
+        if (_toastTimers.Count > 5)
+        {
+            var (l0, _) = _toastTimers[0];
+            _toasts.RemoveChild(l0);
+            l0.QueueFree();
+            _toastTimers.RemoveAt(0);
+        }
+    }
+
+    public void SetWarning(string text, Color? color = null)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            _warnBanner.Visible = false;
+            return;
+        }
+        _warnBanner.Text = text;
+        _warnBanner.AddThemeColorOverride("font_color", color ?? Colors.White);
+        _warnBanner.Visible = true;
+    }
+
+    public void PhotoFlash()
+    {
+        _flash.Color = new Color(1, 1, 1, 0.85f);
+        var tw = CreateTween();
+        tw.TweenProperty(_flash, "color:a", 0f, 0.35f);
+    }
+
+    // ------------------------------------------------------------------
+    // Хелперы вёрстки
+    // ------------------------------------------------------------------
+
+    private static PanelContainer MakePanel(float x, float y, float width, float height,
+        bool right = false, bool center = false)
+    {
+        var p = new PanelContainer();
+        p.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+        {
+            BgColor = PanelBg,
+            CornerRadiusTopLeft = 8, CornerRadiusTopRight = 8,
+            CornerRadiusBottomLeft = 8, CornerRadiusBottomRight = 8,
+            ContentMarginLeft = 12, ContentMarginRight = 12,
+            ContentMarginTop = 10, ContentMarginBottom = 10,
+        });
+        p.MouseFilter = Control.MouseFilterEnum.Ignore;
+        if (center)
+        {
+            p.SetAnchorsPreset(Control.LayoutPreset.Center);
+            p.Position = new Vector2(x, y);
+            p.CustomMinimumSize = new Vector2(width, height);
+        }
+        else
+        {
+            p.AnchorLeft = right ? 1f : 0f;
+            p.AnchorRight = right ? 1f : 0f;
+            p.AnchorTop = 0f;
+            p.AnchorBottom = 0f;
+            p.OffsetLeft = right ? x : x;
+            p.OffsetRight = right ? x + width : x + width;
+            p.OffsetTop = y;
+            p.OffsetBottom = y + MathF.Max(height, 40f);
+            p.GrowHorizontal = right ? Control.GrowDirection.Begin : Control.GrowDirection.End;
+        }
+        return p;
+    }
+
+    private static Label MakeLabel(string text, int size, Color color, bool wrap = false)
+    {
+        var l = new Label { Text = text };
+        l.AddThemeFontSizeOverride("font_size", size);
+        l.AddThemeColorOverride("font_color", color);
+        l.MouseFilter = Control.MouseFilterEnum.Ignore;
+        if (wrap)
+        {
+            l.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            l.CustomMinimumSize = new Vector2(300f, 0f);
+        }
+        return l;
+    }
+}
+
+/// <summary>Индикатор стика: рамка + точка положения, подпись.</summary>
+public partial class StickIndicator : Control
+{
+    public string LabelText;
+    public float Vx, Vy;   // −1..1
+
+    public void SetValues(float x, float y)
+    {
+        Vx = x;
+        Vy = y;
+    }
+
+    public override void _Draw()
+    {
+        var s = new Vector2(104f, 104f);
+        DrawRect(new Rect2(Vector2.Zero, s), new Color(0.03f, 0.05f, 0.08f, 0.82f));
+        DrawRect(new Rect2(Vector2.Zero, s), new Color(0.35f, 0.75f, 1f, 0.5f), false, 1.5f);
+        DrawLine(new Vector2(s.X / 2, 0), new Vector2(s.X / 2, s.Y),
+            new Color(1, 1, 1, 0.15f), 1f);
+        DrawLine(new Vector2(0, s.Y / 2), new Vector2(s.X, s.Y / 2),
+            new Color(1, 1, 1, 0.15f), 1f);
+        var pos = new Vector2(s.X / 2 + Vx * s.X / 2 * 0.9f,
+                              s.Y / 2 - Vy * s.Y / 2 * 0.9f);
+        DrawCircle(pos, 7f, new Color(0.4f, 0.9f, 1f, 0.95f));
+        var font = ThemeDB.FallbackFont;
+        DrawString(font, new Vector2(2f, -6f), LabelText,
+            HorizontalAlignment.Left, s.X, 10, new Color(0.7f, 0.8f, 0.9f));
+    }
+}
+
+/// <summary>Радар: дрон в центре, север вверх, база и цели квеста.</summary>
+public partial class RadarIndicator : Control
+{
+    public Vector3 DronePos;
+    public float DroneYaw;
+    public Vector3 HomePos;
+    public Quest Quest;
+    public List<Quest> Lineup;
+    private const float R = 95f;
+    private const float RangeM = 1600f;
+
+    public override void _Draw()
+    {
+        var c = new Vector2(R, R);
+        DrawCircle(c, R, new Color(0.03f, 0.05f, 0.08f, 0.8f));
+        DrawArc(c, R, 0, MathF.Tau, 48, new Color(0.35f, 0.75f, 1f, 0.6f), 1.5f);
+        DrawArc(c, R / 2f, 0, MathF.Tau, 32, new Color(1, 1, 1, 0.12f), 1f);
+        var font = ThemeDB.FallbackFont;
+        DrawString(font, new Vector2(R - 6f, 14f), "N", HorizontalAlignment.Left,
+            20f, 12, new Color(0.8f, 0.9f, 1f));
+
+        Vector2 Map(Vector3 w)
+        {
+            Vector3 d = w - DronePos;
+            float k = R / RangeM;
+            // мир: x — восток (вправо), z — юг (вниз); радар север вверх
+            return c + new Vector2(d.X * k, d.Z * k);
+        }
+
+        // База
+        var hp = Map(HomePos);
+        DrawCircle(hp, 4f, new Color(0.4f, 0.9f, 0.5f));
+        DrawString(font, hp + new Vector2(6f, -6f), "H", HorizontalAlignment.Left,
+            20f, 11, new Color(0.4f, 0.9f, 0.5f));
+
+        // Цели линейки (неактивные — точки) и активного квеста
+        if (Lineup != null)
+            foreach (var q in Lineup)
+                if (q is { Done: false, Failed: false } && Quest != q)
+                    foreach (var t in q.Targets)
+                        DrawCircle(Map(t.WorldPos), 2.5f, new Color(1, 1, 1, 0.35f));
+        if (Quest is { Done: false, Failed: false } act)
+        {
+            var cur = act.CurrentTarget();
+            foreach (var t in act.Targets)
+            {
+                bool isCur = cur == t;
+                if (act.Type == "search")
+                {
+                    // Зона поиска: пунктирный круг
+                    DrawArc(Map(t.WorldPos), 240f * R / RangeM, 0, MathF.Tau, 40,
+                        new Color(1f, 0.7f, 0.15f, 0.8f), 2f);
+                }
+                DrawCircle(Map(t.WorldPos), isCur ? 5f : 3.5f,
+                    isCur ? new Color(1f, 0.8f, 0.2f) : new Color(0.35f, 0.75f, 1f));
+            }
+        }
+
+        // Дрон: треугольник направления в центре
+        var fwd = new Vector2(-MathF.Sin(DroneYaw), -MathF.Cos(DroneYaw));
+        var left = new Vector2(-fwd.Y, fwd.X);
+        DrawColoredPolygon(new[]
+        {
+            c + fwd * 9f, c + fwd * -5f + left * 6f, c + fwd * -5f - left * 6f,
+        }, new Color(0.4f, 0.9f, 1f));
+    }
+}
