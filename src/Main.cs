@@ -1213,6 +1213,7 @@ public partial class Main : Node3D
 
         var hud = _hud = new CanvasLayer();
         _status = MakeLabel(24, new Vector2(16, 12));
+        _status.Visible = !GameMode;   // v0.88: в игре статус рендерера не нужен
         _info = MakeLabel(17, new Vector2(16, 828));
         _info.Visible = false;
         _hint = MakeLabel(15, new Vector2(16, 56));
@@ -5693,8 +5694,10 @@ public partial class Main : Node3D
         addrHost.Free();
         mainInst.Free();
 
-        // v0.86: самотест игры «Оператор БПЛА» — физика, коллизии, квесты, экономика
-        fails += GameSelfTest.RunAll(Check);
+        // v0.86: самотест игры «Оператор БПЛА» — физика, коллизии, квесты, экономика.
+        // v0.88: без «+=»: RunAll считает через общий Check (замыкание на fails),
+        // а compound-assignment читал старое значение ДО вызова и затирал инкременты.
+        GameSelfTest.RunAll(Check);
 
         return fails;
     }

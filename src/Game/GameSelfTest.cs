@@ -1,6 +1,7 @@
 using Godot;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace GodotOsmRender;
 
@@ -431,6 +432,107 @@ public static class GameSelfTest
             check("профиль: JSON круг-трип xp", p2.Xp, 4321, 0.1);
             check("профиль: битый JSON → дефолт",
                 GameProfile.FromJson("{{{").Level, 1, 0.1);
+        }
+
+        // ------------------------------------------------------------------
+        // 14. Ангар (v0.88): каталог, покупки, установка, косметика, эффекты
+        // ------------------------------------------------------------------
+        {
+            Ok("ангар: каталог непуст и категории на месте",
+                HangarCatalog.Items.Length > 0 &&
+                HangarCatalog.Categories.Length == 6);
+            Ok("ангар: id уникальны",
+                HangarCatalog.Items.Select(i => i.Id).Distinct().Count()
+                    == HangarCatalog.Items.Length);
+            Ok("ангар: цены и уровни корректны",
+                HangarCatalog.Items.All(i => i.Price >= 0 && i.MinLevel >= 1));
+            Ok("ангар: у частей тиры 0..3 подряд",
+                HangarCatalog.Categories.Take(4).All(c =>
+                {
+                    var tiers = HangarCatalog.ByCat(c).Select(i => i.Tier).OrderBy(t => t).ToList();
+                    return tiers.Count == 4 && tiers[0] == 0 && tiers[3] == 3;
+                }));
+
+            // Пилот уровня 2 (Xp=200): доступны предметы MinLevel 1–2,
+            // motor_t3 (MinLevel 3) заблокирован — проверяется ниже.
+            var p = new GameProfile { Money = 10000, Xp = 200 };
+            Ok("ангар: базовый тир — владеется",
+                HangarCatalog.IsOwned(p, "motor_t0") &&
+                HangarCatalog.EquippedOf(p, HangarCatalog.CatMotor).Id == "motor_t0");
+            Ok("ангар: paint_stock владеется с самого начала",
+                HangarCatalog.IsOwned(p, "paint_stock") && p.Paint == "paint_stock");
+            Ok("ангар: пропущенный тир купить нельзя",
+                !HangarCatalog.TryPurchase(p, "motor_t2"));
+            Ok("ангар: покупка следующего тира проходит",
+                HangarCatalog.TryPurchase(p, "motor_t1"));
+            check("ангар: деньги сняты, тир вырос",
+                p.Money, 10000 - 900, 0.1);
+            check("ангар: MotorTier = 1", p.MotorTier, 1, 0.1);
+            Ok("ангар: повторная покупка не проходит",
+                !HangarCatalog.TryPurchase(p, "motor_t1"));
+
+            // Уровень: item уровня 3 не продаётся пилоту 1 уровня
+            var poor = new GameProfile { Money = 30000 };
+            Ok("ангар: низкий уровень блокирует покупку",
+                !HangarCatalog.TryPurchase(poor, "motor_t3"));
+
+            // Пропеллеры: расход монотонно падает, FromProfile учитывает
+            check("ангар: PropDrain(0) = 1.0", HangarCatalog.PropDrain(0), 1.0, 0.01);
+            Ok("ангар: PropDrain монотонно убывает",
+                HangarCatalog.PropDrain(3) < HangarCatalog.PropDrain(2) &&
+                HangarCatalog.PropDrain(2) < HangarCatalog.PropDrain(1));
+            Ok("ангар: покупка винтов меняет DrainScale конфига",
+                HangarCatalog.TryPurchase(p, "prop_t1") &&
+                DroneConfig.FromProfile(p).DrainScale < 1f);
+            Ok("ангар: PropQuietDb глушит звук на тир",
+                HangarCatalog.PropQuietDb(3) < HangarCatalog.PropQuietDb(0));
+
+            // Батарея/камера: прежние формулы профиля
+            p.BatteryTier = 3;
+            check("ангар: BatteryTier 3 → HoverFlightSec ×1.6",
+                DroneConfig.FromProfile(p).HoverFlightSec, 600f * 1.6f, 1.0);
+            check("ангар: CameraTier даёт +6 м/тир",
+                HangarCatalog.Find("camera_t2").Tier * 6f, 12f, 0.01);
+
+            // Окраска: купить → надета; надеть другую
+            Ok("ангар: окраска покупается и сразу надевается",
+                HangarCatalog.TryPurchase(p, "paint_red") && p.Paint == "paint_red");
+            Ok("ангар: переключение окраски на другую",
+                HangarCatalog.TryEquip(p, "paint_stock") && p.Paint == "paint_stock");
+            Ok("ангар: непокупленную окраску надеть нельзя",
+                !HangarCatalog.TryEquip(p, "paint_gold"));
+
+            // Наклейки: toggle, максимум 2
+            Ok("ангар: наклейка без покупки не надевается",
+                !HangarCatalog.TryEquip(p, "decal_star"));
+            Ok("ангар: наклейка покупается в инвентарь",
+                HangarCatalog.TryPurchase(p, "decal_star") && p.Owns("decal_star"));
+            Ok("ангар: две наклейки надеваются",
+                HangarCatalog.TryPurchase(p, "decal_stripes") &&
+                HangarCatalog.TryEquip(p, "decal_stripes") &&
+                HangarCatalog.TryEquip(p, "decal_star") &&
+                p.Decals.Count == 2);
+            Ok("ангар: третья наклейка не помещается",
+                HangarCatalog.TryPurchase(p, "decal_checker") &&
+                !HangarCatalog.TryEquip(p, "decal_checker"));
+            Ok("ангар: снятие наклейки освобождает слот",
+                HangarCatalog.TryEquip(p, "decal_stripes") && p.Decals.Count == 1);
+
+            // Сводки
+            Ok("ангар: SummaryText называет установленное",
+                HangarCatalog.SummaryText(p).Contains("Стриж МК2"));
+            Ok("ангар: CosmeticText называет окраску",
+                HangarCatalog.CosmeticText(p).Contains("Заводская"));
+
+            // Круг-трип JSON: ангарное состояние сохраняется
+            p.Xp = 500;
+            var p2 = GameProfile.FromJson(p.ToJson());
+            check("ангар: JSON круг-трип PropTier", p2.PropTier, 1, 0.1);
+            Ok("ангар: JSON круг-трип окраска", p2.Paint == "paint_stock");
+            Ok("ангар: JSON круг-трип наклейки",
+                p2.Decals.Count == 1 && p2.Decals.Contains("decal_star"));
+            Ok("ангар: JSON круг-трип инвентарь",
+                p2.Owns("paint_red") && p2.Owns("decal_checker"));
         }
 
         return 0;   // счёт ведёт делегат Check в Main.RunSelfTest

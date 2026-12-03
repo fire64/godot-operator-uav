@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.Collections.Generic;
 
 namespace GodotOsmRender;
 
@@ -39,6 +40,12 @@ public partial class DroneController : Node3D
     private bool _rth;
     private float _lowBatteryRthDone;
 
+    // v0.88: материалы/узлы для ангарной кастомизации
+    private StandardMaterial3D _paintMat, _accentMat, _gimbalMat, _bladeMat;
+    private MeshInstance3D _batteryMesh, _gimbalBall;
+    private readonly List<MeshInstance3D> _blades = new();
+    private Node3D _decalRoot;
+
     public bool RthActive => _rth;
     public Camera3D FpvCamera => _fpv;
 
@@ -49,8 +56,17 @@ public partial class DroneController : Node3D
         Config ??= new DroneConfig();
         State ??= new DroneState();
 
-        var bodyMat = new StandardMaterial3D { AlbedoColor = new Color(0.16f, 0.18f, 0.22f) };
+        // Материалы хранятся в полях — ангар перекрашивает их на живую
+        _paintMat = new StandardMaterial3D { AlbedoColor = new Color(0.16f, 0.18f, 0.22f) };
+        _accentMat = new StandardMaterial3D { AlbedoColor = new Color(0.35f, 0.55f, 0.75f) };
         var darkMat = new StandardMaterial3D { AlbedoColor = new Color(0.08f, 0.09f, 0.11f) };
+        var batteryMat = new StandardMaterial3D { AlbedoColor = new Color(0.10f, 0.11f, 0.13f) };
+        _gimbalMat = new StandardMaterial3D { AlbedoColor = new Color(0.08f, 0.09f, 0.11f) };
+        _bladeMat = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.10f, 0.10f, 0.12f, 0.85f),
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+        };
         var ledRed = new StandardMaterial3D
         {
             AlbedoColor = new Color(0.9f, 0.1f, 0.1f),
@@ -68,15 +84,16 @@ public partial class DroneController : Node3D
         AddChild(new MeshInstance3D
         {
             Mesh = new BoxMesh { Size = new Vector3(0.36f, 0.14f, 0.52f) },
-            MaterialOverride = bodyMat,
+            MaterialOverride = _paintMat,
         });
-        // Батарея-глыба сверху
-        AddChild(new MeshInstance3D
+        // Батарея-глыба сверху (масштабируется тиром батареи)
+        _batteryMesh = new MeshInstance3D
         {
             Mesh = new BoxMesh { Size = new Vector3(0.22f, 0.10f, 0.30f) },
             Position = new Vector3(0f, 0.11f, 0.04f),
-            MaterialOverride = darkMat,
-        });
+            MaterialOverride = batteryMat,
+        };
+        AddChild(_batteryMesh);
 
         // Лучи с моторами и винтами: NW/NE/SE/SW (перед — −Z)
         var dirs = new (float x, float z, bool front)[]
@@ -93,7 +110,7 @@ public partial class DroneController : Node3D
                 Mesh = new BoxMesh { Size = new Vector3(0.30f, 0.04f, 0.05f) },
                 Position = armPos,
                 RotationDegrees = new Vector3(0, MathF.Atan2(dx, dz) * 180f / MathF.PI, 0),
-                MaterialOverride = darkMat,
+                MaterialOverride = _paintMat,
             });
             AddChild(new MeshInstance3D
             {
@@ -102,21 +119,19 @@ public partial class DroneController : Node3D
                     TopRadius = 0.045f, BottomRadius = 0.05f, Height = 0.09f,
                 },
                 Position = armPos + new Vector3(0f, 0.07f, 0f),
-                MaterialOverride = bodyMat,
+                MaterialOverride = _accentMat,
             });
             var rotor = new Node3D { Position = armPos + new Vector3(0f, 0.13f, 0f) };
             for (int b = 0; b < 2; b++)
             {
-                rotor.AddChild(new MeshInstance3D
+                var blade = new MeshInstance3D
                 {
                     Mesh = new BoxMesh { Size = new Vector3(0.34f, 0.008f, 0.035f) },
                     RotationDegrees = new Vector3(0, b * 90f, 0),
-                    MaterialOverride = new StandardMaterial3D
-                    {
-                        AlbedoColor = new Color(0.10f, 0.10f, 0.12f, 0.85f),
-                        Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-                    },
-                });
+                    MaterialOverride = _bladeMat,
+                };
+                rotor.AddChild(blade);
+                _blades.Add(blade);
             }
             AddChild(rotor);
             _rotors[i] = rotor;
@@ -148,11 +163,12 @@ public partial class DroneController : Node3D
 
         // Подвес: узел с камерой (наклон по X)
         _gimbal = new Node3D { Position = new Vector3(0f, -0.06f, -0.26f) };
-        _gimbal.AddChild(new MeshInstance3D
+        _gimbalBall = new MeshInstance3D
         {
             Mesh = new SphereMesh { Radius = 0.055f, Height = 0.11f },
-            MaterialOverride = darkMat,
-        });
+            MaterialOverride = _gimbalMat,
+        };
+        _gimbal.AddChild(_gimbalBall);
         _fpv = new Camera3D
         {
             Fov = 78f,
@@ -163,6 +179,138 @@ public partial class DroneController : Node3D
         _gimbal.AddChild(_fpv);
         AddChild(_gimbal);
         ApplyGimbal();
+
+        // v0.88: контейнер наклеек (пересобирается ангаром)
+        _decalRoot = new Node3D { Name = "decals" };
+        AddChild(_decalRoot);
+    }
+
+    // --- Ангарная кастомизация (v0.88) --------------------------------------
+
+    /// <summary>Применить к модели окраску, запчасти и наклейки профиля.</summary>
+    public void ApplyHangarLook(GameProfile p)
+    {
+        if (p == null || _paintMat == null) return;
+        SetPaint(HangarCatalog.PaintColor(p.Paint), HangarCatalog.PaintAccent(p.Paint));
+        SetBatteryVisual(p.BatteryTier);
+        SetPropsVisual(p.PropTier);
+        SetCameraVisual(p.CameraTier);
+        ApplyDecals(p.Decals.ToArray());
+    }
+
+    /// <summary>Перекрасить корпус и акценты (моторные кольца).</summary>
+    public void SetPaint(Color body, Color accent)
+    {
+        if (_paintMat != null) _paintMat.AlbedoColor = body;
+        if (_accentMat != null) _accentMat.AlbedoColor = accent;
+    }
+
+    /// <summary>Тир батареи → размер глыбы на корпусе.</summary>
+    public void SetBatteryVisual(int tier)
+    {
+        if (_batteryMesh == null) return;
+        tier = Math.Clamp(tier, 0, 3);
+        _batteryMesh.Scale = new Vector3(1f + 0.09f * tier, 1f + 0.14f * tier, 1f + 0.09f * tier);
+    }
+
+    /// <summary>Тир пропеллеров → темнее/чуть крупнее лопасти.</summary>
+    public void SetPropsVisual(int tier)
+    {
+        if (_bladeMat == null) return;
+        tier = Math.Clamp(tier, 0, 3);
+        _bladeMat.AlbedoColor = tier == 0
+            ? new Color(0.10f, 0.10f, 0.12f, 0.85f)
+            : new Color(0.05f, 0.05f, 0.06f, 0.9f);
+        foreach (var b in _blades)
+            b.Scale = new Vector3(1f + 0.045f * tier, 1f, 1f);
+    }
+
+    /// <summary>Тир камеры → шар подвеса крупнее и с «оптическим» отливом.</summary>
+    public void SetCameraVisual(int tier)
+    {
+        if (_gimbalBall == null || _gimbalMat == null) return;
+        tier = Math.Clamp(tier, 0, 3);
+        _gimbalBall.Scale = new Vector3(1f + 0.08f * tier, 1f + 0.08f * tier, 1f + 0.12f * tier);
+        _gimbalMat.AlbedoColor = tier >= 3 ? new Color(0.16f, 0.24f, 0.38f)
+            : tier == 2 ? new Color(0.13f, 0.17f, 0.24f)
+            : new Color(0.08f, 0.09f, 0.11f);
+    }
+
+    /// <summary>Пересобрать наклейки из списка id (HangarCatalog.DecalColors).</summary>
+    public void ApplyDecals(string[] ids)
+    {
+        if (_decalRoot == null) return;
+        foreach (var c in _decalRoot.GetChildren()) c.QueueFree();
+        if (ids == null) return;
+        foreach (string id in ids)
+        {
+            var (c1, c2) = HangarCatalog.DecalColors(id);
+            switch (id)
+            {
+                case "decal_stripes":   // две продольные полосы по бокам батареи
+                    DecalBox(new Vector3(0.016f, 0.006f, 0.50f), new Vector3(0.135f, 0.073f, 0f), c1);
+                    DecalBox(new Vector3(0.016f, 0.006f, 0.50f), new Vector3(-0.135f, 0.073f, 0f), c1);
+                    break;
+                case "decal_racing":    // широкая полоса поверх батареи
+                    DecalBox(new Vector3(0.06f, 0.006f, 0.50f), new Vector3(0f, 0.163f, 0.02f), c1);
+                    DecalBox(new Vector3(0.014f, 0.006f, 0.50f), new Vector3(0.05f, 0.163f, 0.02f), c2);
+                    break;
+                case "decal_checker":   // ряд шашечек перед батареей
+                    for (int i = 0; i < 7; i++)
+                        DecalBox(new Vector3(0.026f, 0.005f, 0.026f),
+                            new Vector3(-0.12f + i * 0.04f, 0.073f, -0.20f),
+                            i % 2 == 0 ? c1 : c2);
+                    break;
+                case "decal_number":    // номерная пластина
+                    DecalBox(new Vector3(0.13f, 0.005f, 0.11f), new Vector3(0f, 0.162f, 0.03f), c1);
+                    DecalBox(new Vector3(0.03f, 0.007f, 0.055f), new Vector3(0.03f, 0.163f, 0.03f), c2);
+                    DecalBox(new Vector3(0.02f, 0.007f, 0.055f), new Vector3(-0.02f, 0.163f, 0.03f), c2);
+                    break;
+                case "decal_warning":   // жёлто-чёрные шевроны по носу
+                    for (int i = 0; i < 6; i++)
+                    {
+                        var m = DecalBox(new Vector3(0.03f, 0.005f, 0.055f),
+                            new Vector3(0f, 0.073f, -0.245f + i * 0.021f),
+                            i % 2 == 0 ? c1 : c2);
+                        m.RotateY(0.45f);
+                    }
+                    break;
+                case "decal_star":      // восьмилучевая звезда на батарее
+                    for (int k = 0; k < 4; k++)
+                    {
+                        var m = DecalBox(new Vector3(0.15f, 0.005f, 0.018f),
+                            new Vector3(0f, 0.163f, 0.03f), c1);
+                        m.RotateY(k * MathF.PI / 4f);
+                    }
+                    DecalBox(new Vector3(0.03f, 0.006f, 0.03f), new Vector3(0f, 0.164f, 0.03f), c2);
+                    break;
+            }
+        }
+    }
+
+    private MeshInstance3D DecalBox(Vector3 size, Vector3 pos, Color color)
+    {
+        var m = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = size },
+            Position = pos,
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = color,
+                EmissionEnabled = true,
+                Emission = color * 0.10f,
+            },
+        };
+        _decalRoot.AddChild(m);
+        return m;
+    }
+
+    /// <summary>Медленное вращение винтов (ангар: «живой» дрон на подиуме).</summary>
+    public void SpinRotors(float dt)
+    {
+        _rotorAngle += 14f * dt;
+        foreach (var r in _rotors)
+            if (r != null) r.RotateY(_rotorAngle);
     }
 
     // --- Управление ---------------------------------------------------------

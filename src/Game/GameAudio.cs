@@ -4,30 +4,38 @@ using System;
 namespace GodotOsmRender;
 
 /// <summary>
-/// Звуковая система игры «Оператор БПЛА» (v0.87):
-/// — мотор дрона (3D-источник на корпусе, высота тона и громкость по газу);
-/// — ветер (2D-фон, громкость по силе ветра, скорости и высоте дрона);
-/// — городской фон (дальний трафик) и два 3D-эмиттера «проездов машин»,
-///   случайно расставляемых вокруг дрона на уровне земли;
+/// Звуковая система игры «Оператор БПЛА» (v0.88):
+/// — мотор дрона (3D-источник на корпусе, богатый сэмпл 4-роторного синтеза,
+///   высота тона и громкость по газу; тихие пропеллеры глушат слой);
+/// — spool-up при старте моторов;
+/// — ветер (2D-фон) + слой порывов: громкость дышит вместе с огибающей
+///   порывов WindModel.GustFactor;
+/// — городской фон (дальний трафик) и два 3D-эмиттера «проездов машин»;
+/// — 3D-маяк точки квеста (сонар-пинг, слышен с сотен метров — навигация
+///   на слух);
+/// — музыка меню/ангара (процедурный эмбиент-луп, плавные фейды);
 /// — одиночные звуки: фото, клик UI, выполнение/провал квеста, крушение,
 ///   предупреждение батареи.
-/// Все сэмплы — процедурные WAV (assets/audio, scripts/gen_audio.py).
+/// Все сэмплы — процедурные WAV (scripts/gen_audio.py, gen_audio2.py).
 /// В headless-режиме (CI) аудиодрайвер фиктивный — узлы безопасно молчат.
 /// </summary>
 public sealed partial class GameAudio : Node
 {
     /// <summary>Позиция дрона (для расстановки эмиттеров трафика).</summary>
     public Vector3 DronePos;
-    /// <summary>Высота рельефа в точке (эммитеры ставятся на землю).</summary>
+    /// <summary>Высота рельефа в точке (эмиттеры ставятся на землю).</summary>
     public Func<float, float, float> GroundAt;
 
-    private AudioStreamPlayer3D _motor, _trafficA, _trafficB;
-    private AudioStreamPlayer _wind, _city, _oneshot;
+    private AudioStreamPlayer3D _motor, _trafficA, _trafficB, _beacon;
+    private AudioStreamPlayer _wind, _gust, _city, _music, _oneshot;
 
-    private AudioStream _sMotor, _sWind, _sCity, _sPass;
-    private AudioStream _sClick, _sPhoto, _sDone, _sFail, _sCrash, _sWarn;
+    private AudioStream _sMotor, _sWind, _sGust, _sCity, _sPass, _sMusic, _sSpool;
+    private AudioStream _sClick, _sPhoto, _sDone, _sFail, _sCrash, _sWarn, _sBeacon;
 
-    private float _motorVol = -60f, _windVol = -34f;
+    private float _motorVol = -60f, _windVol = -34f, _gustVol = -40f;
+    private float _musicVol = -60f;
+    private bool _musicOn;
+    private float _motorQuietDb;              // тихие пропеллеры (отрицательные дБ)
     private double _trafficTimerA = 2.0, _trafficTimerB = 7.0;
     private readonly Random _rng = new();
     private bool _paused;
@@ -36,7 +44,11 @@ public sealed partial class GameAudio : Node
     {
         _sMotor = LoadLoop("res://assets/audio/drone_motor.wav", loop: true);
         _sWind = LoadLoop("res://assets/audio/wind_loop.wav", loop: true);
+        _sGust = LoadLoop("res://assets/audio/gust_loop.wav", loop: true);
         _sCity = LoadLoop("res://assets/audio/city_ambience.wav", loop: true);
+        _sMusic = LoadLoop("res://assets/audio/menu_music.wav", loop: true);
+        _sBeacon = LoadLoop("res://assets/audio/beacon_loop.wav", loop: true);
+        _sSpool = LoadLoop("res://assets/audio/drone_spool.wav", loop: false);
         _sPass = LoadLoop("res://assets/audio/car_pass.wav", loop: false);
         _sClick = LoadLoop("res://assets/audio/ui_click.wav", loop: false);
         _sPhoto = LoadLoop("res://assets/audio/photo_shutter.wav", loop: false);
@@ -60,12 +72,26 @@ public sealed partial class GameAudio : Node
         AddChild(_trafficA);
         AddChild(_trafficB);
 
+        // Маяк точки квеста: слышен издалека (UnitSize большой)
+        _beacon = new AudioStreamPlayer3D
+        {
+            Stream = _sBeacon,
+            UnitSize = 42f,
+            MaxDb = +3f,
+            VolumeDb = -4f,
+        };
+        AddChild(_beacon);
+
         // Фоновые 2D-слои
         _wind = new AudioStreamPlayer { Stream = _sWind, VolumeDb = -34f };
+        _gust = new AudioStreamPlayer { Stream = _sGust, VolumeDb = -40f };
         _city = new AudioStreamPlayer { Stream = _sCity, VolumeDb = -18f };
+        _music = new AudioStreamPlayer { Stream = _sMusic, VolumeDb = -60f };
         _oneshot = new AudioStreamPlayer();
         AddChild(_wind);
+        AddChild(_gust);
         AddChild(_city);
+        AddChild(_music);
         AddChild(_oneshot);
     }
 
@@ -119,14 +145,24 @@ public sealed partial class GameAudio : Node
             return;
         }
         if (!_motor.Playing) _motor.Play();
-        _motor.PitchScale = 0.82f + throttle * 0.55f;
-        float target = -20f + throttle * 16f;         // −20 … −4 дБ
+        _motor.PitchScale = (0.80f + throttle * 0.62f) * (1f - 0.015f * Math.Clamp(_motorQuietDb / -2.5f, 0, 3));
+        float target = -20f + throttle * 16f + _motorQuietDb;   // −20…−4 дБ + тихие винты
         _motorVol += (target - _motorVol) * 0.12f;
         _motor.VolumeDb = _motorVol;
     }
 
-    /// <summary>Ветер: сила ветра, скорость и высота дрона → громкость слоя.</summary>
-    public void SetWind(float windSpeed, float droneSpeed, float agl)
+    /// <summary>Тихие пропеллеры (v0.88): тир 0..3 → −0…−7.5 дБ и чуть ниже тон.</summary>
+    public void SetPropQuietness(int tier)
+    {
+        _motorQuietDb = HangarCatalog.PropQuietDb(tier);
+    }
+
+    /// <summary>Раскрутка моторов на старте полёта (one-shot).</summary>
+    public void MotorSpool() => PlayOne(_sSpool, -12f);
+
+    /// <summary>Ветер: сила ветра, скорость и высота дрона → громкость слоя;
+    /// gust 0.8…1.5 — огибающая порывов → дышащий слой gust_loop.</summary>
+    public void SetWind(float windSpeed, float droneSpeed, float agl, float gust = 1f)
     {
         if (_wind == null || _sWind == null || _paused) return;
         if (!_wind.Playing) _wind.Play();
@@ -136,12 +172,53 @@ public sealed partial class GameAudio : Node
         _windVol += (target - _windVol) * 0.08f;
         _wind.VolumeDb = _windVol;
         _wind.PitchScale = 0.95f + 0.05f * MathF.Sin((float)Time.GetTicksMsec() / 3800f);
+
+        // Порыв: чем выше множитель над базой, тем громче низкий rumble
+        if (_gust == null || _sGust == null) return;
+        float gTarget = Math.Clamp(-40f + (gust - 0.85f) * 34f + windSpeed * 0.6f, -40f, -9f);
+        _gustVol += (gTarget - _gustVol) * 0.10f;
+        _gust.VolumeDb = _gustVol;
+        if (!_gust.Playing) _gust.Play();
+    }
+
+    /// <summary>Маяк активной цели квеста (3D): null — выключить.
+    /// Позиция обновляется каждый кадр — летишь «на звук».</summary>
+    public void SetQuestBeacon(Vector3? pos)
+    {
+        if (_beacon == null || _sBeacon == null) return;
+        if (pos is { } p)
+        {
+            _beacon.GlobalPosition = p + new Vector3(0f, 2.5f, 0f);
+            if (!_beacon.Playing) _beacon.Play();
+        }
+        else if (_beacon.Playing)
+            _beacon.Stop();
+    }
+
+    /// <summary>Музыка меню/ангара: плавный фейд, за пределами игры.</summary>
+    public void SetMusic(bool on)
+    {
+        _musicOn = on && _sMusic != null;
+        if (_musicOn && _music != null && !_music.Playing)
+        {
+            _music.Play();
+            if (_musicVol < -50f) _musicVol = -32f;   // не ждать фейда с −60
+        }
     }
 
     public override void _Process(double delta)
     {
         if (_paused) return;
         if (_city != null && _sCity != null && !_city.Playing) _city.Play();
+
+        // Фейд музыки
+        if (_music != null && _sMusic != null)
+        {
+            float target = _musicOn ? -10f : -55f;
+            _musicVol += (target - _musicVol) * 0.045f;
+            _music.VolumeDb = _musicVol;
+            if (!_musicOn && _music.Playing && _musicVol <= -52f) _music.Stop();
+        }
 
         TickTraffic(_trafficA, ref _trafficTimerA, delta);
         TickTraffic(_trafficB, ref _trafficTimerB, delta);
@@ -197,14 +274,14 @@ public sealed partial class GameAudio : Node
         if (_motor != null && _motor.Playing) _motor.Stop();
     }
 
-    /// <summary>Пауза (меню): глушим все слои; после снятия лупы стартуют сами.</summary>
+    /// <summary>Пауза (меню): глушим все слои, кроме музыки; лупы стартуют сами.</summary>
     public void SetPaused(bool paused)
     {
         _paused = paused;
         if (!paused) return;
-        foreach (var p in new AudioStreamPlayer[] { _wind, _city, _oneshot })
+        foreach (var p in new AudioStreamPlayer[] { _wind, _gust, _city, _oneshot })
             if (p != null && p.Playing) p.Stop();
-        foreach (var p in new AudioStreamPlayer3D[] { _motor, _trafficA, _trafficB })
+        foreach (var p in new AudioStreamPlayer3D[] { _motor, _trafficA, _trafficB, _beacon })
             if (p != null && p.Playing) p.Stop();
     }
 }

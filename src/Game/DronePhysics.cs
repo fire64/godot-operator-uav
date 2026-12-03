@@ -40,6 +40,8 @@ public sealed class DroneConfig
     public float DragCoef = 0.020f;
     /// <summary>Базовое время полёта от 100 % до 0 % при висении, с (≈10 мин).</summary>
     public float HoverFlightSec = 600f;
+    /// <summary>Множитель расхода батареи (v0.88: пропеллеры ангара, 1.0…0.76).</summary>
+    public float DrainScale = 1f;
 
     /// <summary>Параметры с учётом апгрейдов профиля.</summary>
     public static DroneConfig FromProfile(GameProfile p)
@@ -51,6 +53,7 @@ public sealed class DroneConfig
         c.MaxClimb *= m; c.MaxClimbSport *= m; c.MaxDescend *= m;
         c.MaxSpeed *= m; c.MaxSpeedSport *= m;
         c.HoverFlightSec *= p.BatteryFactor;
+        c.DrainScale = p.PropDrainFactor;
         return c;
     }
 }
@@ -196,7 +199,8 @@ public sealed class DroneState
         float drain = 100f / cfg.HoverFlightSec
                       * (1f + 0.9f * MathF.Abs(climbCmd)
                            + 0.6f * speedFrac * speedFrac
-                           + 0.3f * MathF.Min(1.5f, wind.Speed / 15f));
+                           + 0.3f * MathF.Min(1.5f, wind.Speed / 15f))
+                      * cfg.DrainScale;
         Battery = MathF.Max(0f, Battery - drain * dt);
         return drain * dt;
     }
@@ -220,6 +224,12 @@ public sealed class WindModel
     }
 
     public float BaseSpeed => _baseSpeed;
+
+    /// <summary>Множитель порыва в момент t (v0.88: публичен для звука —
+    /// gust-слой громкости дышит вместе с ветром модели).</summary>
+    public float GustFactor(float t) =>
+        1f + 0.30f * MathF.Sin(t * 0.55f + _phase)
+            + 0.18f * MathF.Sin(t * 1.7f + _phase * 2.1f);
 
     public WindState Sample(float t)
     {

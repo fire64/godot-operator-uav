@@ -4,15 +4,17 @@ using System;
 namespace GodotOsmRender;
 
 /// <summary>
-/// Главное меню игры «Оператор БПЛА» (v0.87): сгенерированный фон
+/// Главное меню игры «Оператор БПЛА» (v0.88): сгенерированный фон
 /// (assets/menu/menu_bg.png), название, профиль пилота, кнопки
-/// «Начать полёт / Продолжить» и «Выход». Показывается при запуске игры
-/// (GOR_GAME=1, кроме GOR_GAME_AUTO) и по «Меню (пауза)» с доски квестов.
+/// «Начать полёт / Продолжить», «Ангар» (магазин/инвентарь/модификация)
+/// и «Выход». Показывается при запуске игры (GOR_GAME=1, кроме
+/// GOR_GAME_AUTO) и по «Меню (пауза)» с доски квестов.
 /// Вся вёрстка — кодом (как GameHud).
 /// </summary>
 public sealed partial class MainMenu : CanvasLayer
 {
     public event Action StartRequested;
+    public event Action HangarRequested;
     public event Action QuitRequested;
     /// <summary>Звук UI (назначается GameRoot, может быть null).</summary>
     public GameAudio Audio;
@@ -20,7 +22,7 @@ public sealed partial class MainMenu : CanvasLayer
     private TextureRect _bg;
     private ColorRect _dim;
     private Label _title, _subtitle, _profileLine;
-    private Button _start, _quit;
+    private Button _start, _hangar, _quit;
     private bool _firstStart = true;
 
     public MainMenu() => Layer = 40;
@@ -86,6 +88,14 @@ public sealed partial class MainMenu : CanvasLayer
         var pad2 = new Control { CustomMinimumSize = new Vector2(0f, 10f) };
         box.AddChild(pad2);
 
+        _hangar = new Button { Text = "АНГАР", CustomMinimumSize = new Vector2(360f, 38f) };
+        _hangar.AddThemeFontSizeOverride("font_size", 15);
+        _hangar.Pressed += OnHangarPressed;
+        box.AddChild(_hangar);
+
+        var pad2b = new Control { CustomMinimumSize = new Vector2(0f, 10f) };
+        box.AddChild(pad2b);
+
         _quit = new Button { Text = "ВЫХОД", CustomMinimumSize = new Vector2(360f, 38f) };
         _quit.AddThemeFontSizeOverride("font_size", 15);
         _quit.Pressed += OnQuitPressed;
@@ -111,7 +121,7 @@ public sealed partial class MainMenu : CanvasLayer
         hint.HorizontalAlignment = HorizontalAlignment.Center;
         AddChild(hint);
 
-        var ver = MakeLabel("v0.87.0 · Godot 4.7 · данные OpenStreetMap (ODbL)", 11,
+        var ver = MakeLabel("v0.88.0 · Godot 4.7 · данные OpenStreetMap (ODbL)", 11,
             new Color(0.55f, 0.65f, 0.78f, 0.8f));
         ver.SetAnchorsPreset(Control.LayoutPreset.BottomLeft);
         ver.Position = new Vector2(14f, -26f);
@@ -122,6 +132,12 @@ public sealed partial class MainMenu : CanvasLayer
     {
         Audio?.UiClick();
         StartRequested?.Invoke();
+    }
+
+    private void OnHangarPressed()
+    {
+        Audio?.UiClick();
+        HangarRequested?.Invoke();
     }
 
     private void OnQuitPressed()

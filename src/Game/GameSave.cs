@@ -21,6 +21,23 @@ public sealed class GameProfile
     public int BatteryTier { get; set; }      // 0..3 — ёмкость батареи
     public int MotorTier { get; set; }        // 0..3 — тяга/скорость
     public int CameraTier { get; set; }       // 0..3 — радиус засчитываемой съёмки
+    public int PropTier { get; set; }         // 0..3 — пропеллеры: расход/шум (v0.88)
+
+    // --- Ангар (v0.88): косметика и владение -------------------------------
+
+    /// <summary>Купленные предметы ангара: краски и наклейки (части хранятся
+    /// тир-системой MotorTier/PropTier/BatteryTier/CameraTier).</summary>
+    public List<string> OwnedItems { get; set; } = new();
+    /// <summary>Установленная окраска (id из HangarCatalog).</summary>
+    public string Paint { get; set; } = "paint_stock";
+    /// <summary>Надетые наклейки (≤ HangarCatalog.MaxDecals).</summary>
+    public List<string> Decals { get; set; } = new();
+
+    public bool Owns(string id) => OwnedItems.Contains(id);
+
+    /// <summary>Множитель расхода батареи от пропеллеров: тир 0 → 1.0,
+    /// тир 3 → 0.76 (v0.88).</summary>
+    public float PropDrainFactor => HangarCatalog.PropDrain(PropTier);
 
     // --- Кривая прогрессии -------------------------------------------------
 

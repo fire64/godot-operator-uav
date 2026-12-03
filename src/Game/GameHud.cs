@@ -36,7 +36,7 @@ public partial class GameHud : CanvasLayer
     private VBoxContainer _boardQuests;
     private Label _boardMoney, _boardProfile;
     private VBoxContainer _shopBox;
-    private Label _shopMoney;
+    private Label _shopMoney;   // больше не используется (v0.88: мастерская → ангар)
 
     // Данные для индикаторов (обновляются GameRoot)
     public Vector3 DronePos, DroneVel = Vector3.Zero;
@@ -55,7 +55,7 @@ public partial class GameHud : CanvasLayer
     public GameProfile Profile;
 
     public event Action<int> QuestSelected;   // индекс линейки
-    public event Action<string> UpgradeBought; // battery|motor|camera
+    public event Action HangarRequested;      // v0.88: открыть ангар (G)
     public event Action QuestAbandoned;
     public event Action MenuRequested;        // v0.87: «Меню (пауза)» → главное меню
 
@@ -208,34 +208,23 @@ public partial class GameHud : CanvasLayer
         row.AddChild(menuBtn);
         root.AddChild(row);
         AddChild(_board);
-        RefreshShop();
+        RefreshWorkshop();
     }
 
-    private void RefreshShop()
+    private void RefreshWorkshop()
     {
         foreach (var c in _shopBox.GetChildren())
             c.QueueFree();
-        var rows = new (string kind, string name)[]
-        {
-            ("battery", "Батарея +20 % (тир 0–3)"),
-            ("motor", "Тяга/скорость +8 % (тир 0–3)"),
-            ("camera", "Оптика: радиус съёмки +6 м (тир 0–3)"),
-        };
-        foreach (var (kind, name) in rows)
-        {
-            var b = new Button { Text = $"{name} — {GameProfile.UpgradeCost[0]} ₽" };
-            b.AddThemeFontSizeOverride("font_size", 12);
-            string k = kind;
-            b.Pressed += () => UpgradeBought?.Invoke(k);
-            _shopBox.AddChild(b);
-        }
-        if (_shopMoney != null)
-        {
-            _shopBox.RemoveChild(_shopMoney);
-            _shopMoney.QueueFree();
-        }
-        _shopMoney = MakeLabel("", 11, new Color(0.6f, 0.7f, 0.8f));
-        _shopBox.AddChild(_shopMoney);
+        var b = new Button { Text = "Открыть ангар (G)" };
+        b.AddThemeFontSizeOverride("font_size", 13);
+        b.Pressed += () => HangarRequested?.Invoke();
+        _shopBox.AddChild(b);
+        var sum = MakeLabel(HangarCatalog.SummaryText(Profile), 11,
+            new Color(0.6f, 0.7f, 0.8f), wrap: true);
+        _shopBox.AddChild(sum);
+        var cos = MakeLabel(HangarCatalog.CosmeticText(Profile), 11,
+            new Color(0.55f, 0.65f, 0.75f), wrap: true);
+        _shopBox.AddChild(cos);
     }
 
     public void ShowBoard(bool on)
@@ -286,7 +275,7 @@ public partial class GameHud : CanvasLayer
             ab.Pressed += () => QuestAbandoned?.Invoke();
             _boardQuests.AddChild(ab);
         }
-        RefreshShop();
+        RefreshWorkshop();
     }
 
     // ------------------------------------------------------------------

@@ -46,6 +46,12 @@ public partial class GameRoot : Node3D
     private bool _started;
     private float _menuOrbit;
 
+    // v0.88: ангар (магазин/инвентарь/модификация БПЛА)
+    private Hangar _hangar;
+    private bool _hangarOpen;
+    private bool _hangarFromMenu;
+    private float _hangarOrbit;
+
     private readonly bool _auto;
     private readonly bool _autoSmoke;
     private float _autoPhase;
@@ -114,7 +120,9 @@ public partial class GameRoot : Node3D
         _drone.HomePos = home;
         AddChild(_drone);
         _drone.Respawn(home);
+        _drone.ApplyHangarLook(_profile);      // v0.88: окраска/наклейки/запчасти
         _drone.CrashHappened += OnCrash;
+        _drone.TookOff += () => _audio?.MotorSpool();
         _drone.Landed2 += OnLanded;
         _drone.LowBatteryRth += () =>
         {
@@ -129,7 +137,7 @@ public partial class GameRoot : Node3D
         _hud.HomePos = home;
         _hud.GroundSample = _ground;
         _hud.QuestSelected += StartQuest;
-        _hud.UpgradeBought += BuyUpgrade;
+        _hud.HangarRequested += () => ShowHangar(fromMenu: false);
         _hud.QuestAbandoned += AbandonQuest;
         _hud.MenuRequested += () => ShowMenu(first: false);
 
@@ -137,6 +145,7 @@ public partial class GameRoot : Node3D
         _audio = new GameAudio();
         AddChild(_audio);
         _audio.Setup(_drone, _ground);
+        _audio.SetPropQuietness(_profile.PropTier);   // v0.88: тихие винты
 
         NewLineup(quiet: true);
         GD.Print($"[game] площадка {home}, зданий в коллизии {_collision.BuildingCount}, " +
@@ -158,10 +167,13 @@ public partial class GameRoot : Node3D
             _menu = new MainMenu { Audio = _audio };
             AddChild(_menu);
             _menu.StartRequested += HideMenu;
+            _menu.HangarRequested += () => ShowHangar(fromMenu: true);
             _menu.QuitRequested += () => GetTree().Quit();
             ShowMenu(first: true);
             if (EnvF("GOR_MENU_SHOT", 0f) > 0f)
                 _ = MenuShot();
+            if (EnvF("GOR_HANGAR_SHOT", 0f) > 0f)
+                _ = HangarShot();
         }
     }
 
@@ -195,6 +207,7 @@ public partial class GameRoot : Node3D
         _hud.Visible = false;
         Input.MouseMode = Input.MouseModeEnum.Visible;
         _audio?.SetPaused(true);
+        _audio?.SetMusic(true);     // v0.88: музыка меню/паузы
         if (!first)
             _hud.Toast("Пауза — меню открыто");
     }
@@ -208,6 +221,7 @@ public partial class GameRoot : Node3D
         Input.MouseMode = Input.MouseModeEnum.Captured;
         _mouseCaptured = true;
         _audio?.SetPaused(false);
+        _audio?.SetMusic(false);    // v0.88: музыку — в фейд
         _started = true;
         if (_menu?.IsFirstStart == true)
             _hud.Toast("Управление: W/S газ · A/D рыскание · стрелки наклон · " +
@@ -225,6 +239,91 @@ public partial class GameRoot : Node3D
         _cam.GlobalPosition = _cam.GlobalPosition.Lerp(want, 1f - MathF.Exp(-2.5f * dt));
         _cam.LookAt(hp + new Vector3(0f, 2.2f, 0f), Vector3.Up);
         _cam.Fov = 65f;
+    }
+
+    // ------------------------------------------------------------------
+    // Ангар (v0.88)
+    // ------------------------------------------------------------------
+
+    /// <summary>Открыть ангар: из главного меню или с доски заданий (G).
+    /// Симуляция стоит, камера ставится рядом с дроном (3D-превью).</summary>
+    private void ShowHangar(bool fromMenu)
+    {
+        _hangarFromMenu = fromMenu;
+        _hangarOpen = true;
+        _menu?.Close();
+        _menuOpen = false;
+        if (_hud.BoardVisible) _hud.ShowBoard(false);
+        _hud.Visible = false;
+        _hangar ??= new Hangar();
+        if (_hangar.GetParent() == null)
+            AddChild(_hangar);
+        _hangar.ProfileChanged += OnProfileChanged;
+        _hangar.Closed += CloseHangar;
+        _hangar.Open(_profile, _audio);
+        Input.MouseMode = Input.MouseModeEnum.Visible;
+        _audio?.SetPaused(false);
+        _audio?.SetMusic(true);
+        _audio?.SetQuestBeacon(null);
+        _hangarOrbit = 0.8f;
+    }
+
+    /// <summary>Закрыть ангар: в меню (если открыли оттуда) или в полёт.</summary>
+    private void CloseHangar()
+    {
+        if (!_hangarOpen) return;
+        _hangarOpen = false;
+        _hangar.Close();
+        if (_hangarFromMenu)
+        {
+            ShowMenu(first: _menu != null && _menu.IsFirstStart);
+            return;
+        }
+        _hud.Visible = true;
+        Input.MouseMode = Input.MouseModeEnum.Captured;
+        _mouseCaptured = true;
+        _audio?.SetMusic(false);
+    }
+
+    /// <summary>Покупка/установка в ангаре: обновить физику, модель, звук, сейв.</summary>
+    private void OnProfileChanged()
+    {
+        _config = DroneConfig.FromProfile(_profile);
+        _drone.Config = _config;
+        _drone.ApplyHangarLook(_profile);
+        _audio.SetPropQuietness(_profile.PropTier);
+        _profile.Save();
+    }
+
+    /// <summary>Камера ангара: медленный облёт дрона крупным планом.</summary>
+    private void HangarCamera(float dt)
+    {
+        var dp = _drone.State.Position;
+        _hangarOrbit += dt * 0.22f;
+        float g = _ground(dp.X, dp.Z);
+        var want = dp + new Vector3(MathF.Sin(_hangarOrbit) * 3.6f, 1.6f, MathF.Cos(_hangarOrbit) * 3.6f);
+        if (want.Y < g + 1.0f) want.Y = g + 1.0f;
+        _cam.GlobalPosition = _cam.GlobalPosition.Lerp(want, 1f - MathF.Exp(-3.5f * dt));
+        _cam.LookAt(dp + new Vector3(0f, 0.35f, 0f), Vector3.Up);
+        _cam.Fov = 55f;
+    }
+
+    /// <summary>Снимок ангара для проверки вёрстки (GOR_HANGAR_SHOT=1).</summary>
+    private async System.Threading.Tasks.Task HangarShot()
+    {
+        ShowHangar(fromMenu: true);
+        for (int i = 0; i < 40; i++)
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        try
+        {
+            await _capture(Path.Combine(_shotDir, "hangar_preview.png"));
+            GD.Print("[game] кадр ангара сохранён: hangar_preview.png");
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[game] кадр ангара не снят: {ex.Message}");
+        }
+        GetTree().Quit(0);
     }
 
     private static Color GameHudColorWarn() => new(1f, 0.55f, 0.1f);
@@ -355,23 +454,9 @@ public partial class GameRoot : Node3D
 
     private void BuyUpgrade(string kind)
     {
-        int tierCostIdx = kind switch
-        {
-            "battery" => _profile.BatteryTier,
-            "motor" => _profile.MotorTier,
-            "camera" => _profile.CameraTier,
-            _ => 0,
-        };
-        if (_profile.TryBuy(kind, tierCostIdx))
-        {
-            _config = DroneConfig.FromProfile(_profile);
-            _drone.Config = _config;
-            _profile.Save();
-            _hud.Toast("Апгрейд установлен", new Color(0.4f, 0.95f, 0.5f));
-        }
-        else
-            _hud.Toast("Не хватает денег или максимум", GameHudColorWarn());
-        _hud.RefreshBoard();
+        // v0.88: апгрейды переехали в ангар (HangarCatalog); метод оставлен
+        // для совместимости вызовов из старых сценариев — просто открывает ангар.
+        ShowHangar(fromMenu: false);
     }
 
     // ------------------------------------------------------------------
@@ -502,6 +587,14 @@ public partial class GameRoot : Node3D
 
     public override void _UnhandledInput(InputEvent e)
     {
+        // В ангаре — только Esc/G («Готово»); остальное глушим
+        if (_hangarOpen)
+        {
+            if (e is InputEventKey hk && hk.Pressed && !hk.Echo &&
+                hk.Keycode is Key.Escape or Key.G)
+                CloseHangar();
+            return;
+        }
         // В меню — только Esc/клик по кнопкам; остальное глушим
         if (_menuOpen)
         {
@@ -552,6 +645,10 @@ public partial class GameRoot : Node3D
                         _hud.ShowBoard(!_hud.BoardVisible);
                         _audio?.UiClick();
                         break;
+                    case Key.G:
+                        ShowHangar(fromMenu: false);   // v0.88: ангар
+                        _audio?.UiClick();
+                        break;
                     case Key.Escape:
                         if (_hud.BoardVisible) _hud.ShowBoard(false);
                         else if (_mouseCaptured)
@@ -583,6 +680,20 @@ public partial class GameRoot : Node3D
         if (_menuOpen)
         {
             MenuCamera(dt);
+            _audio.DronePos = _drone.State.Position;
+            _audio.SetMotor(0f, running: false);
+            _audio.SetWind(0f, 0f, 0f);
+            return;
+        }
+
+        // --- Ангар: симуляция стоит, камера крупным планом, винты крутятся ---
+        if (_hangarOpen)
+        {
+            HangarCamera(dt);
+            _drone.SpinRotors(dt);
+            _drone.State.Yaw += dt * 0.35f;    // медленный поворот «на подиуме»
+            _drone.Transform = new Transform3D(
+                new Basis(Vector3.Up, _drone.State.Yaw), _drone.State.Position);
             _audio.DronePos = _drone.State.Position;
             _audio.SetMotor(0f, running: false);
             _audio.SetWind(0f, 0f, 0f);
@@ -665,11 +776,14 @@ public partial class GameRoot : Node3D
         var windNow = _wind.Sample(_drone.State.TimeSec);
         float aglSnd = _drone.State.Position.Y
                        - _ground(_drone.State.Position.X, _drone.State.Position.Z);
-        _audio.SetWind(windNow.Speed, _drone.State.HorizontalSpeed, aglSnd);
+        // v0.88: слой порывов дышит вместе с огибающей WindModel
+        _audio.SetWind(windNow.Speed, _drone.State.HorizontalSpeed, aglSnd,
+            _wind.GustFactor(_drone.State.TimeSec));
 
         // --- Квесты ---
         if (_hud.ActiveQuest is { Done: false, Failed: false } q && !_drone.Crashed)
             UpdateQuest(q, dt);
+        SyncQuestBeacon();   // v0.88: 3D-маяк на цели квеста
 
         // --- Камера ---
         UpdateCamera(dt);
@@ -761,6 +875,38 @@ public partial class GameRoot : Node3D
                 break;
             }
         }
+    }
+
+    /// <summary>3D-маяк цели квеста (v0.88): последовательные квесты —
+    /// текущая точка NextTarget; photo/search — ближайшая неснятая цель.
+    /// Позиция обновляется каждый кадр — к цели можно лететь «на слух».</summary>
+    private void SyncQuestBeacon()
+    {
+        Vector3? beacon = null;
+        if (_hud.ActiveQuest is { Done: false, Failed: false } q && !_drone.Crashed)
+        {
+            var cur = q.CurrentTarget();
+            if (cur != null)
+                beacon = cur.WorldPos;
+            else if (q.Type is "photo" or "search")
+            {
+                bool pending = q.Type == "search"
+                    ? !q.Done && !q.Failed
+                    : q.PhotosTaken < q.Targets.Count;
+                if (pending)
+                {
+                    QuestTarget best = null;
+                    float bd = float.MaxValue;
+                    foreach (var t in q.Targets)
+                    {
+                        float d = _drone.State.Position.DistanceTo(t.WorldPos);
+                        if (d < bd) { bd = d; best = t; }
+                    }
+                    beacon = best?.WorldPos;
+                }
+            }
+        }
+        _audio.SetQuestBeacon(beacon);
     }
 
     // ------------------------------------------------------------------
