@@ -437,6 +437,14 @@ public partial class DroneController : Node3D
 
             // Высота: сначала набрать безопасную, потом к цели
             float climbCmd = Math.Clamp(dy / 12f, -1f, 1f);
+            // v0.89: обход препятствий по курсу (склоны, здания) — сканируем
+            // точку на 9 м вперёд; если она выше дрона — экстренный набор
+            if (dist > 1f && Collision != null)
+            {
+                float aheadTop = Collision.AheadSurface(State.Position, hTo.Normalized(), 9f);
+                if (aheadTop > State.Position.Y - 4f)
+                    climbCmd = MathF.Max(climbCmd, Math.Clamp((aheadTop + 12f - State.Position.Y) / 12f, 0.4f, 1f));
+            }
             input.Climb = climbCmd;
 
             // Прибыли по горизонтали — режим посадки (независимо от высоты:
@@ -539,6 +547,13 @@ public partial class DroneController : Node3D
 
     /// <summary>Заглушить моторы (батарея 0): падение без тяги.</summary>
     public void KillMotors() => State.MotorsRunning = false;
+
+    /// <summary>Сбит огнём ПВО (v0.89): принудительный краш с урон-фактором.</summary>
+    public void ShotDown() => DoCrash(14f);
+
+    /// <summary>Провернуть краш-логику извне (FPV-камикадзе: подрыв у цели).
+    /// Ставит Crashed и поднимает событие, физику не глушит до тика.</summary>
+    public void ForceCrash(float impact) => DoCrash(impact);
 
     public FlightInput LastInput => _lastInput;
 }

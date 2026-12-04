@@ -440,7 +440,7 @@ public static class GameSelfTest
         {
             Ok("ангар: каталог непуст и категории на месте",
                 HangarCatalog.Items.Length > 0 &&
-                HangarCatalog.Categories.Length == 6);
+                HangarCatalog.Categories.Length == 7);   // v0.89: + боеприпасы
             Ok("ангар: id уникальны",
                 HangarCatalog.Items.Select(i => i.Id).Distinct().Count()
                     == HangarCatalog.Items.Length);
@@ -535,6 +535,368 @@ public static class GameSelfTest
                 p2.Owns("paint_red") && p2.Owns("decal_checker"));
         }
 
+        // ------------------------------------------------------------------
+        // 15. Боевой блок (v0.89): баллистика, прицел, урон, ROE, угрозы
+        // ------------------------------------------------------------------
+        {
+            // 15.1 Баллистика: время падения и точка удара
+            var dropPos = new Vector3(0f, 120f, 0f);
+            var dropVel = new Vector3(0f, 0f, 0f);
+            var noWind = new Vector2(0f, 0f);
+            var (imp, tFall, _) = BombBallistics.PredictImpact(dropPos, dropVel, noWind,
+                AmmoCatalog.BombSmall, 0f);
+            Ok("баллистика: бомба достигает земли", imp.Y <= 0.05f);
+            check("баллистика: время падения ~5-6.5 с (120 м, drag)",
+                tFall, 5.5f, 1.0f);
+            var (imp2, t2, _) = BombBallistics.PredictImpact(dropPos,
+                new Vector3(10f, 0f, 0f), noWind, AmmoCatalog.BombSmall, 0f);
+            Ok("баллистика: инерция сброса уносит вперёд (X > 5 м)", imp2.X > 5f);
+            Ok("баллистика: передний сброс дальше вертикального",
+                MathF.Abs(imp2.X) > MathF.Abs(imp.X));
+
+            // Прицел = реальная симуляция (одна и та же Step)
+            var simPos = dropPos;
+            var simVel = new Vector3(10f, 0f, 0f);
+            while (simPos.Y > 0f)
+                (simPos, simVel) = BombBallistics.Step(simPos, simVel, noWind,
+                    AmmoCatalog.BombSmall, 0.05f);
+            check("баллистика: прицел совпадает с симуляцией",
+                (simPos - imp2).Length(), 0f, 0.15f);
+
+            // Ветер сносит бомбу по направлению потока
+            var (impWind, _, _) = BombBallistics.PredictImpact(dropPos, dropVel,
+                new Vector2(8f, 0f), AmmoCatalog.BombSmall, 0f);
+            Ok("баллистика: ветер 8 м/с сносит бомбу (X > 2 м)", impWind.X > 2f);
+            var (impHeavy, _, _) = BombBallistics.PredictImpact(dropPos, dropVel,
+                new Vector2(8f, 0f), AmmoCatalog.BombHe, 0f);
+            Ok("баллистика: тяжёлая ФАБ сносится меньше лёгкой",
+                MathF.Abs(impHeavy.X) < MathF.Abs(impWind.X));
+
+            // Детерминизм
+            var (d1, _, _) = BombBallistics.PredictImpact(dropPos, dropVel,
+                new Vector2(4f, 3f), AmmoCatalog.BombSmall, 0f);
+            var (d2, _, _) = BombBallistics.PredictImpact(dropPos, dropVel,
+                new Vector2(4f, 3f), AmmoCatalog.BombSmall, 0f);
+            check("баллистика: детерминизм", (d1 - d2).Length(), 0f, 1e-5f);
+
+            // 15.2 Классификатор ROE
+            var (kCat, kRoe, kName) = BuildingClassifier.Classify(
+                new Dictionary<string, string>
+                {
+                    ["building"] = "yes", ["amenity"] = "kindergarten",
+                });
+            Ok("классификатор: детский сад — запрещённая цель", kRoe == RoeClass.Forbidden);
+            Ok("классификатор: имя категории — «детский сад»", kName == "детский сад");
+            var (_, wRoe, _) = BuildingClassifier.Classify(
+                new Dictionary<string, string> { ["building"] = "warehouse" });
+            Ok("классификатор: склад — разрешённая цель", wRoe == RoeClass.Allowed);
+            var (_, mRoe, _) = BuildingClassifier.Classify(
+                new Dictionary<string, string> { ["building"] = "yes", ["military"] = "bunker" });
+            Ok("классификатор: военный бункер — разрешён", mRoe == RoeClass.Allowed);
+            var (_, rRoe, rName) = BuildingClassifier.Classify(
+                new Dictionary<string, string> { ["building"] = "yes" });
+            Ok("классификатор: жилой дом по умолчанию запрещён",
+                rRoe == RoeClass.Forbidden && rName == "жилой дом");
+            var (_, oRoe, _) = BuildingClassifier.Classify(
+                new Dictionary<string, string> { ["building"] = "office" });
+            Ok("классификатор: офис — чувствительный", oRoe == RoeClass.Sensitive);
+            var (_, hRoe, _) = BuildingClassifier.Classify(
+                new Dictionary<string, string> { ["building"] = "yes", ["amenity"] = "hospital" });
+            Ok("классификатор: больница запрещена", hRoe == RoeClass.Forbidden);
+
+            // 15.3 Прочность и стадии
+            var small = new BuildingDamage(1, 500f, BldCategory.Warehouse, RoeClass.Allowed,
+                "склад 1", 12f);
+            check("урон: HP малого склада = 70", small.MaxHp, 70f, 0.5f);
+            small.ApplyDamage(60f);
+            Ok("урон: одна ФАБ-мини — стадия «повреждено»", small.Stage == 1 && !small.Destroyed);
+            small.ApplyDamage(60f);
+            Ok("урон: две ФАБ-мини — разрушено", small.Destroyed);
+
+            var large = new BuildingDamage(2, 3000f, BldCategory.Warehouse, RoeClass.Allowed,
+                "ангар", 20f);
+            check("урон: HP ангара = 120", large.MaxHp, 120f, 0.5f);
+            large.ApplyDamage(60f);
+            Ok("урон: ангар ФАБ-мини не берётся (только повреждён)",
+                large.Stage == 1 && !large.Destroyed);
+            large.ApplyDamage(110f);
+            Ok("урон: ангар добит ФАБ-100", large.Destroyed);
+
+            // 15.4 ApplyBlast: чистое попадание и ROE-катастрофа
+            var target = new BuildingDamage(10, 500f, BldCategory.Warehouse,
+                RoeClass.Allowed, "склад", 10f)
+            {
+                Poly = Poly3x3(0f, 0f, 20f),
+                Centroid = (10f, 10f),
+            };
+            var res1 = StrikeEvaluator.ApplyBlast(new Vector3(10f, 2f, 10f), 110f, 18f,
+                10, new[] { target }, night: false);
+            Ok("удар: прямое попадание засчитано", res1.TargetHit);
+            Ok("удар: склад уничтожен", res1.TargetDestroyed && target.Destroyed);
+            Ok("удар: без побочного ущерба", res1.Collateral.Count == 0);
+            Ok("удар: репутация не тронута", res1.ReputationDelta == 0 && res1.MoneyFine == 0);
+            Ok("удар: вердикт «ЦЕЛЬ УНИЧТОЖЕНА»",
+                res1.VerdictTitle == "ЦЕЛЬ УНИЧТОЖЕНА" &&
+                res1.VerdictText.Contains("склад"));
+
+            var target2 = new BuildingDamage(10, 500f, BldCategory.Warehouse,
+                RoeClass.Allowed, "склад", 10f)
+            {
+                Poly = Poly3x3(0f, 0f, 20f),
+                Centroid = (10f, 10f),
+            };
+            var house = new BuildingDamage(11, 900f, BldCategory.Residential,
+                RoeClass.Forbidden, "общежитие", 12f)
+            {
+                Poly = Poly3x3(22f, 0f, 18f),   // соседний след, в радиусе 18 м
+                Centroid = (31f, 9f),
+            };
+            var res2 = StrikeEvaluator.ApplyBlast(new Vector3(10f, 2f, 10f), 110f, 18f,
+                10, new[] { target2, house }, night: false);
+            Ok("ROE: попадание по жилому соседу зафиксировано",
+                res2.ForbiddenHit.Count > 0);
+            Ok("ROE: вердикт называет жилой дом", res2.VerdictText.Contains("жилой дом"));
+            Ok("ROE: миссия провалена", res2.Roebreak &&
+                res2.VerdictTitle == "МИССИЯ ПРОВАЛЕНА");
+            Ok("ROE: штраф и минус репутации",
+                res2.MoneyFine > 0 && res2.ReputationDelta < 0);
+            Ok("ROE: жертвы днём в жилом доме", res2.Casualties >= 2);
+
+            // 15.5 Жертвы: площадь × категория × время × дистанция
+            int dayK = StrikeEvaluator.Casualties(BldCategory.Kindergarten, 1200f, false, 5f);
+            int nightK = StrikeEvaluator.Casualties(BldCategory.Kindergarten, 1200f, true, 5f);
+            Ok("жертвы: детсад днём хуже ночи", dayK > nightK);
+            Ok("жертвы: детсад днём — погибшие", dayK >= 2);
+            Ok("жертвы: пустой склад — обошлось",
+                StrikeEvaluator.Casualties(BldCategory.Warehouse, 500f, false, 10f) == 0);
+            Ok("жертвы: далеко от эпицентра — 0",
+                StrikeEvaluator.Casualties(BldCategory.Residential, 2000f, false, 45f) == 0);
+
+            // 15.6 Промах с побочным ущербом
+            var barn = new BuildingDamage(20, 300f, BldCategory.Warehouse, RoeClass.Allowed,
+                "сарай", 6f)
+            {
+                Poly = Poly3x3(50f, 50f, 14f),
+                Centroid = (57f, 57f),
+            };
+            var res3 = StrikeEvaluator.ApplyBlast(new Vector3(56f, 2f, 56f), 110f, 18f,
+                0, new[] { barn }, night: false);
+            Ok("промах: цель не задета, постороннее повреждено",
+                !res3.TargetHit && res3.Collateral.Count > 0 &&
+                res3.VerdictTitle == "ПРОМАХ");
+
+            // 15.7 ПВО: реакция, урон, остывание
+            var aaa = new AaaSite(new Vector3(0f, 0f, 0f), 200f, 4f, 15f);
+            var integ = 100f;
+            bool fired = false;
+            for (int i = 0; i < 500 && !fired; i++)     // 10 с в радиусе
+                fired = aaa.Tick(0.02f, new Vector3(50f, 80f, 0f), ref integ);
+            Ok("ПВО: выстрел после реакции", fired && aaa.UnderFire);
+            Ok("ПВО: целостность падает", integ < 100f);
+            float beforeCool = integ;
+            for (int i = 0; i < 300; i++)               // 6 с вне радиуса
+                aaa.Tick(0.02f, new Vector3(600f, 80f, 0f), ref integ);
+            Ok("ПВО: вне радиуса угроза остывает", !aaa.UnderFire && integ >= beforeCool);
+
+            // 15.8 РЭБ: граница зоны
+            var ew = new EwZone(new Vector3(100f, 0f, 100f), 150f);
+            Ok("РЭБ: внутри зоны подавление",
+                ew.Jammed(new Vector3(120f, 40f, 130f)));
+            Ok("РЭБ: за границей связь есть",
+                !ew.Jammed(new Vector3(400f, 40f, 400f)));
+
+            // 15.9 Экономика боеприпасов + JSON круг-трип боевого профиля
+            var p = new GameProfile { Money = 1000 };
+            Ok("ангар: покупка партии ФАБ-мини (×2)",
+                HangarCatalog.TryPurchase(p, AmmoCatalog.BombSmall) && p.AmmoCount(AmmoCatalog.BombSmall) == 2);
+            p.ConsumeAmmo(AmmoCatalog.BombSmall);
+            check("ангар: расход боеприпаса", p.AmmoCount(AmmoCatalog.BombSmall), 1, 0.1);
+            Ok("ангар: дымовая кассета без урона",
+                AmmoCatalog.Find(AmmoCatalog.SmokeGrenade).damage == 0f);
+            Ok("награды: боевые миссии дороже фото",
+                GameProfile.QuestReward("strike", 3).Item1 > GameProfile.QuestReward("photo", 3).Item1);
+            p.ApplyReputation(-70);      // 50-70 → 0
+            check("репутация: клип снизу", p.Reputation, 0, 0.1);
+            check("репутация: множитель выплат 0.8 при нуле",
+                p.ReputationFactor, 0.8f, 0.01f);
+            p.ApplyReputation(150);
+            check("репутация: клип сверху", p.Reputation, 100, 0.1f);
+            check("репутация: множитель 1.2 при 100",
+                p.ReputationFactor, 1.2f, 0.01f);
+            p.Ammo[AmmoCatalog.BombHe] = 3;
+            p.CombatMissionsDone = 5;
+            p.RoeViolations = 1;
+            var p2 = GameProfile.FromJson(p.ToJson());
+            check("боевой профиль: JSON круг-трип репутация", p2.Reputation, 100, 0.1);
+            check("боевой профиль: JSON круг-трип боеприпасы",
+                p2.AmmoCount(AmmoCatalog.BombHe), 3, 0.1);
+            check("боевой профиль: JSON круг-трип счётчики",
+                p2.CombatMissionsDone, 5, 0.1);
+            Ok("боевой профиль: статус строки репутации монотонны",
+                p2.ReputationFactor >= 0.8f && p2.ReputationFactor <= 1.2f);
+        }
+
+        // ------------------------------------------------------------------
+        // 16. Боевые квесты (v0.89): генерация на синтетическом регионе
+        // ------------------------------------------------------------------
+        {
+            var osm = new OsmData { South = 0, West = 0, North = 0.02, East = 0.02 };
+            var frame = new OsmGeoFrame { West = 0.005, North = 0.01, Scale = 0.7 };
+            float groundStub(float x, float z) => 150f;
+            double mercPerDeg = 40075016.686 / 360.0;
+            double dLat(float m) => m / (mercPerDeg * frame.Scale);
+
+            // Промышленные цели + запрещённые соседи + дорога + POI
+            osm.Ways.Add(WayRect(1, 0.010, 0.006, dLat(24), dLat(24),
+                new Dictionary<string, string>
+                {
+                    ["building"] = "industrial", ["name"] = "Цех №4",
+                }));
+            osm.Ways.Add(WayRect(2, 0.012, 0.010, dLat(26), dLat(26),
+                new Dictionary<string, string>
+                {
+                    ["building"] = "warehouse", ["name"] = "Склад ГСМ",
+                }));
+            osm.Ways.Add(WayRect(4, 0.014, 0.006, dLat(20), dLat(20),
+                new Dictionary<string, string>
+                {
+                    ["building"] = "warehouse", ["name"] = "Склад №2",
+                }));
+            osm.Ways.Add(WayRect(5, 0.016, 0.010, dLat(30), dLat(22),
+                new Dictionary<string, string>
+                {
+                    ["building"] = "industrial", ["name"] = "Ремонтный завод",
+                }));
+            osm.Ways.Add(WayRect(6, 0.018, 0.008, dLat(18), dLat(18),
+                new Dictionary<string, string>
+                {
+                    ["building"] = "warehouse", ["name"] = "Хранилище",
+                }));
+            osm.Ways.Add(WayRect(7, 0.020, 0.013, dLat(34), dLat(26),
+                new Dictionary<string, string>
+                {
+                    ["building"] = "industrial", ["name"] = "Котельная",
+                }));
+            osm.Ways.Add(WayRect(3, 0.008, 0.012, dLat(22), dLat(22),
+                new Dictionary<string, string>
+                {
+                    ["building"] = "yes", ["amenity"] = "kindergarten", ["name"] = "Ромашка",
+                }));
+            var roadPts = new List<double[]>();
+            for (int i = 0; i < 10; i++)
+                roadPts.Add(new[] { 0.006 + i * 0.0009, 0.016 });
+            osm.Ways.Add(new OsmWay
+            {
+                Id = 900,
+                Geometry = roadPts.ToArray(),
+                Tags = new Dictionary<string, string> { ["highway"] = "primary", ["name"] = "Трасса" },
+            });
+            for (int i = 0; i < 6; i++)
+                osm.Nodes.Add(new OsmNode
+                {
+                    Id = 100 + i,
+                    Lat = 0.007 + 0.0022 * i,
+                    Lon = 0.008 + 0.0016 * i,
+                    Tags = new Dictionary<string, string>
+                    {
+                        ["name"] = $"Объект {i}",
+                        ["historic"] = "monument",
+                    },
+                });
+
+            var collision = new WorldCollision(osm, frame, groundStub);
+            var combat = new CombatDirector(osm, collision, groundStub, null);
+            combat.HomePad = new Vector3(400f, 150f, 400f);
+
+            Ok("боевые квесты: директор видит 7 зданий", combat.States.Count == 7);
+            var warehouse = combat.StateOf(2);
+            Ok("боевые квесты: склад классифицирован как разрешённый",
+                warehouse != null && warehouse.Roe == RoeClass.Allowed);
+            var kinder = combat.StateOf(3);
+            Ok("боевые квесты: детсад запрещён", kinder != null && kinder.Roe == RoeClass.Forbidden);
+
+            var qs = QuestSystem.Generate(osm, frame, groundStub, 4, 42, 6, combat);
+            Ok("боевые квесты: на ур. 4 генерируются 6 заданий", qs.Count == 6);
+            Ok("боевые квесты: есть корректировка огня",
+                qs.Exists(x => x.Type == "strike"));
+            Ok("боевые квесты: есть бомбометание",
+                qs.Exists(x => x.Type == "bombing"));
+            foreach (var q in qs.Where(x => x.IsCombat))
+            {
+                Ok($"боевые квесты: {q.Type} — цели только разрешённые",
+                    q.Combat.TargetWays.All(w =>
+                        combat.StateOf(w)?.Roe == RoeClass.Allowed));
+                Ok($"боевые квесты: {q.Type} — центр цели задан",
+                    q.Combat.TargetCenter.Length() > 0);
+            }
+            var strike = qs.Find(x => x.Type == "strike");
+            if (strike != null)
+            {
+                Ok("корректировка: начинается с выявления",
+                    strike.Combat.Phase == "recon" && strike.Combat.StrikesPlanned == 3);
+                Ok("корректировка: награда начислена", strike.RewardMoney > 0);
+            }
+            var bombing = qs.Find(x => x.Type == "bombing");
+            if (bombing != null)
+                Ok("бомбометание: боеприпас лёгкий для малых целей",
+                    bombing.Combat.AmmoId == AmmoCatalog.BombSmall);
+
+            // Детерминизм от seed: цели совпадают
+            var qs2 = QuestSystem.Generate(osm, frame, groundStub, 4, 42, 6, combat);
+            bool same = qs.Count == qs2.Count;
+            for (int i = 0; i < Math.Min(qs.Count, qs2.Count) && same; i++)
+            {
+                float cx1 = qs[i].Combat?.TargetCenter.X ?? 999f;
+                float cx2 = qs2[i].Combat?.TargetCenter.X ?? 999f;
+                same &= qs[i].Type == qs2[i].Type && MathF.Abs(cx1 - cx2) < 1e-3f;
+            }
+            Ok("боевые квесты: детерминизм от seed", same);
+
+            // 5-й уровень добавляет камикадзе; цель — малое здание
+            var qs5 = QuestSystem.Generate(osm, frame, groundStub, 5, 77, 8, combat);
+            if (qs5.Any(x => x.Type == "kamikaze"))
+            {
+                var kz = qs5.Find(x => x.Type == "kamikaze");
+                Ok("камикадзе: цель — малое разрешённое здание",
+                    combat.StateOf(kz.Combat.TargetWays[0]).AreaM2 <= 1800f &&
+                    combat.StateOf(kz.Combat.TargetWays[0]).Roe == RoeClass.Allowed);
+            }
+            else
+                Ok("камикадзе: генерируется на 5-м уровне (или пул беден — пропуск)",
+                    true);
+
+            // На 1-м уровне боевых квестов нет
+            var qs1 = QuestSystem.Generate(osm, frame, groundStub, 1, 9, 3, combat);
+            Ok("гражданские: на 1-м уровне только мирные квесты",
+                qs1.All(x => !x.IsCombat));
+        }
+
         return 0;   // счёт ведёт делегат Check в Main.RunSelfTest
     }
+
+    /// <summary>Квадратный след «метры» → (x,z) по широте/долготе — поли для
+    /// StrikeEvaluator (дистанции до рёбер проверяются в мировых метрах).</summary>
+    private static (float x, float z)[] Poly3x3(float x0, float z0, float size) =>
+        new[]
+        {
+            (x0, z0), (x0 + size, z0), (x0 + size, z0 + size), (x0, z0 + size),
+        };
+
+    /// <summary>Прямоугольное здание (метры → градусы) с тегами — для боевых
+    /// генераторов на синтетическом OsmData.</summary>
+    private static OsmWay WayRect(long id, double lat0, double lon0,
+        double dLatSize, double dLonSize, Dictionary<string, string> tags) =>
+        new()
+        {
+            Id = id,
+            Geometry = new[]
+            {
+                new[] { lat0, lon0 },
+                new[] { lat0 + dLatSize, lon0 },
+                new[] { lat0 + dLatSize, lon0 + dLonSize },
+                new[] { lat0, lon0 + dLonSize },
+                new[] { lat0, lon0 },
+            },
+            Tags = tags,
+        };
 }

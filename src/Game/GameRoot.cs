@@ -1,5 +1,6 @@
 using Godot;
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading.Tasks;
@@ -61,6 +62,16 @@ public partial class GameRoot : Node3D
     private float _autoTotal;
     private float _respawnTimer = -1f;
 
+    // v0.89: боевой блок (бомбометание, корректировка, камикадзе, ПВО/РЭБ)
+    private CombatDirector _combat;
+    private string _ammoSel = AmmoCatalog.BombSmall;
+    private bool _kamikazeMode;
+    private DroneConfig _savedConfig;          // конфиг до входа в FPV-режим
+    private float _kamikazeRespawn = -1f;
+    private bool _ewJammed;
+    private float _cfgGpsBrake = 2.4f;         // GPS-торможение вне зон РЭБ
+    private bool _autoStrike;                  // GOR_GAME_AUTO=strike
+
     // Вид камеры
     public enum ViewMode { Fpv, Chase, GroundStation }
     private ViewMode _view = ViewMode.Chase;
@@ -93,8 +104,9 @@ public partial class GameRoot : Node3D
         _extent = extent;
         _shotDir = shotDir;
         string auto = System.Environment.GetEnvironmentVariable("GOR_GAME_AUTO") ?? "";
-        _auto = auto is "1" or "smoke";
+        _auto = auto is "1" or "smoke" or "strike";
         _autoSmoke = auto == "smoke";
+        _autoStrike = auto == "strike";
         int seed = (int)EnvF("GOR_GAME_SEED", 20261203f);
         _rng = new Random(seed);
         // ProcessMode.Always: работать при паузе дерева (доска заданий не
@@ -146,6 +158,13 @@ public partial class GameRoot : Node3D
         AddChild(_audio);
         _audio.Setup(_drone, _ground);
         _audio.SetPropQuietness(_profile.PropTier);   // v0.88: тихие винты
+
+        // v0.89: боевой директор — состояния зданий, взрывы, бомбы, ПВО
+        _cfgGpsBrake = _config.GpsBrake;
+        _combat = new CombatDirector(_osm, _collision, _ground, _audio);
+        AddChild(_combat);
+        _combat.HomePad = home;
+        _combat.StrikeDone += OnStrikeResult;
 
         NewLineup(quiet: true);
         GD.Print($"[game] площадка {home}, зданий в коллизии {_collision.BuildingCount}, " +
@@ -368,8 +387,18 @@ public partial class GameRoot : Node3D
 
     private void NewLineup(bool quiet)
     {
-        int seed = (int)EnvF("GOR_GAME_SEED", 20261203f) + _profile.Level * 7919 + _rng.Next(1, 99999);
-        _lineup = QuestSystem.Generate(_osm, _frame, _ground, _profile.Level, seed, 3);
+        // Автопрогон корректировки: боевые миссии открываются с ур. 3-4 —
+        // для CI-сценария генерируем линейку от повышенного уровня.
+        int genLevel = _autoStrike ? Math.Max(_profile.Level, 4) : _profile.Level;
+        int seed = (int)EnvF("GOR_GAME_SEED", 20261203f) + genLevel * 7919 + _rng.Next(1, 99999);
+        _lineup = QuestSystem.Generate(_osm, _frame, _ground, genLevel, seed, 3, _combat);
+        // CI-сценарий корректировки: перегенерация, пока в линейке нет strike
+        if (_autoStrike)
+            for (int attempt = 0; attempt < 8 && !_lineup.Any(q => q.Type == "strike"); attempt++)
+            {
+                seed += 31;
+                _lineup = QuestSystem.Generate(_osm, _frame, _ground, genLevel, seed, 3, _combat);
+            }
         foreach (var q in _lineup)
         {
             q.Done = false;
@@ -391,6 +420,22 @@ public partial class GameRoot : Node3D
             _hud.Toast("Сначала завершите или отмените текущий квест", GameHudColorWarn());
             return;
         }
+        // v0.89: боевые квесты — боеприпасы и угрозы
+        if (q.IsCombat)
+        {
+            var cs0 = q.Combat;
+            if (q.Type == "bombing" && _profile.AmmoCount(cs0.AmmoId) <= 0)
+            {
+                _hud.Toast($"Нет боеприпасов: {AmmoCatalog.NameOf(cs0.AmmoId)} — купите в ангаре (G)",
+                    GameHudColorWarn());
+                return;
+            }
+            if (q.Type == "kamikaze" && _profile.AmmoCount(AmmoCatalog.FpvFrame) <= 0)
+            {
+                _hud.Toast("Нет FPV-рам — купите в ангаре (G)", GameHudColorWarn());
+                return;
+            }
+        }
         // Сброс состояния
         q.Active = true;
         q.Done = q.Failed = false;
@@ -407,6 +452,43 @@ public partial class GameRoot : Node3D
             GameHudColorAccent());
         _hud.ShowBoard(false);
         _hud.RefreshBoard();
+
+        // v0.89: боевая часть
+        if (q.IsCombat)
+        {
+            var cs = q.Combat;
+            cs.FireRound = 1;
+            cs.FireRequested = false;
+            cs.FireTimer = 0f;
+            cs.DestroyedTargets = 0;
+            _ammoSel = cs.AmmoId;
+            _combat.Aaa.Clear();
+            _combat.Ew.Clear();
+            _combat.Integrity.Reset();
+            // CI-прогон корректировки проверяет поток миссии (recon→огонь→BDA);
+            // выживание под ПВО не тестируется — в автопрогоне угрозы отключены
+            if (!(_auto && _autoStrike))
+            {
+                if (cs.Aaa != null) _combat.Aaa.Add(cs.Aaa);
+                if (cs.Ew != null) _combat.Ew.Add(cs.Ew);
+            }
+            if (cs.Aaa != null && !_autoStrike)
+                _hud.Toast("У цели стрелковое ПВО — не задерживайтесь в радиусе", GameHudColorWarn());
+            if (cs.Ew != null && !_autoStrike)
+                _hud.Toast("На маршруте зона РЭБ — GPS и видео будут глушиться", GameHudColorWarn());
+            if (q.Type == "kamikaze")
+            {
+                _profile.ConsumeAmmo(AmmoCatalog.FpvFrame);
+                cs.FramesLeft = _profile.AmmoCount(AmmoCatalog.FpvFrame);
+                _profile.Save();
+                EnterKamikaze();
+            }
+        }
+        else
+        {
+            _combat.Aaa.Clear();
+            _combat.Ew.Clear();
+        }
     }
 
     private void AbandonQuest()
@@ -417,6 +499,9 @@ public partial class GameRoot : Node3D
             q.Failed = false;
             _hud.ActiveQuest = null;
             _hud.Toast("Квест отменён");
+            _combat?.Aaa.Clear();
+            _combat?.Ew.Clear();
+            if (_kamikazeMode) ExitKamikaze();
         }
     }
 
@@ -424,11 +509,24 @@ public partial class GameRoot : Node3D
     {
         q.Active = false;
         q.Done = true;
+        GD.Print($"[game] квест ВЫПОЛНЕН: {q.Title}");
         _audio?.QuestDone();
-        _profile.ApplyReward((int)q.RewardMoney, (int)q.RewardXp);
+        // v0.89: выплаты боевых миссий умножаются на репутацию (0.8…1.2)
+        float repF = _profile.ReputationFactor;
+        int money = (int)MathF.Round(q.RewardMoney * repF / 10f) * 10;
+        _profile.ApplyReward(money, (int)q.RewardXp);
+        if (q.IsCombat)
+        {
+            _profile.CombatMissionsDone++;
+            _profile.ApplyReputation(2);
+        }
         _profile.Save();
-        _hud.Toast($"Квест выполнен! +{q.RewardMoney:F0}₽ +{q.RewardXp:F0}XP",
+        _hud.Toast($"Квест выполнен! +{money:F0}₽ +{q.RewardXp:F0}XP" +
+                   (repF > 1.01f ? " (бонус репутации)" : repF < 0.99f ? " (урезано за репутацию)" : ""),
             new Color(0.4f, 0.95f, 0.5f));
+        _combat?.Aaa.Clear();
+        _combat?.Ew.Clear();
+        if (_kamikazeMode) ExitKamikaze();
         int lvlBefore = _profile.Level;
         int lvlAfter = GameProfile.LevelFromXp(_profile.Xp);
         if (lvlAfter > lvlBefore)
@@ -444,9 +542,13 @@ public partial class GameRoot : Node3D
     {
         q.Active = false;
         q.Failed = true;
+        GD.Print($"[game] квест ПРОВАЛЕН: {q.Title} — {reason}");
         _audio?.QuestFail();
         _hud.ActiveQuest = null;
         _hud.Toast($"Квест провален: {reason}", GameHudColorBad());
+        _combat?.Aaa.Clear();
+        _combat?.Ew.Clear();
+        if (_kamikazeMode) ExitKamikaze();
         _hud.RefreshBoard();
         if (_lineup.TrueForAll(x => x.Done || x.Failed))
             NewLineup(quiet: false);
@@ -482,6 +584,7 @@ public partial class GameRoot : Node3D
                 {
                     "photo" => q.PhotosTaken < q.Targets.Count,
                     "search" => true,
+                    "strike" => true,      // recon и BDA — по фазе
                     _ => false,
                 };
                 if (!pending) continue;
@@ -506,7 +609,7 @@ public partial class GameRoot : Node3D
         {
             float radius = q.Radius + _profile.CameraRadiusBonus;
             float dH = new Vector2(pos.X - hit.WorldPos.X, pos.Z - hit.WorldPos.Z).Length();
-            if (q.Type == "photo" || q.Type == "search")
+            if (q.Type is "photo" or "search" or "strike")
             {
                 if (agl < q.PhotoMinAgl || agl > q.PhotoMaxAgl)
                 {
@@ -525,21 +628,63 @@ public partial class GameRoot : Node3D
                         GameHudColorWarn());
                     return;
                 }
-                q.PhotosTaken++;
-                if (_auto)
-                    GD.Print($"[game-auto] снимок ЗАСЧИТАН: {hit.Name}, d={dH:F0} м, " +
-                             $"AGL={agl:F0} → {q.PhotosTaken}/{q.Targets.Count}");
-                if (q.Type == "photo")
+
+                if (q.Type == "strike")
                 {
-                    _hud.Toast($"Снимок {hit.Name}: {q.PhotosTaken}/{q.Targets.Count}",
-                        new Color(0.4f, 0.95f, 0.5f));
-                    if (q.PhotosTaken >= q.Targets.Count)
-                        CompleteQuest(q);
+                    // v0.89: корректировка — recon и BDA по фазе
+                    var cs = q.Combat;
+                    if (cs.Phase == "recon")
+                    {
+                        cs.Phase = "fire";
+                        if (_auto) GD.Print("[game-auto] цель подтверждена (recon) → фаза огня");
+                        _hud.Toast("Цель подтверждена — вызовите огонь (F)", new Color(0.4f, 0.95f, 0.5f));
+                    }
+                    else if (cs.Phase == "bda")
+                    {
+                        var st = _combat.StateOf(cs.TargetWays[0]);
+                        if (st != null && st.Destroyed)
+                        {
+                            if (_auto) GD.Print("[game-auto] BDA: цель уничтожена");
+                            _hud.Toast("BDA: цель уничтожена — подтверждено", new Color(0.4f, 0.95f, 0.5f));
+                            CompleteQuest(q);
+                        }
+                        else if (cs.FireRound < 2)
+                        {
+                            cs.FireRound++;
+                            cs.Phase = "fire";
+                            cs.FireRequested = false;
+                            q.PhotoMinAgl = 20f;
+                            q.PhotoMaxAgl = 200f;
+                            if (_auto) GD.Print("[game-auto] BDA: цель не уничтожена → 2-й заход");
+                            _hud.Toast("BDA: цель не уничтожена — корректируйте огонь (F)",
+                                GameHudColorWarn());
+                        }
+                        else
+                        {
+                            FailQuest(q, "цель не поражена за два захода огня");
+                        }
+                    }
+                    else
+                        _hud.Toast("Снимок сохранён (огонь ещё в пути)");
                 }
                 else
                 {
-                    _hud.Toast($"Объект найден и снят: {hit.Name}", new Color(0.4f, 0.95f, 0.5f));
-                    CompleteQuest(q);
+                    q.PhotosTaken++;
+                    if (_auto)
+                        GD.Print($"[game-auto] снимок ЗАСЧИТАН: {hit.Name}, d={dH:F0} м, " +
+                                 $"AGL={agl:F0} → {q.PhotosTaken}/{q.Targets.Count}");
+                    if (q.Type == "photo")
+                    {
+                        _hud.Toast($"Снимок {hit.Name}: {q.PhotosTaken}/{q.Targets.Count}",
+                            new Color(0.4f, 0.95f, 0.5f));
+                        if (q.PhotosTaken >= q.Targets.Count)
+                            CompleteQuest(q);
+                    }
+                    else
+                    {
+                        _hud.Toast($"Объект найден и снят: {hit.Name}", new Color(0.4f, 0.95f, 0.5f));
+                        CompleteQuest(q);
+                    }
                 }
             }
         }
@@ -555,6 +700,15 @@ public partial class GameRoot : Node3D
 
     private void OnCrash(Vector3 pos, float impact)
     {
+        GD.Print($"[game] крушение: pos=({pos.X:F0},{pos.Y:F0},{pos.Z:F0}) " +
+                 $"hspeed={_drone.State.HorizontalSpeed:F1} climb={_drone.State.ClimbRate:F1} " +
+                 $"impact={impact:F1} ямaAGL={(pos.Y - _ground(pos.X, pos.Z)):F0}");
+        // v0.89: FPV-камикадзе — краш это подрыв рамы у цели, не авария
+        if (_kamikazeMode)
+        {
+            HandleKamikazeImpact(pos);
+            return;
+        }
         _hud.Toast($"КРУШЕНИЕ! Удар {impact:F0} м/с — дрон списан", GameHudColorBad());
         _audio?.Crash();
         _profile.Crashes++;
@@ -578,6 +732,214 @@ public partial class GameRoot : Node3D
             }
             if (_drone.RthActive)
                 _hud.Toast("Возврат выполнен — дрон на площадке", new Color(0.4f, 0.95f, 0.5f));
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Боевые действия (v0.89)
+    // ------------------------------------------------------------------
+
+    /// <summary>F — боевая кнопка: детонация камикадзе, вызов огня, сброс бомбы.</summary>
+    private void CombatAction()
+    {
+        if (_drone.Crashed || _drone.Landed) return;
+        if (_kamikazeMode)
+        {
+            _drone.ForceCrash(16f);   // → OnCrash → HandleKamikazeImpact → взрыв
+            return;
+        }
+        var q = _hud.ActiveQuest;
+        if (q is { Done: false, Failed: false } && q.Type == "strike")
+        {
+            var cs = q.Combat;
+            if (cs.Phase == "fire" && !cs.FireRequested)
+            {
+                cs.FireRequested = true;
+                cs.FireTimer = cs.FireDelaySec;
+                _hud.Toast($"Координаты переданы — огонь на подходе ({cs.FireDelaySec:F0} с)",
+                    GameHudColorWarn());
+            }
+            else if (cs.Phase == "recon")
+                _hud.Toast("Сначала выявите цель — снимок (Space)", GameHudColorWarn());
+            else if (cs.Phase == "bda")
+                _hud.Toast("Оцените результат залпа — снимок цели (Space)", GameHudColorWarn());
+            return;
+        }
+        if (q is { Done: false, Failed: false } && q.Type == "bombing")
+        {
+            var cs = q.Combat;
+            if (_profile.AmmoCount(cs.AmmoId) <= 0)
+            {
+                _hud.Toast($"Боеприпасы кончились: {AmmoCatalog.NameOf(cs.AmmoId)}",
+                    GameHudColorWarn());
+                return;
+            }
+            float agl = _drone.State.Position.Y - _ground(_drone.State.Position.X, _drone.State.Position.Z);
+            if (agl < 40f || agl > 160f)
+            {
+                _hud.Toast($"Сброс с высоты 40–160 м (сейчас {agl:F0})", GameHudColorWarn());
+                return;
+            }
+            _profile.ConsumeAmmo(cs.AmmoId);
+            _profile.StrikesTotal++;
+            _profile.Save();
+            _combat.DropBomb(_drone.State.Position, BombVelocity(),
+                cs.AmmoId, cs.TargetWays[Math.Min(cs.DestroyedTargets, cs.TargetWays.Count - 1)],
+                q.Night);
+            _hud.Toast("Бомба сброшена — баллистика с учётом ветра", GameHudColorWarn());
+            return;
+        }
+        // Без боевого квеста: свободный сброс выбранного боеприпаса (ROE действует!)
+        if (AmmoCatalog.Find(_ammoSel).damage <= 0f && _profile.AmmoCount(_ammoSel) > 0)
+        {
+            _profile.ConsumeAmmo(_ammoSel);
+            _profile.Save();
+            _combat.DropBomb(_drone.State.Position, BombVelocity(), _ammoSel, 0, false);
+            _hud.Toast("Дымовая кассета сброшена");
+            return;
+        }
+        if (_profile.AmmoCount(_ammoSel) > 0)
+        {
+            _profile.ConsumeAmmo(_ammoSel);
+            _profile.StrikesTotal++;
+            _profile.Save();
+            _combat.DropBomb(_drone.State.Position, BombVelocity(), _ammoSel, 0, false);
+            _hud.Toast($"Свободный сброс: {AmmoCatalog.NameOf(_ammoSel)} — ROE учитывается!",
+                GameHudColorWarn());
+        }
+        else
+            _hud.Toast($"Нет боеприпасов: {AmmoCatalog.NameOf(_ammoSel)} — ангар (G), выбор (X)",
+                GameHudColorWarn());
+    }
+
+    /// <summary>Скорость бомбы при сбросе: горизонтальная + вертикальная дрона.</summary>
+    private Vector3 BombVelocity() =>
+        new(_drone.State.Velocity.X, _drone.State.ClimbRate, _drone.State.Velocity.Z);
+
+    /// <summary>X — выбор боеприпаса (среди имеющихся бомб/дымов).</summary>
+    private void CycleAmmo()
+    {
+        string[] order = { AmmoCatalog.BombSmall, AmmoCatalog.BombHe, AmmoCatalog.SmokeGrenade };
+        var owned = order.Where(a => _profile.AmmoCount(a) > 0).ToList();
+        if (owned.Count == 0)
+        {
+            _hud.Toast("Боеприпасов нет — купите в ангаре (G)", GameHudColorWarn());
+            return;
+        }
+        int i = owned.IndexOf(_ammoSel);
+        _ammoSel = owned[(i + 1) % owned.Count];
+        _hud.Toast($"Выбрано: {AmmoCatalog.NameOf(_ammoSel)} ×{_profile.AmmoCount(_ammoSel)}",
+            GameHudColorAccent());
+    }
+
+    // --- FPV-камикадзе ------------------------------------------------------
+
+    /// <summary>Вход в односторонний режим FPV: разогнанная рама без GPS-удержания.</summary>
+    private void EnterKamikaze()
+    {
+        _savedConfig = _drone.Config;
+        _drone.Config = new DroneConfig
+        {
+            MaxTiltDeg = 55f,
+            MaxTiltSportDeg = 70f,
+            MaxClimb = 10f,
+            MaxClimbSport = 14f,
+            MaxDescend = 12f,
+            YawRateDeg = 200f,
+            MaxSpeed = 26f,
+            MaxSpeedSport = 33f,
+            TiltResponse = 8f,
+            VerticalResponse = 5f,
+            YawResponse = 9f,
+            GpsBrake = 0.6f,
+            DragCoef = 0.008f,
+            HoverFlightSec = 300f,
+        };
+        _kamikazeMode = true;
+        _view = ViewMode.Fpv;
+        _baseFov = 92f;
+        _drone.CancelRth();
+        _hud.Toast("FPV-рама «Стриж» активна: быстрый разгон, возврата нет. F — детонация",
+            GameHudColorWarn());
+    }
+
+    private void ExitKamikaze()
+    {
+        if (!_kamikazeMode) return;
+        _kamikazeMode = false;
+        if (_savedConfig != null)
+        {
+            _drone.Config = _savedConfig;
+            _config = _savedConfig;
+        }
+        _view = ViewMode.Chase;
+        _baseFov = 78f;
+    }
+
+    /// <summary>Подрыв рамы (краш в FPV-режиме): взрыв у цели, оценка, след. рама.</summary>
+    private void HandleKamikazeImpact(Vector3 pos)
+    {
+        var q = _hud.ActiveQuest;
+        if (q is { Done: false, Failed: false } kq && kq.Type == "kamikaze")
+        {
+            var cs = kq.Combat;
+            var res = _combat.ExplodeAt(pos + new Vector3(0f, 0.3f, 0f),
+                AmmoCatalog.FpvFrame, cs.TargetWays[0], kq.Night, kamikaze: true);
+            if (res.TargetDestroyed)
+            {
+                ExitKamikaze();
+                CompleteQuest(kq);
+                return;
+            }
+            if (_profile.AmmoCount(AmmoCatalog.FpvFrame) > 0)
+            {
+                _hud.Toast("Промах — рама потеряна. Следующая запустится автоматически",
+                    GameHudColorWarn());
+                _kamikazeRespawn = 3f;
+                return;
+            }
+            ExitKamikaze();
+            FailQuest(kq, "FPV-рамы кончились, цель не поражена");
+            return;
+        }
+        // Рама без активного квеста — списываем как краш без штрафа (расходник)
+        ExitKamikaze();
+        _hud.Toast("FPV-рама потеряна", GameHudColorWarn());
+        _respawnTimer = 3.5f;
+    }
+
+    /// <summary>Результат взрыва (из CombatDirector): ROE-вердикт, штрафы,
+    /// репутация, счёт целей бомбометания.</summary>
+    private void OnStrikeResult(StrikeResult res)
+    {
+        _profile.ApplyReputation(res.ReputationDelta);
+        if (res.MoneyFine > 0)
+            _profile.Money = Math.Max(0, _profile.Money - res.MoneyFine);
+        if (res.Roebreak) _profile.RoeViolations++;
+        _profile.Save();
+        _hud.Toast($"{res.VerdictTitle} — {res.VerdictText}",
+            res.Roebreak ? GameHudColorBad()
+                : res.TargetHit ? new Color(0.4f, 0.95f, 0.5f) : GameHudColorWarn());
+
+        var q = _hud.ActiveQuest;
+        if (q is { Done: false, Failed: false } aq && aq.IsCombat)
+        {
+            if (res.Roebreak)
+            {
+                FailQuest(aq, "нарушение правил применения (гражданские)");
+                return;
+            }
+            if (aq.Type == "bombing" && res.TargetDestroyed)
+            {
+                aq.Combat.DestroyedTargets++;
+                if (aq.Combat.DestroyedTargets >= aq.Combat.TargetWays.Count)
+                    CompleteQuest(aq);
+                else if (_profile.AmmoCount(aq.Combat.AmmoId) == 0 && _combat.BombsInFlight == 0)
+                    FailQuest(aq, "боеприпасы кончились");
+            }
+            if (aq.Type == "strike" && res.TargetDestroyed)
+                _hud.Toast("Цель поражена огнём — подтвердите BDA снимком (Space)",
+                    new Color(0.4f, 0.95f, 0.5f));
         }
     }
 
@@ -636,10 +998,23 @@ public partial class GameRoot : Node3D
                         TakePhoto();
                         break;
                     case Key.H:
+                        if (_kamikazeMode)
+                        {
+                            _hud.Toast("FPV-рама одноразовая — возврата нет. F — детонация",
+                                GameHudColorWarn());
+                            break;
+                        }
                         if (_drone.RthActive) _drone.CancelRth();
                         else _drone.StartRth();
                         _hud.Toast(_drone.RthActive ? "ВОЗВРАТ НА БАЗУ (H — отмена)" : "RTH отменён",
                             GameHudColorWarn());
+                        break;
+                    case Key.F:      // v0.89: боевая кнопка
+                        CombatAction();
+                        break;
+                    case Key.X:      // v0.89: выбор боеприпаса
+                        CycleAmmo();
+                        _audio?.UiClick();
                         break;
                     case Key.Tab:
                         _hud.ShowBoard(!_hud.BoardVisible);
@@ -711,6 +1086,24 @@ public partial class GameRoot : Node3D
             }
         }
 
+        // --- v0.89: перезапуск FPV-рамы после промаха камикадзе ---
+        if (_kamikazeRespawn > 0f)
+        {
+            _kamikazeRespawn -= dt;
+            if (_kamikazeRespawn <= 0f && _hud.ActiveQuest is { Done: false, Failed: false } kq)
+            {
+                _drone.Respawn(_drone.HomePos);
+                _profile.ConsumeAmmo(AmmoCatalog.FpvFrame);
+                kq.Combat.FramesLeft = _profile.AmmoCount(AmmoCatalog.FpvFrame);
+                _profile.Save();
+                EnterKamikaze();
+                _hud.Toast($"Новая рама запущена (осталось {kq.Combat.FramesLeft})",
+                    GameHudColorAccent());
+            }
+            else if (_kamikazeRespawn <= 0f)
+                ExitKamikaze();
+        }
+
         // --- Ввод (Mode 2) ---
         FlightInput input;
         if (_auto)
@@ -780,6 +1173,61 @@ public partial class GameRoot : Node3D
         _audio.SetWind(windNow.Speed, _drone.State.HorizontalSpeed, aglSnd,
             _wind.GustFactor(_drone.State.TimeSec));
 
+        // --- v0.89: боевой тик — бомбы, залпы, ПВО, тряска ---
+        if (_combat != null)
+        {
+            _combat.droneRef = _drone.State.Position;
+            _combat.Wind2D = new Vector2(windNow.Vx, windNow.Vz);
+            var actQ = _hud.ActiveQuest;
+            bool nightNow = actQ?.Night == true;
+            bool shotDown = _combat.Tick(dt, _drone.State.Position, nightNow);
+            if (shotDown && !_drone.Crashed && !_kamikazeMode)
+            {
+                _drone.ShotDown();
+                _hud.Toast("ДРОН СБИТ ОГНЁМ С ЗЕМЛИ!", GameHudColorBad());
+            }
+
+            // РЭБ: подавление GPS-удержания и видеолинка
+            bool jammed = false;
+            foreach (var z in _combat.Ew)
+                if (z.Jammed(_drone.State.Position)) { jammed = true; break; }
+            if (jammed != _ewJammed)
+            {
+                _ewJammed = jammed;
+                _hud.EwActive = jammed;
+                _audio?.SetEwStatic(jammed);
+                _hud.Toast(jammed
+                    ? "РЭБ: GPS-удержание и видеолинк подавлены — летите по камере!"
+                    : "Выход из зоны РЭБ — связь восстановлена", GameHudColorWarn());
+            }
+            // GPS-торможение гасим в зоне РЭБ (дрон «плывёт» по инерции)
+            _drone.Config.GpsBrake = _ewJammed ? 0f
+                : _kamikazeMode ? 0.6f : _cfgGpsBrake;
+        }
+
+        // --- v0.89: бомбовый прицел (только с бомбами в запасе) ---
+        _hud.AmmoText = "";
+        _hud.SightText = "";
+        if (_combat != null && !_drone.Crashed)
+        {
+            float aglB = _drone.State.Position.Y - _ground(_drone.State.Position.X, _drone.State.Position.Z);
+            bool bombOk = _profile.AmmoCount(_ammoSel) > 0 && aglB > 30f;
+            if (bombOk)
+            {
+                _hud.AmmoText = $"F: {AmmoCatalog.NameOf(_ammoSel)} ×{_profile.AmmoCount(_ammoSel)}" +
+                                $" · X — выбрать · целостность {_combat.Integrity.Value:F0}%";
+                var (impact, tFall, _) = BombBallistics.PredictImpact(
+                    _drone.State.Position, BombVelocity(), _combat.Wind2D, _ammoSel,
+                    _ground(_drone.State.Position.X, _drone.State.Position.Z), 0.05f, 25f);
+                float drift = new Vector2(impact.X - _drone.State.Position.X,
+                    impact.Z - _drone.State.Position.Z).Length();
+                _combat.UpdateSight(impact);
+                _hud.SightText = $"ПРИЦЕЛ: падение через {tFall:F1} с · снос {drift:F0} м";
+            }
+            else
+                _combat.ShowSight(false);
+        }
+
         // --- Квесты ---
         if (_hud.ActiveQuest is { Done: false, Failed: false } q && !_drone.Crashed)
             UpdateQuest(q, dt);
@@ -795,6 +1243,13 @@ public partial class GameRoot : Node3D
         float agl = _drone.State.Position.Y - _ground(_drone.State.Position.X, _drone.State.Position.Z);
         if (_drone.Crashed)
             _hud.SetWarning("КРУШЕНИЕ — идёт подготовка нового дрона", new Color(1f, 0.25f, 0.2f));
+        else if (_combat != null && _combat.Aaa.Count > 0 && _combat.Integrity.Value < 100f)
+            _hud.SetWarning(_combat.Integrity.Dead
+                ? "ПОВРЕЖДЕНИЯ КРИТИЧЕСКИЕ"
+                : $"ОБСТРЕЛ С ЗЕМЛИ — целостность {_combat.Integrity.Value:F0}%",
+                new Color(1f, 0.25f, 0.2f));
+        else if (_ewJammed)
+            _hud.SetWarning("РЭБ: GPS/видеолинк подавлены — летите по камере", GameHudColorWarn());
         else if (_drone.State.Battery <= 15f && !_drone.Landed)
             _hud.SetWarning("КРИТИЧЕСКИЙ ЗАРЯД — немедленно на базу!", new Color(1f, 0.25f, 0.2f));
         else if (_drone.RthActive)
@@ -821,6 +1276,26 @@ public partial class GameRoot : Node3D
 
         switch (q.Type)
         {
+            case "strike":
+            {
+                // v0.89: таймер «огонь на подходе» → залп по цели
+                var cs = q.Combat;
+                if (cs.Phase == "fire" && cs.FireRequested)
+                {
+                    cs.FireTimer -= dt;
+                    if (cs.FireTimer <= 0f)
+                    {
+                        _combat.QueueArtillery(cs.TargetCenter, cs.StrikesPlanned, 1.1f,
+                            AmmoCatalog.BombHe, cs.TargetWays[0], q.Night, 14f);
+                        cs.Phase = "bda";
+                        q.PhotoMinAgl = 20f;
+                        q.PhotoMaxAgl = 200f;
+                        _hud.Toast("Залп ушёл — дым на цели. Оцените результат (Space)",
+                            GameHudColorWarn());
+                    }
+                }
+                break;
+            }
             case "delivery":
             {
                 var cur = q.CurrentTarget();
@@ -963,6 +1438,16 @@ public partial class GameRoot : Node3D
                 break;
             }
         }
+
+        // v0.89: тряска от взрывов/обстрела (все виды камеры)
+        if (_combat != null && _combat.Shake > 0.01f)
+        {
+            var off = new Vector3(
+                (float)(_rng.NextDouble() - 0.5),
+                (float)(_rng.NextDouble() - 0.5),
+                (float)(_rng.NextDouble() - 0.5)) * (_combat.Shake * 0.9f);
+            _cam.GlobalPosition += off;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1028,11 +1513,114 @@ public partial class GameRoot : Node3D
                 if (_drone.State.Position.Y - _ground(_drone.State.Position.X, _drone.State.Position.Z) > 1.5f)
                 {
                     _autoPhase = 1;
-                    if (_lineup.Count > 0) StartQuest(_photoQuestIdx());
-                    AutoTrace("взлёт → квест");
+                    if (_autoStrike)
+                    {
+                        _autoPhase = 10;
+                        int si = _strikeQuestIdx();
+                        if (si < 0)
+                        {
+                            AutoTrace("боевых квестов в линейке нет → возврат");
+                            _autoPhase = 3;
+                        }
+                        else
+                        {
+                            StartQuest(si);
+                            AutoTrace("взлёт → корректировка огня");
+                        }
+                    }
+                    else
+                    {
+                        if (_lineup.Count > 0) StartQuest(_photoQuestIdx());
+                        AutoTrace("взлёт → квест");
+                    }
                     CaptureAutoShot("game_auto_1_takeoff");
                 }
                 break;
+
+            case 10: // подлёт к цели корректировки
+            {
+                var q = _hud.ActiveQuest;
+                if (q == null || q.Type != "strike")
+                {
+                    AutoTrace($"квест недоступен (q={(q != null ? q.Type : "null")}) → возврат");
+                    _autoPhase = 3;
+                    break;
+                }
+                var t = q.Targets[0].WorldPos;
+                _drone.AutoTarget = t + new Vector3(0f, 85f, 0f);
+                _drone.AutoTargetAgl = 85f;
+                _drone.AutoLand = false;
+                _autoPhotoCooldown -= dt;
+                float dH = new Vector2(_drone.State.Position.X - t.X,
+                    _drone.State.Position.Z - t.Z).Length();
+                if (dH < q.Radius * 0.7f && _autoPhotoCooldown <= 0f)
+                {
+                    _autoPhotoCooldown = 6f;
+                    _view = ViewMode.Fpv;
+                    TakePhoto();   // recon
+                    if (q.Combat.Phase == "fire")
+                    {
+                        _autoPhase = 11;
+                        CaptureAutoShot("game_auto_2_fpv_shot");
+                    }
+                }
+                break;
+            }
+
+            case 11: // вызов огня и ожидание залпа
+            {
+                var q = _hud.ActiveQuest;
+                if (q == null || q.Type != "strike") { _autoPhase = 3; break; }
+                var cs = q.Combat;
+                if (cs.Phase == "fire" && !cs.FireRequested)
+                    CombatAction();
+                if (cs.Phase == "bda")
+                {
+                    _autoPhase = 12;
+                    _autoTimer = 0f;
+                    AutoTrace("залп в воздухе → BDA");
+                }
+                break;
+            }
+
+            case 12: // дождаться разрывов, снять удар
+                _view = ViewMode.Chase;
+                if (_combat.StrikesPending == 0 && _autoTimer > 1.2f)
+                {
+                    _autoPhase = 13;
+                    _autoTimer = 0f;
+                    TakePhoto();   // BDA
+                    CaptureAutoShot("game_auto_4_strike");
+                }
+                break;
+
+            case 13: // итог корректировки: успех / второй заход / провал
+            {
+                // Квест мог завершиться (ActiveQuest=null) — берём из линейки
+                var sq = _hud.ActiveQuest ?? _lineup.FirstOrDefault(x => x.Type == "strike");
+                if (sq is { Done: true })
+                {
+                    AutoTrace("корректировка завершена (BDA подтверждена)");
+                    _autoPhase = 3;
+                    break;
+                }
+                if (sq is { Failed: true })
+                {
+                    AutoTrace("корректировка провалена");
+                    _autoPhase = 3;
+                    break;
+                }
+                if (sq is { Done: false, Failed: false } && sq.Combat.Phase == "fire" &&
+                    sq.Combat.FireRound >= 2)
+                {
+                    AutoTrace("BDA: цель повреждена — второй заход огня");
+                    _autoPhase = 11;
+                    break;
+                }
+                AutoTrace($"корректировка не доведена (фаза={sq?.Combat?.Phase ?? "—"})");
+                _autoPhase = 3;
+                break;
+            }
 
             case 1: // съёмка целей фото-квеста
             {
@@ -1148,6 +1736,14 @@ public partial class GameRoot : Node3D
         for (int i = 0; i < _lineup.Count; i++)
             if (_lineup[i].Type is "photo" or "search") return i;
         return 0;
+    }
+
+    /// <summary>Индекс боевого квеста корректировки в линейке (−1 — нет).</summary>
+    private int _strikeQuestIdx()
+    {
+        for (int i = 0; i < _lineup.Count; i++)
+            if (_lineup[i].Type == "strike") return i;
+        return -1;
     }
 
     private async void FinishAuto(int exitCode, string reason)

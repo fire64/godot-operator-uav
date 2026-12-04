@@ -232,9 +232,14 @@ public sealed partial class Hangar : CanvasLayer
         if (HangarCatalog.TryPurchase(_profile, id))
         {
             _audio?.UiClick();
-            Status($"Куплено: {it.Name}" +
-                   (it.Cat == HangarCatalog.CatPaint ? " — надета" :
-                    it.Cat == HangarCatalog.CatDecal ? " — в инвентаре (надеть — кнопкой)" : " — установлено"),
+            var itA = it.Cat == HangarCatalog.CatAmmo
+                ? AmmoCatalog.Find(id)
+                : default;
+            Status(it.Cat == HangarCatalog.CatAmmo
+                    ? $"Куплено: {it.Name} ×{itA.perBuy} (на складе {_profile.AmmoCount(id)})"
+                    : $"Куплено: {it.Name}" +
+                      (it.Cat == HangarCatalog.CatPaint ? " — надета" :
+                       it.Cat == HangarCatalog.CatDecal ? " — в инвентаре (надеть — кнопкой)" : " — установлено"),
                 Good);
             ProfileChanged?.Invoke();
             return;
@@ -309,7 +314,9 @@ public sealed partial class Hangar : CanvasLayer
         info.AddChild(MkLabel(it.Name, 15, Colors.White));
         info.AddChild(MkLabel(it.Desc, 12, Dim));
         bool isOwnedRow = HangarCatalog.IsOwned(_profile, it.Id);
-        string owned = isOwnedRow ? " · есть" : "";
+        string owned = it.Cat == HangarCatalog.CatAmmo
+            ? $" · на складе {_profile.AmmoCount(it.Id)}"
+            : isOwnedRow ? " · есть" : "";
         string lvl = it.MinLevel > _profile.Level ? $" · нужен ур. {it.MinLevel}" : "";
         Color priceColor = !isOwnedRow && it.Price > _profile.Money ? Warn : Dim;
         info.AddChild(MkLabel($"{(it.Price > 0 ? $"{it.Price} ₽" : "базовый")}{owned}{lvl}",
@@ -329,6 +336,26 @@ public sealed partial class Hangar : CanvasLayer
 
         var btn = new Button { CustomMinimumSize = new Vector2(172f, 0f) };
         btn.AddThemeFontSizeOverride("font_size", 13);
+
+        if (it.Cat == HangarCatalog.CatAmmo)
+        {
+            // Боеприпасы: закупка партиями — кнопка всегда активна при деньгах/уровне
+            var a = AmmoCatalog.Find(it.Id);
+            btn.Text = $"Купить ×{a.perBuy} · {it.Price} ₽";
+            if (_profile.Level < it.MinLevel)
+            {
+                btn.Text = $"Ур. {it.MinLevel}";
+                btn.Disabled = true;
+            }
+            else if (_profile.Money < it.Price)
+            {
+                btn.Disabled = true;
+            }
+            string aid = it.Id;
+            btn.Pressed += () => OnItemButton(aid);
+            hb.AddChild(btn);
+            return row;
+        }
 
         if (equipped && it.Cat != HangarCatalog.CatDecal)
         {

@@ -23,6 +23,48 @@ public sealed class GameProfile
     public int CameraTier { get; set; }       // 0..3 — радиус засчитываемой съёмки
     public int PropTier { get; set; }         // 0..3 — пропеллеры: расход/шум (v0.88)
 
+    // --- Боевой блок (v0.89) ------------------------------------------------
+
+    /// <summary>Репутация оператора 0..100 (старт 50): нарушений ROE — минус,
+    /// чистые удары — плюс. Влияет на выплаты и статус на доске.</summary>
+    public int Reputation { get; set; } = 50;
+    /// <summary>Боеприпасы на складе: id → количество (bomb_small, bomb_he, …).</summary>
+    public Dictionary<string, int> Ammo { get; set; } = new();
+    public int CombatMissionsDone { get; set; }
+    public int StrikesTotal { get; set; }
+    public int RoeViolations { get; set; }
+
+    /// <summary>Множитель выплат от репутации: 0.80 (реп. 0) … 1.20 (реп. 100).</summary>
+    public float ReputationFactor =>
+        0.8f + 0.4f * Math.Clamp(Reputation, 0, 100) / 100f;
+
+    public int AmmoCount(string id) => Ammo.TryGetValue(id, out int n) ? n : 0;
+
+    /// <summary>Израсходовать боеприпас (true — был запас).</summary>
+    public bool ConsumeAmmo(string id)
+    {
+        if (AmmoCount(id) <= 0) return false;
+        Ammo[id]--;
+        return true;
+    }
+
+    public void AddAmmo(string id, int count) =>
+        Ammo[id] = AmmoCount(id) + count;
+
+    /// <summary>Сместить репутацию в пределах 0..100.</summary>
+    public void ApplyReputation(int delta) =>
+        Reputation = Math.Clamp(Reputation + delta, 0, 100);
+
+    /// <summary>Статусная строка репутации для доски заданий.</summary>
+    public string ReputationLabel => Reputation switch
+    {
+        >= 80 => "надёжный оператор",
+        >= 60 => "проверенный оператор",
+        >= 40 => "без особых отличий",
+        >= 20 => "сомнительная репутация",
+        _ => "подозрительный оператор",
+    };
+
     // --- Ангар (v0.88): косметика и владение -------------------------------
 
     /// <summary>Купленные предметы ангара: краски и наклейки (части хранятся
@@ -107,6 +149,9 @@ public sealed class GameProfile
             "search" => 300,
             "patrol" => 340,
             "race" => 380,
+            "strike" => 440,       // v0.89: боевые миссии
+            "bombing" => 480,
+            "kamikaze" => 520,
             _ => 150,
         };
         int baseXp = type switch
@@ -116,6 +161,9 @@ public sealed class GameProfile
             "search" => 100,
             "patrol" => 110,
             "race" => 130,
+            "strike" => 150,
+            "bombing" => 160,
+            "kamikaze" => 170,
             _ => 50,
         };
         float scale = 1f + 0.15f * (level - 1);

@@ -17,6 +17,8 @@ public partial class GameHud : CanvasLayer
     private Label _missionTitle, _missionDesc, _missionProgress, _missionTimer;
     private PanelContainer _telemetryPanel;
     private Label _altL, _hdL, _vsL, _batL, _windL, _homeL, _modeL, _viewL;
+    private Label _ammoL, _sightL;          // v0.89: боеприпасы и бомбовый прицел
+    private StaticNoise _static;            // v0.89: помехи видеолинка в зонах РЭБ
     private ProgressBar _batBar;
     private Label _compass;
     private Label _warnBanner;
@@ -53,6 +55,11 @@ public partial class GameHud : CanvasLayer
     public List<QuestTarget> SearchZone;   // зона поиска (круг) для радара
     public float PhotoRadius;
     public GameProfile Profile;
+
+    // v0.89: боевой блок
+    public string AmmoText = "";
+    public string SightText = "";
+    public bool EwActive;
 
     public event Action<int> QuestSelected;   // индекс линейки
     public event Action HangarRequested;      // v0.88: открыть ангар (G)
@@ -95,6 +102,9 @@ public partial class GameHud : CanvasLayer
         tv.AddChild(_altL); tv.AddChild(_hdL); tv.AddChild(_vsL);
         tv.AddChild(_windL); tv.AddChild(_homeL); tv.AddChild(_modeL);
         tv.AddChild(_viewL);
+        _ammoL = MakeLabel("", 12, new Color(1f, 0.75f, 0.35f));
+        _sightL = MakeLabel("", 12, new Color(1f, 0.55f, 0.2f));
+        tv.AddChild(_ammoL); tv.AddChild(_sightL);
         var batRow = new HBoxContainer();
         _batBar = new ProgressBar
         {
@@ -170,6 +180,12 @@ public partial class GameHud : CanvasLayer
         _crosshair.Position = new Vector2(-10f, -16f);
         AddChild(_crosshair);
 
+        // --- v0.89: помехи РЭБ поверх картинки (включаются GameRoot) ---
+        _static = new StaticNoise();
+        _static.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        _static.Visible = false;
+        AddChild(_static);
+
         BuildBoard();
     }
 
@@ -244,7 +260,8 @@ public partial class GameHud : CanvasLayer
         _boardMoney.Text = $"Деньги: {Profile.Money} ₽";
         _boardProfile.Text =
             $"Уровень {Profile.Level} · опыт {Profile.Xp} (до следующего {GameProfile.XpToNext(Profile.Xp)}) · " +
-            $"миссий {Profile.MissionsDone} · фото {Profile.PhotosTotal} · крашей {Profile.Crashes}";
+            $"миссий {Profile.MissionsDone} · фото {Profile.PhotosTotal} · крашей {Profile.Crashes} · " +
+            $"репутация {Profile.Reputation}/100 ({Profile.ReputationLabel})";
 
         foreach (var c in _boardQuests.GetChildren())
             c.QueueFree();
@@ -297,6 +314,13 @@ public partial class GameHud : CanvasLayer
         _homeL.Text = $"До базы {distHome:F0} м";
         _modeL.Text = $"Режим {ModeText}";
         _viewL.Text = $"V: {ViewText} · Q/E подвес {GimbalPitch:F0}°";
+        _ammoL.Text = AmmoText;
+        _ammoL.Visible = !string.IsNullOrEmpty(AmmoText);
+        _sightL.Text = SightText;
+        _sightL.Visible = !string.IsNullOrEmpty(SightText);
+        // Помехи РЭБ: дрожат каждый кадр, пока активны
+        _static.Visible = EwActive;
+        if (EwActive) _static.QueueRedraw();
         _batBar.Value = Battery;
         _batL.Text = $"{Battery:F0}%";
         var batCol = Battery > 40f ? Good : Battery > 15f ? Warn : Bad;
@@ -465,6 +489,34 @@ public partial class GameHud : CanvasLayer
             l.CustomMinimumSize = new Vector2(300f, 0f);
         }
         return l;
+    }
+}
+
+/// <summary>Помехи видеолинка в зоне РЭБ (v0.89): дрожащая серая рябь
+/// поверх картинки. Управляется GameRoot через HUD.EwActive.</summary>
+public partial class StaticNoise : Control
+{
+    private readonly Random _rng = new();
+
+    public override void _Draw()
+    {
+        var size = GetViewportRect().Size;
+        for (int i = 0; i < 110; i++)
+        {
+            float w = 30f + _rng.NextSingle() * 190f;
+            float h = 3f + _rng.NextSingle() * 22f;
+            var p = new Vector2(_rng.NextSingle() * size.X, _rng.NextSingle() * size.Y);
+            float a = 0.05f + _rng.NextSingle() * 0.22f;
+            var gray = new Color(0.8f, 0.82f, 0.85f, a);
+            DrawRect(new Rect2(p, new Vector2(w, h)), gray);
+        }
+        // Тонкие полосы-срывы синхронизации
+        for (int i = 0; i < 3; i++)
+        {
+            float y = _rng.NextSingle() * size.Y;
+            DrawRect(new Rect2(new Vector2(0f, y), new Vector2(size.X, 2f + _rng.NextSingle() * 7f)),
+                new Color(1f, 1f, 1f, 0.10f));
+        }
     }
 }
 

@@ -63,6 +63,15 @@
 
 ## Журнал
 
+### 2026-12-04 — GLM-5.3-Flash — v0.89.0 (Game/Combat): боевые миссии ✅
+
+- **Боевой блок игры «Оператор БПЛА»** (по обсуждённому дизайну «три слоя»): корректировка огня (recon→огонь→BDA), бомбометание с баллистикой и ветром (бомбовый прицел 3D), FPV-камикадзе (односторонняя рама), стрелковое ПВО (целостность дрона→сбит), зоны РЭБ (глушение GPS+видео), ROE: классификация зданий по тегам OSM, жертвы, вердикты игроку, репутация 0..100 × выплаты 0.8–1.2, штрафы; боеприпасы в ангаре (категория 7).
+- Новые файлы: `src/Game/Combat.cs` (чистая логика: AmmoCatalog/BombBallistics/BuildingClassifier/BuildingDamage/StrikeEvaluator/AaaSite/EwZone), `src/Game/CombatDirector.cs` (взрывы/руины/бомбы/трассеры/прицел); правки: GameRoot (F/X, фазы, ROE), QuestSystem (3 боевых генератора + фолбэк Sensitive), DroneController (ShotDown/ForceCrash + обход препятствий автопилотом), WorldCollision (way-индекс/руины/круговой запрос), GameSave (репутация/боеприпасы), HangarCatalog/Hangar (ammo), GameHud (статика РЭБ, прицел, репутация), GameAudio (3 новых WAV — scripts/gen_audio3.py).
+- Самотест 732 → **803/803 OK**; smoke headless exit 0; Xvfb menu exit 0; Xvfb `GOR_GAME_AUTO=strike` exit 0 — полный цикл корректировки (Горно-Алтайск, фолбэк-цель «Городской Суд»).
+- Известное: Xvfb-флейк штатного фото-автопрогона (2× timeout 560 с без единого игрового кадра, при зелёных smoke/strike/menu — вероятно деградация llvmpipe после серии прогонов, см. devlog v0.89.0); влетаемые пробоины зданий и Xvfb-CI камикадзе/бомбометания — следующий этап.
+- Среда: после recycle песочницы восстановлены исходники с GitHub (godot-operator-uav), dotnet SDK 8.0.428 и Godot 4.7.2-mono перекачаны (старые копии были битыми: missing SourceLink/пустая GodotSharp/Api/Debug), ресурсы импортированы (888).
+
+
 ### 2026-11-29 — Gemini Neon — v0.85.1 (`OsmMeshBuilder` + `Main`)
 
 - **Дедупликация внешних контуров (`GOR_DEDUP_PARTS=1` по умолчанию)**:

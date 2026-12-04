@@ -1,4 +1,5 @@
 using Godot;
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -23,7 +24,8 @@ public sealed class QuestTarget
 
 public sealed class Quest
 {
-    public string Type;                 // photo | delivery | search | patrol | race
+    public string Type;                 // photo | delivery | search | patrol | race |
+                                        // strike | bombing | kamikaze (v0.89)
     public string Title;
     public string Description;
     public List<QuestTarget> Targets = new();
@@ -37,6 +39,9 @@ public sealed class Quest
     public float HoverSec;              // для delivery: время висения у точки
     public float PhotoMinAgl = 25f, PhotoMaxAgl = 170f;
 
+    /// <summary>Боевая часть миссии (strike/bombing/kamikaze); null — гражданская.</summary>
+    public CombatSpec Combat;
+
     // --- Состояние выполнения ---
     public bool Active;
     public bool Done;
@@ -46,6 +51,8 @@ public sealed class Quest
     public float HoverProgress;
     public int PhotosTaken;
     public int GoldSilverBronze;        // race: 0/1/2/3
+
+    public bool IsCombat => Combat != null;
 
     public string ProgressText()
     {
@@ -63,6 +70,21 @@ public sealed class Quest
                 return $"Точки: {NextTarget}/{Targets.Count}";
             case "race":
                 return $"Ворота: {NextTarget}/{Targets.Count} · время {Elapsed:F1} с";
+            case "strike" when Combat != null:
+                return Combat.Phase switch
+                {
+                    "recon" => "Выявление: снимок цели (подлёт, 30–180 м)",
+                    "fire" => Combat.FireRequested
+                        ? $"Огонь на подходе: {Combat.FireTimer:F0} с — держите цель"
+                        : "Нажмите F — вызвать огонь",
+                    "bda" => "Оценка удара (BDA): снимок цели",
+                    _ => "",
+                };
+            case "bombing" when Combat != null:
+                return $"Цели уничтожено: {Combat.DestroyedTargets}/{Combat.TargetWays.Count} · " +
+                       $"боеприпас: {AmmoCatalog.NameOf(Combat.AmmoId)}";
+            case "kamikaze" when Combat != null:
+                return $"FPV-рамы в запасе: {Combat.FramesLeft} · цель: {Targets[0].Name}";
             default:
                 return "";
         }
@@ -72,6 +94,27 @@ public sealed class Quest
         Type is "patrol" or "race" or "delivery"
             ? (NextTarget < Targets.Count ? Targets[NextTarget] : null)
             : null;
+}
+
+/// <summary>Боевая часть квеста (v0.89): фазы корректировки огня, основной
+/// боеприпас, список way-id целей, охрана (ПВО) и зона РЭБ. Живёт вместе
+/// с Quest; GameRoot ведёт фазы и вызывает CombatDirector.</summary>
+public sealed class CombatSpec
+{
+    public string AmmoId = AmmoCatalog.BombSmall;
+    /// <summary>strike: recon → fire → bda; bombing/kamikaze — не используется.</summary>
+    public string Phase = "recon";
+    public int FireRound;               // 1..2 (корректировка)
+    public bool FireRequested;
+    public float FireTimer;             // «огонь на подходе», с
+    public float FireDelaySec = 22f;
+    public int StrikesPlanned = 3;
+    public List<long> TargetWays = new();
+    public Vector3 TargetCenter;
+    public int DestroyedTargets;
+    public int FramesLeft;              // kamikaze: запас рам
+    public AaaSite Aaa;                 // стрелковое ПВО у цели (может быть null)
+    public EwZone Ew;                   // зона РЭБ на маршруте (может быть null)
 }
 
 /// <summary>Сборщики мишеней и генератор квестов. Всё статическое и
@@ -201,9 +244,12 @@ public static class QuestSystem
     // Генерация квестов
     // ------------------------------------------------------------------
 
-    /// <summary>Линейка из `count` квестов под уровень. Детерминировано от seed.</summary>
+    /// <summary>Линейка из `count` квестов под уровень. Детерминировано от seed.
+    /// combat — боевой директор региона (v0.89): без него боевые типы не
+    /// генерируются (синтетические самотесты передают собственный).</summary>
     public static List<Quest> Generate(OsmData osm, OsmGeoFrame frame,
-        Func<float, float, float> ground, int level, int seed, int count = 3)
+        Func<float, float, float> ground, int level, int seed, int count = 3,
+        CombatDirector combat = null)
     {
         var rng = new Random(seed);
         var nodes = CollectNodeTargets(osm, frame, ground);
@@ -215,8 +261,9 @@ public static class QuestSystem
         {
             1 => new[] { "photo", "photo", "delivery" },
             2 => new[] { "photo", "delivery", "patrol", "search" },
-            3 => new[] { "photo", "delivery", "patrol", "search", "race" },
-            _ => new[] { "photo", "delivery", "search", "patrol", "race", "race" },
+            3 => new[] { "photo", "delivery", "patrol", "search", "race", "strike" },
+            4 => new[] { "photo", "delivery", "search", "patrol", "race", "strike", "strike", "bombing" },
+            _ => new[] { "photo", "delivery", "search", "patrol", "race", "strike", "bombing", "kamikaze" },
         };
 
         var usedTargets = new HashSet<long>();
@@ -231,6 +278,12 @@ public static class QuestSystem
                 "search" => GenSearch(nodes, builds, ground, level, rng, usedTargets),
                 "patrol" => GenPatrol(roads, frame, ground, level, rng),
                 "race" => GenRace(roads, frame, ground, level, rng),
+                "strike" => combat == null ? null
+                    : GenStrikeAdjust(combat, ground, level, rng, usedTargets),
+                "bombing" => combat == null ? null
+                    : GenBombing(combat, ground, level, rng, usedTargets),
+                "kamikaze" => combat == null ? null
+                    : GenKamikaze(combat, ground, level, rng, usedTargets),
                 _ => GenPhoto(nodes, builds, ground, level, rng, usedTargets),
             };
             if (q == null)
@@ -452,6 +505,211 @@ public static class QuestSystem
             TimeLimitSec = 0f,
             WindSpeed = MathF.Min(2f + level * 0.6f, 10f),
             WindDirRad = rng.NextSingle() * MathF.PI * 2f,
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Боевые миссии (v0.89): цели из состояний зданий CombatDirector
+    // ------------------------------------------------------------------
+
+    /// <summary>Кандидаты: разрешённые ROE здания подходящей площади в целости.
+    /// Если тегированных разрешённых в регионе нет (малые города) — фолбэк на
+    /// «чувствительные» (офисы/торговля/административные) с меньшим порогом
+    /// площади. Запрещённые (жилые/социальные) не берутся никогда.</summary>
+    private static List<BuildingDamage> StrikeCandidates(CombatDirector combat,
+        float minArea, float maxArea)
+    {
+        var res = new List<BuildingDamage>();
+        foreach (var st in combat.States)
+        {
+            if (st.Roe != RoeClass.Allowed) continue;
+            if (st.AreaM2 < minArea || st.AreaM2 > maxArea) continue;
+            if (st.Stage > 0) continue;                    // уже повреждено
+            res.Add(st);
+        }
+        if (res.Count > 0) return res;
+        float low = MathF.Min(minArea, 200f);              // фолбэк-порог
+        foreach (var st in combat.States)
+        {
+            if (st.Roe != RoeClass.Sensitive) continue;
+            if (st.Category is BldCategory.Residential or BldCategory.Unknown) continue;
+            if (st.AreaM2 < low || st.AreaM2 > maxArea) continue;
+            if (st.Stage > 0) continue;
+            res.Add(st);
+        }
+        return res;
+    }
+
+    private static QuestTarget TargetOf(BuildingDamage st, Func<float, float, float> ground,
+        string kindName)
+    {
+        var (x, z) = st.Centroid;
+        return new QuestTarget
+        {
+            Name = $"{kindName} «{st.NameRu}»",
+            Kind = "building",
+            WorldPos = new Vector3(x, ground(x, z), z),
+            OsmId = st.WayId,
+            OsmType = "way",
+        };
+    }
+
+    /// <summary>Охрана цели: ПВО с уровня 3 (вероятность растёт), РЭБ с уровня 4.
+    /// Сайт ПВО ставится у цели, зона РЭБ — на полпути между базой и целью.</summary>
+    private static (AaaSite aaa, EwZone ew) AttachThreats(CombatDirector combat,
+        Vector3 targetCenter, Vector3 homePos, int level, Random rng)
+    {
+        AaaSite aaa = null;
+        EwZone ew = null;
+        if (level >= 3 && rng.NextSingle() < 0.25f + 0.12f * (level - 3))
+        {
+            double a = rng.NextDouble() * Math.Tau;
+            float off = 30f + (float)rng.NextDouble() * 50f;
+            var pos = targetCenter + new Vector3(
+                MathF.Sin((float)a) * off, 0f, MathF.Cos((float)a) * off);
+            float range = 180f + 20f * level;
+            aaa = new AaaSite(pos,
+                MathF.Min(range, 320f),
+                MathF.Max(3.5f, 6.5f - 0.3f * level),
+                MathF.Min(22f, 12f + 1.6f * level));
+        }
+        if (level >= 4 && rng.NextSingle() < 0.45f)
+        {
+            var mid = (targetCenter + homePos) * 0.5f;
+            float rr = 140f + 25f * level;
+            ew = new EwZone(mid, MathF.Min(rr, 340f));
+        }
+        return (aaa, ew);
+    }
+
+    private static Quest GenStrikeAdjust(CombatDirector combat,
+        Func<float, float, float> ground, int level, Random rng, HashSet<long> used)
+    {
+        var cands = StrikeCandidates(combat, 350f, 6000f)
+            .Where(c => !used.Contains(c.WayId)).ToList();
+        if (cands.Count == 0) return null;
+        var st = cands[rng.Next(cands.Count)];
+        used.Add(st.WayId);
+        var (aaa, ew) = AttachThreats(combat, new Vector3(st.Centroid.x, st.TopY, st.Centroid.z),
+            combat.HomePad, level, rng);
+        bool night = level >= 5 && rng.NextSingle() < 0.2f;
+        var q = new Quest
+        {
+            Type = "strike",
+            Title = $"Корректировка огня: {st.NameRu}",
+            Description = "Выявите цель (снимок 30–180 м), вызовите артиллерию (F) " +
+                          "и после залпа оцените результат (снимок BDA).",
+            Targets = { TargetOf(st, ground, "цель") },
+            Radius = 90f,
+            TimeLimitSec = 260f + 25f * level,
+            WindSpeed = MathF.Min(2f + level * 0.7f, 12f),
+            WindDirRad = rng.NextSingle() * MathF.PI * 2f,
+            Night = night,
+            PhotoMinAgl = 30f,
+            PhotoMaxAgl = 180f,
+            Combat = new CombatSpec
+            {
+                TargetWays = { st.WayId },
+                TargetCenter = new Vector3(st.Centroid.x, st.TopY, st.Centroid.z),
+                StrikesPlanned = 3,
+                Aaa = aaa,
+                Ew = ew,
+            },
+        };
+        return q;
+    }
+
+    private static Quest GenBombing(CombatDirector combat,
+        Func<float, float, float> ground, int level, Random rng, HashSet<long> used)
+    {
+        var cands = StrikeCandidates(combat, 250f, 5200f)
+            .Where(c => !used.Contains(c.WayId)).ToList();
+        if (cands.Count == 0) return null;
+        int want = Math.Min(1 + (level >= 5 ? 1 : 0), cands.Count);
+        var picked = new List<BuildingDamage>();
+        for (int a = 0; a < 80 && picked.Count < want; a++)
+        {
+            var c = cands[rng.Next(cands.Count)];
+            if (picked.Contains(c)) continue;
+            // цели не сливаются: разлёт ≥ 160 м
+            if (picked.All(p => MathF.Sqrt((p.Centroid.x - c.Centroid.x) * (p.Centroid.x - c.Centroid.x)
+                    + (p.Centroid.z - c.Centroid.z) * (p.Centroid.z - c.Centroid.z)) > 160f))
+                picked.Add(c);
+        }
+        if (picked.Count == 0) return null;
+        bool heavy = picked.All(p => p.AreaM2 >= 1600f);
+        var ammoId = heavy ? AmmoCatalog.BombHe : AmmoCatalog.BombSmall;
+        float path = 0f;
+        var prev = combat.HomePad;
+        var targets = new List<QuestTarget>();
+        foreach (var st in picked)
+        {
+            used.Add(st.WayId);
+            var t = TargetOf(st, ground, "склад-цель");
+            targets.Add(t);
+            path += prev.DistanceTo(t.WorldPos);
+            prev = t.WorldPos;
+        }
+        var (aaa, ew) = AttachThreats(combat,
+            new Vector3(picked[0].Centroid.x, picked[0].TopY, picked[0].Centroid.z),
+            combat.HomePad, level, rng);
+        bool night = level >= 6 && rng.NextSingle() < 0.2f;
+        return new Quest
+        {
+            Type = "bombing",
+            Title = heavy ? "Бомбометание (тяжёлые цели)" : "Бомбометание",
+            Description = $"Сбросьте {AmmoCatalog.NameOf(ammoId)} (F) с высоты 40–160 м " +
+                          $"и уничтожьте {picked.Count} цели. Прицел учитывает ветер.",
+            Targets = targets,
+            Radius = 90f,
+            TimeLimitSec = path / 6f + 220f,
+            WindSpeed = MathF.Min(2f + level * 0.6f, 11f),
+            WindDirRad = rng.NextSingle() * MathF.PI * 2f,
+            Night = night,
+            PhotoMinAgl = 20f,
+            PhotoMaxAgl = 200f,
+            Combat = new CombatSpec
+            {
+                AmmoId = ammoId,
+                TargetWays = picked.Select(p => p.WayId).ToList(),
+                TargetCenter = new Vector3(picked[0].Centroid.x, picked[0].TopY, picked[0].Centroid.z),
+                Aaa = aaa,
+                Ew = ew,
+            },
+        };
+    }
+
+    private static Quest GenKamikaze(CombatDirector combat,
+        Func<float, float, float> ground, int level, Random rng, HashSet<long> used)
+    {
+        var cands = StrikeCandidates(combat, 180f, 1800f)
+            .Where(c => !used.Contains(c.WayId)).ToList();
+        if (cands.Count == 0) return null;
+        var st = cands[rng.Next(cands.Count)];
+        used.Add(st.WayId);
+        var (aaa, ew) = AttachThreats(combat, new Vector3(st.Centroid.x, st.TopY, st.Centroid.z),
+            combat.HomePad, level, rng);
+        return new Quest
+        {
+            Type = "kamikaze",
+            Title = $"FPV-камикадзе: {st.NameRu}",
+            Description = "Односторонний полёт на раме «Стриж»: разгон, подлёт к цели, " +
+                          "F — детонация. Рама расходуется безвозвратно.",
+            Targets = { TargetOf(st, ground, "цель") },
+            Radius = 80f,
+            TimeLimitSec = 300f + 15f * level,
+            WindSpeed = MathF.Min(2f + level * 0.6f, 11f),
+            WindDirRad = rng.NextSingle() * MathF.PI * 2f,
+            PhotoMinAgl = 10f,
+            PhotoMaxAgl = 200f,
+            Combat = new CombatSpec
+            {
+                AmmoId = AmmoCatalog.FpvFrame,
+                TargetWays = { st.WayId },
+                TargetCenter = new Vector3(st.Centroid.x, st.TopY, st.Centroid.z),
+                Aaa = aaa,
+                Ew = ew,
+            },
         };
     }
 

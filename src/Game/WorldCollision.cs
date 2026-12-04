@@ -26,9 +26,13 @@ public sealed class WorldCollision
         public float TopY;
         public float MinY;
         public string Name;
+        public long WayId;
+        public float AreaM2;
     }
 
     public int BuildingCount => _buildings.Count;
+
+    private readonly Dictionary<long, int> _idxByWay = new();
 
     public WorldCollision(OsmData osm, OsmGeoFrame frame,
         Func<float, float, float> ground)
@@ -59,13 +63,17 @@ public sealed class WorldCollision
             foreach (var p in poly)
                 minY = MathF.Min(minY, _ground(p.x, p.z));
             float height = ParseHeight(tags);
-            _buildings.Add(new Building
+            var bld = new Building
             {
                 Poly = poly,
                 MinY = minY,
                 TopY = minY + height,
                 Name = tags.GetValueOrDefault("name", ""),
-            });
+                WayId = w.Id,
+                AreaM2 = PolyArea(poly),
+            };
+            _buildings.Add(bld);
+            _idxByWay.TryAdd(w.Id, _buildings.Count - 1);
         }
 
         // Пространственная сетка: bbox следа → ячейки
@@ -186,5 +194,70 @@ public sealed class WorldCollision
     {
         var (top, _) = SurfaceAt(pos.X + dir.X * dist, pos.Z + dir.Z * dist, pos.Y);
         return top;
+    }
+
+    // ------------------------------------------------------------------
+    // Боевой блок (v0.89): запросы зданий и руины
+    // ------------------------------------------------------------------
+
+    /// <summary>Площадь следа по формуле шнурков (м², |знак|).</summary>
+    public static float PolyArea((float x, float z)[] poly)
+    {
+        float a = 0;
+        for (int i = 0, j = poly.Length - 1; i < poly.Length; j = i++)
+            a += (poly[j].x + poly[i].x) * (poly[j].z - poly[i].z);
+        return MathF.Abs(a) * 0.5f;
+    }
+
+    /// <summary>Центроид следа.</summary>
+    public static (float x, float z) PolyCentroid((float x, float z)[] poly)
+    {
+        float cx = 0, cz = 0;
+        foreach (var p in poly) { cx += p.x; cz += p.z; }
+        return (cx / poly.Length, cz / poly.Length);
+    }
+
+    /// <summary>Индексы зданий, чей bbox-поиск попадает в круг (x,z,r).
+    /// Точная проверка — по следу или близости к нему: возвращает кандидатов
+    /// в радиусе r от bbox (дёшево, клеток немного).</summary>
+    public List<int> BuildingsNear(float x, float z, float r)
+    {
+        var res = new List<int>();
+        var seen = new HashSet<int>();
+        int cx0 = (int)MathF.Floor((x - r) / Cell), cx1 = (int)MathF.Floor((x + r) / Cell);
+        int cz0 = (int)MathF.Floor((z - r) / Cell), cz1 = (int)MathF.Floor((z + r) / Cell);
+        for (int cx = cx0; cx <= cx1; cx++)
+            for (int cz = cz0; cz <= cz1; cz++)
+                if (_cells.TryGetValue(((long)cx << 32) ^ (uint)cz, out var list))
+                    foreach (int i in list)
+                        if (seen.Add(i))
+                            res.Add(i);
+        return res;
+    }
+
+    /// <summary>Информация о здании по индексу (след, крыша, площадь, way-id, имя).</summary>
+    public ((float x, float z)[] poly, float topY, float minG, long wayId,
+        float area, string name)? BuildingInfo(int idx)
+    {
+        if (idx < 0 || idx >= _buildings.Count) return null;
+        var b = _buildings[idx];
+        return (b.Poly, b.TopY, b.MinY, b.WayId, b.AreaM2, b.Name);
+    }
+
+    /// <summary>Понизить крышу здания (руина): дрон и боеприпасы взаимодействуют
+    /// с обломками, а не с исчезнувшими стенами. Возвращает true — найдено.</summary>
+    public bool SetRuinTop(long wayId, float newTop)
+    {
+        if (!_idxByWay.TryGetValue(wayId, out int i)) return false;
+        var b = _buildings[i];
+        b.TopY = MathF.Max(b.MinY + 1.5f, newTop);
+        return true;
+    }
+
+    /// <summary>Быстрый тест точки «в следе здания с индексом idx».</summary>
+    public bool PointInBuilding(int idx, float x, float z)
+    {
+        if (idx < 0 || idx >= _buildings.Count) return false;
+        return PointInPoly(_buildings[idx].Poly, x, z);
     }
 }

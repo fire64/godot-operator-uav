@@ -31,6 +31,12 @@ public sealed partial class GameAudio : Node
 
     private AudioStream _sMotor, _sWind, _sGust, _sCity, _sPass, _sMusic, _sSpool;
     private AudioStream _sClick, _sPhoto, _sDone, _sFail, _sCrash, _sWarn, _sBeacon;
+    private AudioStream _sExplosion, _sAaa, _sEwStatic;   // v0.89: боевой блок
+
+    // v0.89: 3D-эмиттер взрывов (бум на месте разрыва) + статика РЭБ (2D-луп)
+    private AudioStreamPlayer3D _explosion3D;
+    private AudioStreamPlayer _ewStatic;
+    private float _ewVol = -60f;
 
     private float _motorVol = -60f, _windVol = -34f, _gustVol = -40f;
     private float _musicVol = -60f;
@@ -56,6 +62,23 @@ public sealed partial class GameAudio : Node
         _sFail = LoadLoop("res://assets/audio/quest_fail.wav", loop: false);
         _sCrash = LoadLoop("res://assets/audio/crash.wav", loop: false);
         _sWarn = LoadLoop("res://assets/audio/battery_warn.wav", loop: false);
+        _sExplosion = LoadLoop("res://assets/audio/explosion.wav", loop: false);   // v0.89
+        _sAaa = LoadLoop("res://assets/audio/aaa_fire.wav", loop: false);          // v0.89
+        _sEwStatic = LoadLoop("res://assets/audio/ew_static.wav", loop: true);     // v0.89
+
+        // 3D-эмиттер взрывов: позицию ставит CombatDirector через Explosion(dist)
+        _explosion3D = new AudioStreamPlayer3D
+        {
+            Stream = _sExplosion,
+            UnitSize = 46f,
+            MaxDb = +6f,
+            MaxPolyphony = 3,
+        };
+        AddChild(_explosion3D);
+
+        // Статика РЭБ: 2D-луп, громкость фейдится SetEwStatic
+        _ewStatic = new AudioStreamPlayer { Stream = _sEwStatic, VolumeDb = -60f };
+        AddChild(_ewStatic);
 
         // Мотор — 3D-источник, крепится к корпусу дрона (Setup)
         _motor = new AudioStreamPlayer3D
@@ -268,6 +291,38 @@ public sealed partial class GameAudio : Node
     public void QuestFail() => PlayOne(_sFail, -4f);
     public void BatteryWarn() => PlayOne(_sWarn, -6f);
 
+    /// <summary>Взрыв (v0.89): 3D-эмиттер в точке разрыва; громкость по
+    /// дистанции от камеры-дрона (dist — её расстояние до взрыва).</summary>
+    public void Explosion(float dist)
+    {
+        if (_explosion3D == null || _sExplosion == null || _paused) return;
+        _explosion3D.VolumeDb = Math.Clamp(-8f - dist * 0.045f, -34f, -4f);
+        _explosion3D.PitchScale = 0.92f + (float)_rng.NextDouble() * 0.16f;
+        _explosion3D.Play();
+    }
+
+    /// <summary>Очередь обстрела ПВО (v0.89): короткая очередь уместных щелчков.</summary>
+    public void AaaShot() => PlayOne(_sAaa, -7f, 0.9f + (float)_rng.NextDouble() * 0.25f);
+
+    /// <summary>Статика РЭБ (v0.89): on — помехи в наушниках оператора.</summary>
+    public void SetEwStatic(bool on)
+    {
+        if (_ewStatic == null || _sEwStatic == null) return;
+        if (on && !_paused)
+        {
+            if (!_ewStatic.Playing) _ewStatic.Play();
+            _ewVol += (-14f - _ewVol) * 0.2f;
+            _ewStatic.VolumeDb = _ewVol;
+        }
+        else
+        {
+            _ewVol += (-60f - _ewVol) * 0.12f;
+            _ewStatic.VolumeDb = _ewVol;
+            if (!_ewStatic.Playing) return;
+            if (_ewVol <= -55f) _ewStatic.Stop();
+        }
+    }
+
     public void Crash()
     {
         PlayOne(_sCrash, 0f);
@@ -279,9 +334,9 @@ public sealed partial class GameAudio : Node
     {
         _paused = paused;
         if (!paused) return;
-        foreach (var p in new AudioStreamPlayer[] { _wind, _gust, _city, _oneshot })
+        foreach (var p in new AudioStreamPlayer[] { _wind, _gust, _city, _oneshot, _ewStatic })
             if (p != null && p.Playing) p.Stop();
-        foreach (var p in new AudioStreamPlayer3D[] { _motor, _trafficA, _trafficB, _beacon })
+        foreach (var p in new AudioStreamPlayer3D[] { _motor, _trafficA, _trafficB, _beacon, _explosion3D })
             if (p != null && p.Playing) p.Stop();
     }
 }

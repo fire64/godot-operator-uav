@@ -32,12 +32,13 @@ public static class HangarCatalog
     public const string CatCamera = "camera";
     public const string CatPaint = "paint";
     public const string CatDecal = "decal";
+    public const string CatAmmo = "ammo";       // v0.89: расходники боевых миссий
 
     /// <summary>Максимум наклеек на дроне одновременно.</summary>
     public const int MaxDecals = 2;
 
     public static readonly string[] Categories =
-        { CatMotor, CatProp, CatBattery, CatCamera, CatPaint, CatDecal };
+        { CatMotor, CatProp, CatBattery, CatCamera, CatAmmo, CatPaint, CatDecal };
 
     public static readonly HangarItem[] Items =
     {
@@ -116,10 +117,28 @@ public static class HangarCatalog
             Name = "Звезда «Ас»", Desc = "Золотая звезда пилота" },
     };
 
-    public static HangarItem Find(string id) => Items.FirstOrDefault(i => i.Id == id);
+    public static HangarItem Find(string id) =>
+        Items.FirstOrDefault(i => i.Id == id) ?? AmmoItems().FirstOrDefault(i => i.Id == id);
+
+    /// <summary>Предметы категории боеприпасов — генерируются из AmmoCatalog
+    /// (единая точка истины по урону/радиусам в Combat.cs).</summary>
+    public static IEnumerable<HangarItem> AmmoItems()
+    {
+        foreach (var a in AmmoCatalog.Ammo)
+            yield return new HangarItem
+            {
+                Id = a.id,
+                Cat = CatAmmo,
+                Name = a.name,
+                Desc = $"{a.desc} · партия ×{a.perBuy}",
+                Tier = 0,
+                Price = a.price,
+                MinLevel = a.minLevel,
+            };
+    }
 
     public static IEnumerable<HangarItem> ByCat(string cat) =>
-        Items.Where(i => i.Cat == cat);
+        cat == CatAmmo ? AmmoItems() : Items.Where(i => i.Cat == cat);
 
     public static string CatTitle(string cat) => cat switch
     {
@@ -127,6 +146,7 @@ public static class HangarCatalog
         CatProp => "Пропеллеры",
         CatBattery => "Батареи",
         CatCamera => "Камеры",
+        CatAmmo => "Боеприпасы",
         CatPaint => "Окраска",
         CatDecal => "Наклейки",
         _ => cat,
@@ -145,12 +165,14 @@ public static class HangarCatalog
     };
 
     /// <summary>Владеет ли пилот предметом: части — по тиру профиля,
+    /// боеприпасы — наличием на складе (любое количество),
     /// косметика — по списку OwnedItems (базовые Price=0 — всегда).</summary>
     public static bool IsOwned(GameProfile p, string id)
     {
         var it = Find(id);
         if (it == null) return false;
         if (it.Price == 0) return true;
+        if (it.Cat == CatAmmo) return p.AmmoCount(id) > 0;
         if (it.Cat is CatMotor or CatProp or CatBattery or CatCamera)
             return PartTierOf(p, it.Cat) >= it.Tier;
         return p.Owns(id);
@@ -167,11 +189,21 @@ public static class HangarCatalog
 
     /// <summary>Покупка: деньги, уровень, последовательность тиров.
     /// Часть после покупки сразу установлена; окраска надевается;
-    /// наклейка только кладётся в инвентарь (надевание — TryEquip).</summary>
+    /// наклейка только кладётся в инвентарь (надевание — TryEquip);
+    /// боеприпасы — добавляют партию на склад (покупать можно многократно).</summary>
     public static bool TryPurchase(GameProfile p, string id)
     {
         var it = Find(id);
-        if (it == null || p == null || it.Price == 0 || IsOwned(p, id)) return false;
+        if (it == null || p == null || it.Price == 0) return false;
+        if (it.Cat == CatAmmo)
+        {
+            var a = AmmoCatalog.Find(id);
+            if (a.perBuy <= 0 || p.Level < it.MinLevel || p.Money < it.Price) return false;
+            p.Money -= it.Price;
+            p.AddAmmo(id, a.perBuy);
+            return true;
+        }
+        if (IsOwned(p, id)) return false;
         if (p.Level < it.MinLevel || p.Money < it.Price) return false;
         if (IsPart(it))
         {
@@ -276,19 +308,27 @@ public static class HangarCatalog
         _ => (Colors.White, Colors.Black),
     };
 
-    /// <summary>Строка «что установлено» для HUD/меню ангара.</summary>
+    /// <summary>Строка «что установлено» для HUD/меню ангара.
+    /// p может быть null в момент первичной вёрстки HUD — читаемо «—».</summary>
     public static string SummaryText(GameProfile p)
     {
+        if (p == null) return "Мотор: — · винты: — · батарея: — · камера: — · боеприпасы: нет";
         Func<string, string> part = c => EquippedOf(p, c)?.Name ?? "—";
+        string ammo = p.Ammo == null || p.Ammo.Count == 0
+            ? "нет"
+            : string.Join(", ", p.Ammo.Where(kv => kv.Value > 0)
+                .Select(kv => $"{AmmoCatalog.NameOf(kv.Key)} ×{kv.Value}"));
         return $"Мотор: {part(CatMotor)} · винты: {part(CatProp)} · " +
-               $"батарея: {part(CatBattery)} · камера: {part(CatCamera)}";
+               $"батарея: {part(CatBattery)} · камера: {part(CatCamera)} · " +
+               $"боеприпасы: {ammo}";
     }
 
-    /// <summary>Краткое имя окраски и наклеек для HUD.</summary>
+    /// <summary>Краткое имя окраски и наклеек для HUD (null-safe).</summary>
     public static string CosmeticText(GameProfile p)
     {
+        if (p == null) return "Окраска: — · наклейки: нет";
         var paint = EquippedOf(p, CatPaint)?.Name ?? "—";
-        string decals = p.Decals.Count == 0
+        string decals = p.Decals == null || p.Decals.Count == 0
             ? "нет"
             : string.Join(", ", p.Decals.Select(d => Find(d)?.Name ?? d));
         return $"Окраска: {paint} · наклейки: {decals}";
