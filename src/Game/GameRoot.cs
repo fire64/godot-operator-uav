@@ -71,6 +71,12 @@ public partial class GameRoot : Node3D
     private bool _ewJammed;
     private float _cfgGpsBrake = 2.4f;         // GPS-торможение вне зон РЭБ
     private bool _autoStrike;                  // GOR_GAME_AUTO=strike
+    // v0.90: пробоина FPV-захода и CI-сценарии bomb/fpv
+    private bool _autoBomb, _autoFpv;
+    private bool _ghostOn;                     // стены цели «призрачны» у входа
+    private int _kamikazeAttempts;             // лимит рам в CI-сценарии
+    private int _bombAttempts;
+    private double _hbNextWallMs;              // CI-сердцебиение: доказательство живых кадров
 
     // Вид камеры
     public enum ViewMode { Fpv, Chase, GroundStation }
@@ -104,9 +110,11 @@ public partial class GameRoot : Node3D
         _extent = extent;
         _shotDir = shotDir;
         string auto = System.Environment.GetEnvironmentVariable("GOR_GAME_AUTO") ?? "";
-        _auto = auto is "1" or "smoke" or "strike";
+        _auto = auto is "1" or "smoke" or "strike" or "bomb" or "fpv";
         _autoSmoke = auto == "smoke";
         _autoStrike = auto == "strike";
+        _autoBomb = auto == "bomb";
+        _autoFpv = auto == "fpv";
         int seed = (int)EnvF("GOR_GAME_SEED", 20261203f);
         _rng = new Random(seed);
         // ProcessMode.Always: работать при паузе дерева (доска заданий не
@@ -387,14 +395,16 @@ public partial class GameRoot : Node3D
 
     private void NewLineup(bool quiet)
     {
-        // Автопрогон корректировки: боевые миссии открываются с ур. 3-4 —
-        // для CI-сценария генерируем линейку от повышенного уровня.
-        int genLevel = _autoStrike ? Math.Max(_profile.Level, 4) : _profile.Level;
+        // Автопрогон боевых CI-сценариев: боевые миссии открываются с ур. 3-5 —
+        // для CI генерируем линейку от повышенного уровня.
+        int needLevel = _autoStrike ? 4 : _autoBomb ? 4 : _autoFpv ? 5 : 0;
+        int genLevel = needLevel > 0 ? Math.Max(_profile.Level, needLevel) : _profile.Level;
+        string needType = _autoStrike ? "strike" : _autoBomb ? "bombing" : _autoFpv ? "kamikaze" : null;
         int seed = (int)EnvF("GOR_GAME_SEED", 20261203f) + genLevel * 7919 + _rng.Next(1, 99999);
         _lineup = QuestSystem.Generate(_osm, _frame, _ground, genLevel, seed, 3, _combat);
-        // CI-сценарий корректировки: перегенерация, пока в линейке нет strike
-        if (_autoStrike)
-            for (int attempt = 0; attempt < 8 && !_lineup.Any(q => q.Type == "strike"); attempt++)
+        // CI-сценарий: перегенерация, пока в линейке нет нужного боевого квеста
+        if (needType != null)
+            for (int attempt = 0; attempt < 8 && !_lineup.Any(q => q.Type == needType); attempt++)
             {
                 seed += 31;
                 _lineup = QuestSystem.Generate(_osm, _frame, _ground, genLevel, seed, 3, _combat);
@@ -424,6 +434,15 @@ public partial class GameRoot : Node3D
         if (q.IsCombat)
         {
             var cs0 = q.Combat;
+            // CI-сценарии не проходят ангар: выдаём боеприпасы ДО проверки
+            if (_auto && (q.Type == "bombing" || q.Type == "kamikaze") &&
+                _profile.AmmoCount(cs0.AmmoId) < 3)
+            {
+                _profile.AddAmmo(cs0.AmmoId, 3 - _profile.AmmoCount(cs0.AmmoId));
+                _profile.Save();
+                GD.Print($"[game-auto] выданы боеприпасы для CI: {AmmoCatalog.NameOf(cs0.AmmoId)} " +
+                         $"×{_profile.AmmoCount(cs0.AmmoId)}");
+            }
             if (q.Type == "bombing" && _profile.AmmoCount(cs0.AmmoId) <= 0)
             {
                 _hud.Toast($"Нет боеприпасов: {AmmoCatalog.NameOf(cs0.AmmoId)} — купите в ангаре (G)",
@@ -465,19 +484,41 @@ public partial class GameRoot : Node3D
             _combat.Aaa.Clear();
             _combat.Ew.Clear();
             _combat.Integrity.Reset();
+            _ghostOn = false;
+            _collision.ClearGhosts();
             // CI-прогон корректировки проверяет поток миссии (recon→огонь→BDA);
             // выживание под ПВО не тестируется — в автопрогоне угрозы отключены
-            if (!(_auto && _autoStrike))
+            if (!(_auto && (_autoStrike || _autoBomb || _autoFpv)))
             {
                 if (cs.Aaa != null) _combat.Aaa.Add(cs.Aaa);
                 if (cs.Ew != null) _combat.Ew.Add(cs.Ew);
             }
-            if (cs.Aaa != null && !_autoStrike)
+            if (cs.Aaa != null && !_auto)
                 _hud.Toast("У цели стрелковое ПВО — не задерживайтесь в радиусе", GameHudColorWarn());
-            if (cs.Ew != null && !_autoStrike)
+            if (cs.Ew != null && !_auto)
                 _hud.Toast("На маршруте зона РЭБ — GPS и видео будут глушиться", GameHudColorWarn());
+
             if (q.Type == "kamikaze")
             {
+                // v0.90: пробоина — ребро цели, обращённое к базе, «окно»
+                var st = _combat.StateOf(cs.TargetWays[0]);
+                if (st?.Poly != null)
+                {
+                    float gMin = _combat.GroundMin(st);
+                    var toTarget = cs.TargetCenter - _drone.HomePos;
+                    var approach = new Vector2(toTarget.X, toTarget.Z);
+                    var (ep, nrm, _) = EntryFinder.EntryWindow(st.Poly, gMin, st.TopY, approach);
+                    cs.EntryPos = ep;
+                    cs.EntryInward = EntryFinder.InsidePoint(ep, nrm, 8f);
+                    cs.EntrySet = true;
+                    _combat.AttachEntryHole(ep, nrm);
+                    // Зона пробития: стены цели прозрачны в радиусе 12 м от
+                    // входа — подшаги физики и «взгляд вперёд» видят проём
+                    _collision.SetGhostZone(cs.TargetWays[0], ep, 12f);
+                    _ghostOn = true;
+                    _hud.Toast($"Пробоина отмечена на стене «{st.NameRu}» — заходите через неё",
+                        GameHudColorWarn());
+                }
                 _profile.ConsumeAmmo(AmmoCatalog.FpvFrame);
                 cs.FramesLeft = _profile.AmmoCount(AmmoCatalog.FpvFrame);
                 _profile.Save();
@@ -856,6 +897,7 @@ public partial class GameRoot : Node3D
             HoverFlightSec = 300f,
         };
         _kamikazeMode = true;
+        _drone.NoAvoid = true;   // летим в пробоину намеренно
         _view = ViewMode.Fpv;
         _baseFov = 92f;
         _drone.CancelRth();
@@ -867,6 +909,9 @@ public partial class GameRoot : Node3D
     {
         if (!_kamikazeMode) return;
         _kamikazeMode = false;
+        _ghostOn = false;
+        _collision?.ClearGhosts();   // пробитие снято — стены снова твёрдые
+        _drone.NoAvoid = false;
         if (_savedConfig != null)
         {
             _drone.Config = _savedConfig;
@@ -1051,6 +1096,21 @@ public partial class GameRoot : Node3D
         float dt = (float)delta;
         if (_hud == null || _drone == null) return;
 
+        // CI-сердцебиение (wall-clock): если его нет в логе — завис сам рендер,
+        // а не логика автотеста (диагностика таймаутов под llvmpipe)
+        if (_auto)
+        {
+            double nowMs = Time.GetTicksMsec();
+            if (_hbNextWallMs == 0) _hbNextWallMs = nowMs + 5000;
+            else if (nowMs > _hbNextWallMs)
+            {
+                _hbNextWallMs = nowMs + 5000;
+                GD.Print($"[game] кадр жив: pos=({_drone.State.Position.X:F0}," +
+                         $"{_drone.State.Position.Y:F0},{_drone.State.Position.Z:F0}) " +
+                         $"фаза={_autoPhase} crashed={_drone.Crashed}");
+            }
+        }
+
         // --- Главное меню: симуляция стоит, камера облетает площадку ---
         if (_menuOpen)
         {
@@ -1103,6 +1163,9 @@ public partial class GameRoot : Node3D
             else if (_kamikazeRespawn <= 0f)
                 ExitKamikaze();
         }
+
+        // --- v0.90: зона пробоины FPV — позиционная, ставится при старте
+        // миссии (SetGhostZone) и снимается в ExitKamikaze/CompleteQuest/FailQuest.
 
         // --- Ввод (Mode 2) ---
         FlightInput input;
@@ -1512,11 +1575,10 @@ public partial class GameRoot : Node3D
                 _drone.AutoLand = false;
                 if (_drone.State.Position.Y - _ground(_drone.State.Position.X, _drone.State.Position.Z) > 1.5f)
                 {
-                    _autoPhase = 1;
                     if (_autoStrike)
                     {
                         _autoPhase = 10;
-                        int si = _strikeQuestIdx();
+                        int si = _typeQuestIdx("strike");
                         if (si < 0)
                         {
                             AutoTrace("боевых квестов в линейке нет → возврат");
@@ -1528,14 +1590,248 @@ public partial class GameRoot : Node3D
                             AutoTrace("взлёт → корректировка огня");
                         }
                     }
+                    else if (_autoBomb)
+                    {
+                        _autoPhase = 30;
+                        int bi = _typeQuestIdx("bombing");
+                        if (bi < 0)
+                        {
+                            AutoTrace("бомбометания в линейке нет → возврат");
+                            _autoPhase = 3;
+                        }
+                        else
+                        {
+                            StartQuest(bi);
+                            AutoTrace("взлёт → бомбометание");
+                        }
+                    }
+                    else if (_autoFpv)
+                    {
+                        _autoPhase = 20;
+                        int ki = _typeQuestIdx("kamikaze");
+                        if (ki < 0)
+                        {
+                            AutoTrace("камикадзе в линейке нет → возврат");
+                            _autoPhase = 3;
+                        }
+                        else
+                        {
+                            StartQuest(ki);
+                            AutoTrace("взлёт → FPV-камикадзе через пробоину");
+                        }
+                    }
                     else
                     {
+                        _autoPhase = 1;
                         if (_lineup.Count > 0) StartQuest(_photoQuestIdx());
                         AutoTrace("взлёт → квест");
                     }
                     CaptureAutoShot("game_auto_1_takeoff");
                 }
                 break;
+
+            // ------------------------------------------------------------
+            // v0.90: FPV-камикадзе через пробоину (GOR_GAME_AUTO=fpv)
+            // ------------------------------------------------------------
+            case 20: // набор к промежуточной точке перед целью
+            {
+                var q = _hud.ActiveQuest;
+                if (q == null || q.Type != "kamikaze")
+                {
+                    AutoTrace($"камикадзе недоступен (q={(q != null ? q.Type : "null")}) → возврат");
+                    _autoPhase = 3;
+                    break;
+                }
+                var cs = q.Combat;
+                if (!cs.EntrySet)
+                {
+                    AutoTrace("пробоина не рассчитана → возврат");
+                    _autoPhase = 3;
+                    break;
+                }
+                var nrm = (cs.EntryPos - cs.EntryInward).Normalized();
+                var stage = cs.EntryPos + nrm * 55f + new Vector3(0f, 55f, 0f);
+                _drone.AutoTarget = stage;
+                _drone.AutoTargetAgl = 55f;
+                _drone.AutoLand = false;
+                _view = ViewMode.Fpv;
+                float dStage = new Vector2(_drone.State.Position.X - stage.X,
+                    _drone.State.Position.Z - stage.Z).Length();
+                if (dStage < 14f)
+                {
+                    _autoPhase = 21;
+                    AutoTrace("промточная — финальный заход в пробоину");
+                }
+                break;
+            }
+
+            case 21: // заход: вход → внутрь на 10 м → детонация
+            {
+                var q = _hud.ActiveQuest;
+                if (q == null || q.Type != "kamikaze")
+                {
+                    _autoPhase = 3;
+                    break;
+                }
+                var cs = q.Combat;
+                _drone.AutoTarget = cs.EntryInward + new Vector3(0f, 1.2f, 0f);
+                _drone.AutoTargetAgl = 2.5f;
+                _drone.AutoLand = false;
+                // Подрыв: рама дошла до внутренней точки (в здании, под крышей)
+                float dGate = new Vector2(_drone.State.Position.X - cs.EntryInward.X,
+                    _drone.State.Position.Z - cs.EntryInward.Z).Length();
+                float dIn = new Vector2(_drone.State.Position.X - cs.TargetCenter.X,
+                    _drone.State.Position.Z - cs.TargetCenter.Z).Length();
+                var st = _combat.StateOf(cs.TargetWays[0]);
+                float extent = st != null ? MathF.Sqrt(MathF.Max(st.AreaM2, 40f)) * 0.6f : 8f;
+                if (dGate < 2.5f || dIn < extent)
+                {
+                    CombatAction();   // подрыв внутри следа — бонус ×1.25
+                    _autoPhase = 22;
+                    _autoTimer = 0f;
+                }
+                break;
+            }
+
+            case 22: // итог камикадзе: успех / следующая рама / провал
+            {
+                var q = _hud.ActiveQuest ?? _lineup.FirstOrDefault(x => x.Type == "kamikaze");
+                _autoTimer += dt;
+                if (_autoTimer > 1.5f)
+                {
+                    if (q is { Done: true })
+                    {
+                        AutoTrace("FPV-камикадзе: цель уничтожена подрывом изнутри");
+                        FinishAuto(0, "· fpv ok");   // миссия доказана — посадку уже проверяют smoke/auto
+                        _autoPhase = 5;
+                    }
+                    else if (q is { Failed: true } || _kamikazeAttempts >= 2)
+                    {
+                        AutoTrace($"FPV-камикадзе не доведён (done={q?.Done} failed={q?.Failed})");
+                        _autoPhase = 3;
+                    }
+                    else if (q is { Done: false, Failed: false } aq && !_kamikazeMode)
+                    {
+                        _kamikazeAttempts++;
+                        AutoTrace($"рама потеряна — запуск следующей (попытка {_kamikazeAttempts + 1})");
+                        _autoPhase = 20;   // respawn-таймер запустит новую раму
+                    }
+                    else
+                    {
+                        // рама ещё летит (заход дольше ожидаемого) — ждём дальше
+                        _autoTimer = 0f;
+                    }
+                }
+                break;
+            }
+
+            // ------------------------------------------------------------
+            // v0.90: бомбометание по прицелу (GOR_GAME_AUTO=bomb)
+            // ------------------------------------------------------------
+            case 30: // боевой курс: выйти на противоветровую сторону цели
+            {
+                var q = _hud.ActiveQuest;
+                if (q == null || q.Type != "bombing")
+                {
+                    AutoTrace($"бомбометание недоступно (q={(q != null ? q.Type : "null")}) → возврат");
+                    _autoPhase = 3;
+                    break;
+                }
+                var cs = q.Combat;
+                var target = cs.TargetCenter;
+                // Оценка сноса бомбы: ветер × время падения со 100 м (~5.2 с)
+                var wind2 = _combat.Wind2D;
+                float drift = wind2.Length() * 5.2f;
+                Vector2 wdir = wind2.Length() > 0.5f ? wind2.Normalized() : new Vector2(0, 1);
+                var runStart = target - new Vector3(wdir.X, 0f, wdir.Y) * (drift + 30f);
+                _drone.AutoTarget = new Vector3(runStart.X, 0f, runStart.Z);
+                _drone.AutoTargetAgl = 100f;
+                _drone.AutoLand = false;
+                _view = ViewMode.Fpv;
+                float dH = new Vector2(_drone.State.Position.X - runStart.X,
+                    _drone.State.Position.Z - runStart.Z).Length();
+                if (dH < 15f)
+                {
+                    _autoPhase = 31;
+                    AutoTrace($"боевой курс: снос ~{drift:F0} м — идём через цель");
+                }
+                break;
+            }
+
+            case 31: // бомбардирский заход: сброс, когда прицел лёг в цель
+            {
+                var q = _hud.ActiveQuest;
+                if (q == null || q.Type != "bombing")
+                {
+                    _autoPhase = 3;
+                    break;
+                }
+                var cs = q.Combat;
+                var target = cs.TargetCenter;
+                // Летим через цель по курсу (продолжаем противоветровое направление)
+                var wind2 = _combat.Wind2D;
+                Vector2 wdir = wind2.Length() > 0.5f ? wind2.Normalized() : new Vector2(0, 1);
+                var runEnd = target + new Vector3(wdir.X, 0f, wdir.Y) * 70f;
+                _drone.AutoTarget = new Vector3(runEnd.X, 0f, runEnd.Z);
+                _drone.AutoTargetAgl = 100f;
+                _drone.AutoLand = false;
+
+                // Ключевое: сброс по решению прицела — предсказанная точка
+                // падения ложитcя в круг цели
+                var (impact, _, _) = BombBallistics.PredictImpact(
+                    _drone.State.Position, BombVelocity(), wind2, cs.AmmoId,
+                    _ground(_drone.State.Position.X, _drone.State.Position.Z), 0.05f, 25f);
+                float dImp = new Vector2(impact.X - target.X, impact.Z - target.Z).Length();
+                var stT = _combat.StateOf(cs.TargetWays[0]);
+                float thr = stT != null ? MathF.Min(9f, MathF.Sqrt(stT.AreaM2) * 0.45f) : 8f;
+                if (dImp < thr)
+                {
+                    CombatAction();   // сброс с 100 м (окно 40–160)
+                    _autoPhase = 32;
+                    _autoTimer = 0f;
+                    AutoTrace($"бомба сброшена по прицелу (точка в {dImp:F0} м от центра)");
+                }
+                break;
+            }
+
+            case 32: // дождаться взрыва, оценить
+            {
+                var q = _hud.ActiveQuest;
+                _autoTimer += dt;
+                if (_combat.BombsInFlight == 0 && _autoTimer > 1.5f)
+                {
+                    _autoPhase = 33;
+                    CaptureAutoShot("game_auto_5_bomb");
+                }
+                break;
+            }
+
+            case 33: // итог бомбометания: успех / второй сброс / провал
+            {
+                var sq = _hud.ActiveQuest ?? _lineup.FirstOrDefault(x => x.Type == "bombing");
+                if (sq is { Done: true })
+                {
+                    AutoTrace("бомбометание завершено: цели уничтожены");
+                    _autoPhase = 3;
+                    break;
+                }
+                if (sq is { Failed: true } || _bombAttempts >= 2)
+                {
+                    AutoTrace($"бомбометание не доведено (done={sq?.Done} failed={sq?.Failed})");
+                    _autoPhase = 3;
+                    break;
+                }
+                if (sq is { Done: false, Failed: false } aq && _profile.AmmoCount(aq.Combat.AmmoId) > 0)
+                {
+                    _bombAttempts++;
+                    AutoTrace($"цель повреждена — второй заход (попытка {_bombAttempts + 1})");
+                    _autoPhase = 30;
+                    break;
+                }
+                AutoTrace("боеприпасы кончились — возврат");
+                _autoPhase = 3;
+                break;
+            }
 
             case 10: // подлёт к цели корректировки
             {
@@ -1738,11 +2034,11 @@ public partial class GameRoot : Node3D
         return 0;
     }
 
-    /// <summary>Индекс боевого квеста корректировки в линейке (−1 — нет).</summary>
-    private int _strikeQuestIdx()
+    /// <summary>Индекс квеста заданного типа в линейке (−1 — нет).</summary>
+    private int _typeQuestIdx(string type)
     {
         for (int i = 0; i < _lineup.Count; i++)
-            if (_lineup[i].Type == "strike") return i;
+            if (_lineup[i].Type == type) return i;
         return -1;
     }
 

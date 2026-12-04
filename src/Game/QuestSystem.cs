@@ -115,6 +115,14 @@ public sealed class CombatSpec
     public int FramesLeft;              // kamikaze: запас рам
     public AaaSite Aaa;                 // стрелковое ПВО у цели (может быть null)
     public EwZone Ew;                   // зона РЭБ на маршруте (может быть null)
+
+    // --- Пробоина FPV-захода (v0.90) ----------------------------------------
+    /// <summary>Точка входа на стене цели (заполняется GameRoot при старте
+    /// камикадзе через EntryFinder — ребро, обращённое к базе, «окно»).</summary>
+    public Vector3 EntryPos;
+    /// <summary>Точка внутри здания на глубине ~8 м от входа — цель захода.</summary>
+    public Vector3 EntryInward;
+    public bool EntrySet;
 }
 
 /// <summary>Сборщики мишеней и генератор квестов. Всё статическое и

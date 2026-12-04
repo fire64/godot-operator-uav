@@ -399,6 +399,9 @@ public partial class DroneController : Node3D
     /// <summary>Целевая высота над рельефом для автопилота.</summary>
     public float AutoTargetAgl = 60f;
     public bool AutoLand;
+    /// <summary>Отключить обход препятствий по курсу (v0.90: FPV-камикадзе
+    /// намеренно летит в пробоину — «стена» для него цель, а не помеха).</summary>
+    public bool NoAvoid;
     private bool _finalDescend;
 
     /// <summary>Простой PD-автопилот: скорость к цели → наклон; рыскание
@@ -438,8 +441,9 @@ public partial class DroneController : Node3D
             // Высота: сначала набрать безопасную, потом к цели
             float climbCmd = Math.Clamp(dy / 12f, -1f, 1f);
             // v0.89: обход препятствий по курсу (склоны, здания) — сканируем
-            // точку на 9 м вперёд; если она выше дрона — экстренный набор
-            if (dist > 1f && Collision != null)
+            // точку на 9 м вперёд; если она выше дрона — экстренный набор.
+            // NoAvoid: FPV-заход в пробоину — в стену летим намеренно.
+            if (dist > 1f && Collision != null && !NoAvoid)
             {
                 float aheadTop = Collision.AheadSurface(State.Position, hTo.Normalized(), 9f);
                 if (aheadTop > State.Position.Y - 4f)

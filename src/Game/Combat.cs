@@ -193,6 +193,68 @@ public static class BuildingClassifier
     };
 }
 
+/// <summary>Расчёт точки входа (влетаемая пробоина для FPV). Чистые
+/// функции — самотест.</summary>
+public static class EntryFinder
+{
+    /// <summary>Точка входа в здание: ребро следа, обращённое к направлению
+    /// подхода (от базы к цели), на высоте «окна первого этажа». Возвращает
+    /// позицию, внешнюю нормаль стены (для ориентации пробоины) и высоту.
+    /// poly — замкнутый след в мировых метрах.</summary>
+    public static (Vector3 pos, Vector3 normal, float height) EntryWindow(
+        (float x, float z)[] poly, float groundY, float topY, Vector2 approachDir)
+    {
+        if (poly == null || poly.Length < 3)
+            return (new Vector3(0, groundY + 3f, 0), new Vector3(0, 0, -1), 3f);
+
+        // Центроид — чтобы нормаль ребра смотрела НАРУЖУ
+        float cx = 0, cz = 0;
+        foreach (var p in poly) { cx += p.x; cz += p.z; }
+        cx /= poly.Length;
+        cz /= poly.Length;
+
+        Vector2 dir = approachDir.Length() > 0.01f
+            ? approachDir.Normalized()
+            : new Vector2(0, -1);
+
+        float bestDot = float.MinValue;
+        Vector3 bestPos = new Vector3(cx, 0f, cz);
+        Vector3 bestNormal = new Vector3(0, 0, -1);
+        int n = poly.Length;
+        for (int i = 0; i < n; i++)
+        {
+            var a = poly[i];
+            var b = poly[(i + 1) % n];
+            float mx = (a.x + b.x) * 0.5f;
+            float mz = (a.z + b.z) * 0.5f;
+            // Нормаль ребра (перпендикуляр), наружу от центроида
+            float nx = b.z - a.z;
+            float nz = -(b.x - a.x);
+            float len = MathF.Sqrt(nx * nx + nz * nz);
+            if (len < 1e-5f) continue;
+            nx /= len; nz /= len;
+            if ((mx - cx) * nx + (mz - cz) * nz < 0) { nx = -nx; nz = -nz; }
+            float d = nx * dir.X + nz * dir.Y;
+            if (d > bestDot)
+            {
+                bestDot = d;
+                bestNormal = new Vector3(nx, 0f, nz);
+                bestPos = new Vector3(mx, 0f, mz);
+            }
+        }
+
+        // Высота «окна»: 35 % высоты стены, зажата 2.2–5 м над землёй
+        float wallH = MathF.Max(topY - groundY, 3f);
+        float h = Math.Clamp(wallH * 0.35f, 2.2f, 5f);
+        return (new Vector3(bestPos.X, groundY + h, bestPos.Z), bestNormal, h);
+    }
+
+    /// <summary>Точка внутри следа на глубину `depth` м от входа (по нормали
+    /// внутрь) — цель захода FPV перед подрывом.</summary>
+    public static Vector3 InsidePoint(Vector3 entry, Vector3 outwardNormal, float depth) =>
+        entry - new Vector3(outwardNormal.X, 0f, outwardNormal.Z) * depth;
+}
+
 /// <summary>Состояние повреждений одного здания. Прочность зависит от площади
 /// следа: крупный ангар (≥ 2000 м²) лёгкой бомбой не берётся (только повреждается).
 /// Стадии: 0 целое → 1 повреждено → 2 разрушено (коллизия понижается до 45 %).</summary>
@@ -252,6 +314,9 @@ public sealed class StrikeResult
     /// <summary>Жертвы вне основной цели (согласованный удар по цели сам по себе
     /// миссию не проваливает — проваливают запрещённые объекты и соседи).</summary>
     public int NonTargetCasualties;
+    /// <summary>Взрыв внутри следа цели (FPV-подрыв изнутри): урон ×1.25,
+    /// стены гасят удар по соседям.</summary>
+    public bool InsideHit;
     public string VerdictTitle;
     public string VerdictText;
     public int ReputationDelta;                 // может быть 0 у чистого попадания
@@ -305,6 +370,9 @@ public static class StrikeEvaluator
         BuildingDamage target = null;
         foreach (var b in buildings)
             if (b.WayId == targetWayId) { target = b; break; }
+        // Подрыв внутри следа цели (FPV влетел через пробоину): урон ×1.25
+        bool insideTarget = target != null &&
+            WorldCollision.PointInPoly(target.Poly, blast.X, blast.Z);
 
         foreach (var b in buildings)
         {
@@ -313,13 +381,14 @@ public static class StrikeEvaluator
             if (b.Destroyed) continue;
             bool isTarget = targetWayId != 0 && b.WayId == targetWayId;
             float falloff = Math.Clamp(1f - 0.75f * dist / MathF.Max(radius, 1f), 0.25f, 1f);
-            float dmg = baseDmg * falloff;
+            float dmg = baseDmg * falloff * (isTarget && insideTarget ? 1.25f : 1f);
             int stageBefore = b.Stage;
             int stageAfter = b.ApplyDamage(dmg);
             if (stageAfter == stageBefore) continue;
 
             // kamikaza: у цели урон до последней точки — подлёт в упор
             if (isTarget) r.TargetHit = true;
+            if (isTarget && insideTarget) r.InsideHit = true;
             if (b.Destroyed)
             {
                 if (isTarget) r.TargetDestroyed = true;
@@ -428,17 +497,20 @@ public static class StrikeEvaluator
         else if (r.TargetHit && targetWasDestroyed)
         {
             r.VerdictTitle = missionQuest ? "ЦЕЛЬ УНИЧТОЖЕНА" : "ПОПАДАНИЕ";
+            string inside = r.InsideHit
+                ? " Внутренний подрыв — стены смягчили удар по соседям." : "";
             r.VerdictText = r.Collateral.Count > 0
-                ? $"{catRu} «{target}» уничтожен(а). Побочный ущерб: {string.Join("; ", r.Collateral)}. " +
+                ? $"{catRu} «{target}» уничтожен(а).{inside} Побочный ущерб: {string.Join("; ", r.Collateral)}. " +
                   $"Репутация {r.ReputationDelta:+#;-#;0}, штраф {r.MoneyFine} ₽."
-                : $"{catRu} «{target}» уничтожен(а), гражданские объекты не задеты. Чистая работа!";
+                : $"{catRu} «{target}» уничтожен(а), гражданские объекты не задеты.{inside} Чистая работа!";
         }
         else if (r.TargetHit)
         {
             r.VerdictTitle = "ЦЕЛЬ ПОВРЕЖДЕНА";
+            string inside = r.InsideHit ? " Подрыв изнутри." : "";
             r.VerdictText = r.Collateral.Count > 0
-                ? $"{catRu} «{target}» повреждён(а); рядом задето: {string.Join("; ", r.Collateral)}."
-                : $"{catRu} «{target}» повреждён(а) — добейте или смените боеприпас.";
+                ? $"{catRu} «{target}» повреждён(а);{inside} рядом задето: {string.Join("; ", r.Collateral)}."
+                : $"{catRu} «{target}» повреждён(а){inside} — добейте или смените боеприпас.";
         }
         else if (r.Collateral.Count > 0)
         {

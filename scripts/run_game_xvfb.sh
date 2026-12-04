@@ -1,6 +1,6 @@
 #!/bin/bash
-# Прогон игры под Xvfb: меню (GOR_MENU_SHOT=1) или автопрогон (GOR_GAME_AUTO=1).
-# Использование: run_game_xvfb.sh menu | auto
+# Прогон игры под Xvfb: меню (GOR_MENU_SHOT=1), автопрогон (auto) или
+# боевой CI-сценарий (strike | bomb | fpv).
 # ВНИМАНИЕ: без head/grep в пайплайне вывода — SIGPIPE убивает прогон до финала.
 set -e
 source /home/z/my-project/scripts/env.sh
@@ -14,8 +14,15 @@ if [ "$MODE" = "menu" ]; then
   export GOR_MENU_SHOT=1
   TIMEOUT=240
 else
-  export GOR_GAME_AUTO=1
-  export GOR_GAME_TIMESCALE=20   # llvmpipe ~1 FPS: ускоряем сценарий
+  export GOR_GAME_AUTO="$MODE"   # auto | strike | bomb | fpv
+  # v0.90: у llvmpipe замечена гонка стримера на TIMESCALE=20 именно в
+  # штатном фото-сценарии (0 кадров → таймаут); на 8 — стабильно зелёный.
+  # Боевые CI-сценарии на 20 проверены многократно — оставлены на 20.
+  if [ "$MODE" = "auto" ]; then
+    export GOR_GAME_TIMESCALE=8
+  else
+    export GOR_GAME_TIMESCALE=20
+  fi
   TIMEOUT=560
 fi
 

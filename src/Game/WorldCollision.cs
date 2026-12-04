@@ -159,7 +159,10 @@ public sealed class WorldCollision
     }
 
     /// <summary>Верхняя поверхность в точке: рельеф или крыша здания.
-    /// Здание учитывается, если точка в следе и y ниже крыши.</summary>
+    /// Здание учитывается, если точка в следе и y ниже крыши.
+    /// В зоне FPV-пробоины (v0.90) стены цели пропускаются — проверка
+    /// ПОЗИЦИОННАЯ (по точке запроса), поэтому не зависит от частоты кадров:
+    /// подшаги физики и «взгляд вперёд» видят проём там же, где дрон.</summary>
     public (float top, bool building) SurfaceAt(float x, float z, float y)
     {
         float top = _ground?.Invoke(x, z) ?? 0f;
@@ -169,6 +172,9 @@ public sealed class WorldCollision
             foreach (int i in list)
             {
                 var b = _buildings[i];
+                if (_ghostActive && b.WayId == _ghostWay &&
+                    new Vector2(x - _ghostCenter.X, z - _ghostCenter.Z).Length() < _ghostR)
+                    continue;
                 if (y > b.TopY + 0.5f) continue;
                 if (!PointInPoly(b.Poly, x, z)) continue;
                 if (b.TopY > top)
@@ -199,6 +205,31 @@ public sealed class WorldCollision
     // ------------------------------------------------------------------
     // Боевой блок (v0.89): запросы зданий и руины
     // ------------------------------------------------------------------
+
+    private long _ghostWay;
+    private Vector3 _ghostCenter;
+    private float _ghostR;
+    private bool _ghostActive;
+
+    /// <summary>Зона FPV-пробоины (v0.90): стены цели пропускаются для точек
+    /// запроса в радиусе radius от входа — дрон влетает внутрь и взрывается
+    /// под крышей. Позиционное правило — честно для подшагов физики.</summary>
+    public void SetGhostZone(long wayId, Vector3 center, float radius)
+    {
+        _ghostWay = wayId;
+        _ghostCenter = center;
+        _ghostR = radius;
+        _ghostActive = true;
+    }
+
+    /// <summary>Снять все призраки (завершение боевой миссии).</summary>
+    public void ClearGhosts() => _ghostActive = false;
+
+    public bool IsGhost(long wayId) => _ghostActive && _ghostWay == wayId;
+
+    /// <summary>Индекс здания по way-id (−1 — нет).</summary>
+    public int IndexOfWay(long wayId) =>
+        _idxByWay.TryGetValue(wayId, out int i) ? i : -1;
 
     /// <summary>Площадь следа по формуле шнурков (м², |знак|).</summary>
     public static float PolyArea((float x, float z)[] poly)

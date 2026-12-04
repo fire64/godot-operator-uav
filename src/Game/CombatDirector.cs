@@ -516,6 +516,89 @@ public sealed partial class CombatDirector : Node3D
         AddChild(smoke);
     }
 
+    /// <summary>Пробоина для FPV-захода (v0.90): тёмный проём на стене у точки
+    /// входа + парящий ромб-маркер с подсветкой (виден издалека — ориентир
+    /// для захода). Стены цели при подлёте «призрачат» (см. GameRoot).</summary>
+    public void AttachEntryHole(Vector3 entry, Vector3 outwardNormal)
+    {
+        // Сама пробоина: тонкая тёмная пластина на стене
+        var hole = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(3.4f, 2.3f, 0.35f) },
+            Position = entry + outwardNormal * 0.12f,
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.04f, 0.04f, 0.045f),
+            },
+        };
+        hole.LookAtFromPosition(hole.Position, hole.Position + outwardNormal, Vector3.Up);
+        AddChild(hole);
+
+        // Рваные края: пара тёмных коробочек вокруг проёма
+        for (int i = 0; i < 4; i++)
+        {
+            double a = _rng.NextDouble() * Math.Tau;
+            var chunk = new MeshInstance3D
+            {
+                Mesh = new BoxMesh
+                {
+                    Size = new Vector3(0.5f, 0.3f, 0.3f)
+                        * (0.7f + (float)_rng.NextDouble() * 0.7f),
+                },
+                Position = entry + outwardNormal * 0.2f +
+                           new Vector3(MathF.Sin((float)a) * 1.9f,
+                               MathF.Cos((float)a) * 1.3f, 0f),
+                MaterialOverride = new StandardMaterial3D
+                {
+                    AlbedoColor = new Color(0.10f, 0.09f, 0.09f),
+                },
+            };
+            AddChild(chunk);
+        }
+
+        // Маркер входа: светящийся ромб, медленно дрейфует вверх-вниз
+        var marker = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(0.9f, 0.9f, 0.9f) },
+            Position = entry + outwardNormal * 2.2f + new Vector3(0f, 2.6f, 0f),
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(1f, 0.55f, 0.15f),
+                EmissionEnabled = true,
+                Emission = new Color(0.95f, 0.4f, 0.05f),
+                ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            },
+        };
+        marker.RotationDegrees = new Vector3(0, 45, 0);
+        AddChild(marker);
+        var tw = marker.CreateTween();
+        tw.SetLoops();
+        tw.TweenProperty(marker, "position:y", marker.Position.Y + 0.8f, 1.1f)
+          .SetTrans(Tween.TransitionType.Sine).SetEase(Tween.EaseType.InOut);
+        tw.TweenProperty(marker, "position:y", marker.Position.Y, 1.1f)
+          .SetTrans(Tween.TransitionType.Sine).SetEase(Tween.EaseType.InOut);
+
+        // Подсветка входа
+        var glow = new OmniLight3D
+        {
+            Position = entry + outwardNormal * 1.6f + new Vector3(0f, 1.5f, 0f),
+            OmniRange = 9f,
+            LightColor = new Color(1f, 0.5f, 0.15f),
+            LightEnergy = 1.6f,
+        };
+        AddChild(glow);
+    }
+
+    /// <summary>Минимальная высота рельефа по следу здания (для точки входа).</summary>
+    public float GroundMin(BuildingDamage st)
+    {
+        float g = float.MaxValue;
+        if (st?.Poly == null || st.Poly.Length == 0) return 0f;
+        foreach (var p in st.Poly)
+            g = MathF.Min(g, _ground(p.x, p.z));
+        return g;
+    }
+
     private void AttachFireLight(Vector3 pos, float energy)
     {
         var fire = new OmniLight3D

@@ -871,6 +871,111 @@ public static class GameSelfTest
                 qs1.All(x => !x.IsCombat));
         }
 
+        // ------------------------------------------------------------------
+        // 17. Пробоина FPV-захода (v0.90): EntryFinder, ghost-коллизия,
+        //     внутренний подрыв ×1.25
+        // ------------------------------------------------------------------
+        {
+            // 17.1 EntryWindow: подход с +X → вход на ребре +X, нормаль наружу
+            var poly = Poly3x3(0f, 0f, 20f);   // квадрат 20×20 с центром (10,10)
+            var (ep, enrm, eh) = EntryFinder.EntryWindow(poly, 100f, 112f, new Vector2(1f, 0f));
+            Ok("пробоина: точка на стене, обращённой к базе (+X)",
+                MathF.Abs(ep.X - 20f) < 1e-3f && ep.Z > 0f && ep.Z < 20f);
+            check("пробоина: нормаль наружу (+X)", enrm.X, 1f, 1e-3f);
+            Ok("пробоина: высота окна 2.2–5 м над землёй",
+                eh >= 2.2f && eh <= 5f && MathF.Abs(ep.Y - (100f + eh)) < 1e-3f);
+            var inward = EntryFinder.InsidePoint(ep, enrm, 8f);
+            check("пробоина: внутренняя точка на 8 м глубже", inward.X, 12f, 1e-3f);
+            Ok("пробоина: внутренняя точка в следе",
+                WorldCollision.PointInPoly(poly, inward.X, inward.Z));
+
+            // Подход с −Z — вход на ребре −Z
+            var (ep2, enrm2, _) = EntryFinder.EntryWindow(poly, 100f, 112f, new Vector2(0f, -1f));
+            Ok("пробоина: при подходе с −Z вход на ребре −Z",
+                MathF.Abs(ep2.Z) < 1e-3f && MathF.Abs(enrm2.Z + 1f) < 1e-3f);
+
+            // 17.2 Ghost-режим коллизии: стены цели пропускаются
+            var gosm = new OsmData { South = 0, West = 0, North = 0.02, East = 0.02 };
+            var gframe = new OsmGeoFrame { West = 0.005, North = 0.01, Scale = 0.7 };
+            double mpd = 40075016.686 / 360.0;
+            double dLat(float m) => m / (mpd * gframe.Scale);
+            gosm.Ways.Add(WayRect(50, 0.010, 0.006, dLat(20), dLat(20),
+                new Dictionary<string, string>
+                {
+                    ["building"] = "warehouse", ["name"] = "Цель", ["height"] = "20",
+                }));
+            float gStub(float x, float z) => 100f;
+            var gcol = new WorldCollision(gosm, gframe, gStub);
+            // Пробуем центр реального следа (мировые метры от frame.ToWorld)
+            int idx50 = gcol.IndexOfWay(50);
+            var info50 = gcol.BuildingInfo(idx50).Value;
+            var (gcx, gcz) = WorldCollision.PolyCentroid(info50.poly);
+            var (topSolid, isBld) = gcol.SurfaceAt(gcx, gcz, info50.minG + 3f);
+            Ok("ghost: до пробития стены твёрдые", isBld && topSolid > 119f);
+            // Зона пробоины (радиус 6 м для синтетического следа ~12×20 м):
+            // центр следа пропускается, дальняя часть стены остаётся твёрдой
+            gcol.SetGhostZone(50, new Vector3(gcx, 103f, gcz), 6f);
+            var (topGhost, isBldGhost) = gcol.SurfaceAt(gcx, gcz, info50.minG + 3f);
+            Ok("ghost: стены у входа пропущены (рельеф под дроном)",
+                !isBldGhost && MathF.Abs(topGhost - 100f) < 0.1f);
+            var corner = info50.poly[0];
+            float diag = MathF.Sqrt((corner.x - gcx) * (corner.x - gcx) +
+                                    (corner.z - gcz) * (corner.z - gcz));
+            float f = Math.Clamp(9f / MathF.Max(diag, 1f), 0.5f, 0.95f);  // ~9 м от центра
+            float px = gcx + (corner.x - gcx) * f;
+            float pz = gcz + (corner.z - gcz) * f;
+            var (topCorner, isBldCorner) = gcol.SurfaceAt(px, pz, info50.minG + 3f);
+            Ok("ghost: дальний угол стены остаётся твёрдым", isBldCorner && topCorner > 119f);
+            Ok("ghost: IndexOfWay находит здание", idx50 >= 0);
+            gcol.ClearGhosts();
+            var (topBack, isBldBack) = gcol.SurfaceAt(gcx, gcz, info50.minG + 3f);
+            Ok("ghost: снятие режима возвращает стены", isBldBack && topBack > 119f);
+            Ok("ghost: ClearGhosts безопасен", !gcol.IsGhost(50));
+
+            // 17.3 Внутренний подрыв: урон цели ×1.25 (крупное здание, без клипа)
+            var tgt = new BuildingDamage(60, 5000f, BldCategory.Warehouse,
+                RoeClass.Allowed, "ангар", 112f)
+            {
+                Poly = Poly3x3(0f, 0f, 20f),
+                Centroid = (10f, 10f),
+            };
+            float hpBefore = tgt.Hp;    // 130 (клип сверху)
+            var resIn = StrikeEvaluator.ApplyBlast(new Vector3(10f, 4f, 10f), 90f, 12f,
+                60, new[] { tgt }, night: false, kamikaze: true);
+            check("внутренний подрыв: урон ×1.25", hpBefore - tgt.Hp, 90f * 1.25f, 0.6f);
+            Ok("внутренний подрыв: попадание засчитано", resIn.TargetHit && resIn.InsideHit);
+            Ok("внутренний подрыв: вердикт повреждения упоминает изнутри",
+                resIn.VerdictText.Contains("Подрыв изнутри"));
+
+            // Малое здание (70 HP): рама изнутри уничтожает одним ударом,
+            // вердикт «уничтожено» упоминает подрыв изнутри
+            var small = new BuildingDamage(62, 500f, BldCategory.Warehouse,
+                RoeClass.Allowed, "складик", 112f)
+            {
+                Poly = Poly3x3(0f, 0f, 20f),
+                Centroid = (10f, 10f),
+            };
+            var resSmall = StrikeEvaluator.ApplyBlast(new Vector3(10f, 4f, 10f), 90f, 12f,
+                62, new[] { small }, night: false, kamikaze: true);
+            Ok("внутренний подрыв: склад 70 HP уничтожен одной рамой", small.Destroyed);
+            Ok("внутренний подрыв: вердикт упоминает подрыв изнутри",
+                resSmall.VerdictText.Contains("Внутренний подрыв"));
+
+            // 17.4 Внешний взрыв той же рамы — урон без бонуса
+            var tgt2 = new BuildingDamage(61, 5000f, BldCategory.Warehouse,
+                RoeClass.Allowed, "склад 2", 112f)
+            {
+                Poly = Poly3x3(0f, 0f, 20f),
+                Centroid = (10f, 10f),
+            };
+            var resOut = StrikeEvaluator.ApplyBlast(new Vector3(10f, 4f, 24.2f), 90f, 12f,
+                61, new[] { tgt2 }, night: false, kamikaze: true);
+            // эпицентр в 4.2 м от стены: falloff = 1 − 0.75·4.2/12 ≈ 0.7375
+            float dmgOut = tgt2.MaxHp - tgt2.Hp;
+            check("внешний взрыв: урон без ×1.25 (~66)", dmgOut, 66.4f, 3f);
+            Ok("внешний взрыв: не помечен как внутренний", !resOut.InsideHit);
+        }
+
         return 0;   // счёт ведёт делегат Check в Main.RunSelfTest
     }
 
