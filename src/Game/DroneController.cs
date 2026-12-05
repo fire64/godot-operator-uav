@@ -319,7 +319,11 @@ public partial class DroneController : Node3D
     public void Respawn(Vector3 home)
     {
         HomePos = home;
-        State.Reset(home + new Vector3(0f, GroundAt?.Invoke(home.X, home.Z) ?? 0f, 0f), 0f);
+        // v0.91: home.Y УЖЕ содержит высоту рельефа (FindHomePad возвращает
+        // точку на земле) — прежнее «+ GroundAt» сажало дрон на 2× высоту:
+        // в Горно-Алтайске 305 м (незаметно), в горных сёлах — 1.2 км и
+        // утечка батареи на спуске.
+        State.Reset(home, 0f);
         Crashed = false;
         Landed = true;
         _rth = false;

@@ -77,6 +77,8 @@ public partial class GameRoot : Node3D
     private int _kamikazeAttempts;             // лимит рам в CI-сценарии
     private int _bombAttempts;
     private double _hbNextWallMs;              // CI-сердцебиение: доказательство живых кадров
+    private bool _concealed;                   // v0.91: дрон в дымовой завесе
+    private bool _fpvInside;                   // v0.91: FPV внутри следа цели (пробитие)
 
     // Вид камеры
     public enum ViewMode { Fpv, Chase, GroundStation }
@@ -1266,6 +1268,37 @@ public partial class GameRoot : Node3D
             // GPS-торможение гасим в зоне РЭБ (дрон «плывёт» по инерции)
             _drone.Config.GpsBrake = _ewJammed ? 0f
                 : _kamikazeMode ? 0.6f : _cfgGpsBrake;
+
+            // v0.91: дымовая завеса — скрытие от ПВО
+            bool concealedNow = _combat.SmokeClouds.Count > 0 &&
+                                _combat.SmokeConceals(_drone.State.Position);
+            if (concealedNow != _concealed)
+            {
+                _concealed = concealedNow;
+                _hud.Toast(concealedNow
+                    ? "ЗАВЕСА: дрон скрыт дымом — ПВО теряет цель"
+                    : "Выход из дыма — дрон снова виден", GameHudColorWarn());
+            }
+
+            // v0.91: FPV-камикадзе влетел внутрь цели — звук пробития
+            if (_kamikazeMode && _hud.ActiveQuest is { Done: false, Failed: false } bq &&
+                bq.Type == "kamikaze")
+            {
+                int bi = _collision.IndexOfWay(bq.Combat.TargetWays[0]);
+                bool inside = false;
+                if (bi >= 0 && _collision.BuildingInfo(bi) is { } binf)
+                    inside = WorldCollision.PointInPoly(binf.poly,
+                        _drone.State.Position.X, _drone.State.Position.Z);
+                if (inside && !_fpvInside)
+                {
+                    _fpvInside = true;
+                    _audio?.BreachThud();
+                    _hud.Toast("ПРОБИТИЕ: дрон внутри цели — детонация (F)",
+                        GameHudColorWarn());
+                }
+                else if (!inside)
+                    _fpvInside = false;
+            }
         }
 
         // --- v0.89: бомбовый прицел (только с бомбами в запасе) ---
@@ -1686,6 +1719,7 @@ public partial class GameRoot : Node3D
                 float extent = st != null ? MathF.Sqrt(MathF.Max(st.AreaM2, 40f)) * 0.6f : 8f;
                 if (dGate < 2.5f || dIn < extent)
                 {
+                    CaptureAutoShot("game_auto_6_fpv_inside");   // v0.91: вид изнутри цели
                     CombatAction();   // подрыв внутри следа — бонус ×1.25
                     _autoPhase = 22;
                     _autoTimer = 0f;

@@ -182,11 +182,15 @@ public static class QuestSystem
         v is "park" or "stadium" or "sports_centre" or "pitch" or "garden" or
             "playground" or "water_park" or "golf_course" or "marina" or "track";
 
-    /// <summary>Здания с именем или адресом — центроид следа.</summary>
+    /// <summary>Здания с именем или адресом — центроид следа. v0.91: если
+    /// именных нет совсем (малые села — анонимные «house=yes»), фолбэк на
+    /// крупные анонимные здания (след ≥ 120 м²), иначе в деревнях нет
+    /// вообще ни одной цели и ни одного квеста.</summary>
     public static List<QuestTarget> CollectBuildingTargets(OsmData osm, OsmGeoFrame frame,
         Func<float, float, float> ground, int cap = 500)
     {
         var res = new List<QuestTarget>();
+        var anyBig = new List<(long id, string label, Vector3 pos)>();
         if (osm == null) return res;
         foreach (OsmWay w in osm.Ways)
         {
@@ -196,29 +200,65 @@ public static class QuestSystem
             string name = t.GetValueOrDefault("name", "");
             string street = t.GetValueOrDefault("addr:street", "");
             string house = t.GetValueOrDefault("addr:housenumber", "");
-            if (name.Length < 2 && (street.Length < 2 || house.Length < 1)) continue;
+            bool named = name.Length >= 2 || (street.Length >= 2 && house.Length >= 1);
 
             float cx = 0, cz = 0;
-            foreach (var g in w.Geometry)
+            float area2 = 0;
+            for (int i = 0; i < w.Geometry.Length; i++)
             {
+                var g = w.Geometry[i];
                 (float x, float z) = frame.ToWorld(g[0], g[1]);
                 cx += x; cz += z;
+                // площадь по шнуркам заодно (след замкнут)
+                var p = w.Geometry[(i + 1) % w.Geometry.Length];
+                (float nx, float nz) = frame.ToWorld(p[0], p[1]);
+                area2 += x * nz - nx * z;
             }
+            float area = MathF.Abs(area2) * 0.5f;
             cx /= w.Geometry.Length;
             cz /= w.Geometry.Length;
-            string label = name.Length >= 2 ? name
-                : t.GetValueOrDefault("addr:city", "") is { Length: > 0 } city
-                    ? $"{street}, {house} ({city})"
-                    : $"{street}, {house}";
+            Vector3 pos = new(cx, ground(cx, cz), cz);
+
+            if (area >= 120f)
+            {
+                string label = name.Length >= 2 ? name
+                    : t.GetValueOrDefault("addr:city", "") is { Length: > 0 } cityB
+                        ? $"{street}, {house} ({cityB})"
+                        : $"{street}, {house}".Length > 4 ? $"{street}, {house}"
+                        : "Здание";
+                anyBig.Add((w.Id, label, pos));
+            }
+            if (!named) continue;
+
             res.Add(new QuestTarget
             {
-                Name = label,
+                Name = name.Length >= 2 ? name
+                    : t.GetValueOrDefault("addr:city", "") is { Length: > 0 } city
+                        ? $"{street}, {house} ({city})"
+                        : $"{street}, {house}",
                 Kind = "building",
-                WorldPos = new Vector3(cx, ground(cx, cz), cz),
+                WorldPos = pos,
                 OsmId = w.Id,
                 OsmType = "way",
             });
             if (res.Count >= cap) break;
+        }
+
+        // Фолбэк малых городов: именных нет — крупные анонимные годятся
+        if (res.Count == 0)
+        {
+            foreach (var (id, label, pos) in anyBig)
+            {
+                res.Add(new QuestTarget
+                {
+                    Name = label,
+                    Kind = "building",
+                    WorldPos = pos,
+                    OsmId = id,
+                    OsmType = "way",
+                });
+                if (res.Count >= cap) break;
+            }
         }
         return res;
     }

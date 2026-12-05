@@ -161,6 +161,16 @@ public struct OsmGeoFrame
 
 public static class OsmLoader
 {
+    /// <summary>Источник вернулся валидным (HTTP 200, парсится), но с 0 элементов.
+    /// Для запроса «все узлы/пути/отношения» по обжитой местности это признак
+    /// битого зеркала, отдающего пустоту (v0.91: было кэшировано как успех —
+    /// и локация «навсегда» пустая из кэша). Настоящая пустыня/океан
+    /// подтверждается вторым источником в LoadAsync.</summary>
+    private sealed class EmptySourceException : Exception
+    {
+        public EmptySourceException(string message) : base(message) { }
+    }
+
     // --- Канонический формат кэша ---
 
     private sealed class CacheNode
@@ -218,11 +228,20 @@ public static class OsmLoader
         if (File.Exists(cachePath))
         {
             var cached = FromCacheJson(File.ReadAllText(cachePath), cachePath);
-            return cached;
+            bool empty = cached.Ways.Count == 0 && cached.Nodes.Count == 0 &&
+                         cached.Relations.Count == 0;
+            // Пустой кэш без верификации = в прошлый раз отработало битое
+            // зеркало → игнорируем и перезагружаем из сети (лечение старых)
+            if (!empty || cached.Source == "empty-verified")
+                return cached;
+            Console.WriteLine(
+                "[OsmLoader] в кэше пустой результат без верификации — перезагружаю из сети");
+            File.Delete(cachePath);
         }
 
         var errors = new List<string>();
         OsmData data = null;
+        bool overpassEmptyValid = false, osmApiEmptyValid = false;
 
         if (srcPref is "auto" or "overpass")
         {
@@ -232,6 +251,12 @@ public static class OsmLoader
                 {
                     data = await FetchOverpassAsync(url, bbox, timeoutSec).ConfigureAwait(false);
                     break;
+                }
+                catch (EmptySourceException e)
+                {
+                    overpassEmptyValid = true;
+                    errors.Add($"overpass({HostOf(url)}): {e.Message}");
+                    Console.WriteLine($"[OsmLoader] {HostOf(url)} пустой ответ: {e.Message}");
                 }
                 catch (Exception e)
                 {
@@ -247,11 +272,25 @@ public static class OsmLoader
             {
                 data = await FetchOsmApiAsync(bbox, timeoutSec).ConfigureAwait(false);
             }
+            catch (EmptySourceException e)
+            {
+                osmApiEmptyValid = true;
+                errors.Add($"osmapi: {e.Message}");
+                Console.WriteLine($"[OsmLoader] OSM API вернул пустоту: {e.Message}");
+            }
             catch (Exception e)
             {
                 errors.Add($"osmapi: {e.Message}");
                 Console.WriteLine($"[OsmLoader] OSM API не удался: {e.Message}");
             }
+        }
+
+        if (data == null && overpassEmptyValid && osmApiEmptyValid)
+        {
+            // Оба источника валидно подтвердили отсутствие объектов —
+            // это настоящая пустыня/океан, кэшируем как верифицированную пустоту
+            data = new OsmData { Source = "empty-verified", FetchedUtc = DateTime.UtcNow };
+            Console.WriteLine("[OsmLoader] пустой bbox подтверждён двумя источниками — empty-verified");
         }
 
         if (data == null)
@@ -297,7 +336,11 @@ public static class OsmLoader
         string json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
         if (json.Length == 0)
             throw new Exception("пустой ответ");
-        return ParseOverpassJson(json);
+        var data = ParseOverpassJson(json);
+        if (data.Nodes.Count == 0 && data.Ways.Count == 0 && data.Relations.Count == 0)
+            throw new EmptySourceException(
+                "HTTP 200, но 0 элементов — зеркало отдаёт пустоту (битая БД)");
+        return data;
     }
 
     private static OsmData ParseOverpassJson(string json)
@@ -421,6 +464,9 @@ public static class OsmLoader
                     geo.Add(new[] { n.Lat, n.Lon });
             w.Geometry = geo.ToArray();
         }
+
+        if (acc.Nodes.Count == 0 && acc.Ways.Count == 0 && acc.Relations.Count == 0)
+            throw new EmptySourceException("0 элементов в map-ответе");
 
         return new OsmData
         {

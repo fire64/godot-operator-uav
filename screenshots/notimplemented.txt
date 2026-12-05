@@ -1,17 +1,7 @@
 # notimplemented.txt — что рендер ещё не поддерживает
-# 2026-12-04 22:04 UTC
+# 2026-12-05 10:03 UTC
 
 ## Неизвестные значения: категория | значение | объектов | пример OSM
-amenity | townhall | 2 | node 1233634295
-amenity | marketplace | 1 | node 2439558190
-amenity | restaurant | 1 | node 6752825594
-amenity | car_rental | 1 | node 10845550404
-amenity | post_office | 1 | node 12298969588
-amenity | dentist | 1 | node 12656581258
-emergency | yes | 1 | node 10991306405
-information | office | 1 | node 12823289210
-natural | spring | 1 | node 11104038005
+natural | peak | 3 | node 3712404052
 
 ## Скипнутые объекты: причина [объект]
-полигон: незамкнутое кольцо (159 точек, кусков 3)
-полигон: незамкнутое кольцо (60 точек, кусков 1)

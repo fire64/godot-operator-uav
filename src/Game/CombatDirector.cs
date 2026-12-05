@@ -162,6 +162,13 @@ public sealed partial class CombatDirector : Node3D
     /// Возвращает true — дрон сбит огнём ПВО (целостность 0).</summary>
     public bool Tick(float dt, Vector3 dronePos, bool night)
     {
+        // Дымовые завесы: живут, стареют, убираются
+        for (int i = SmokeClouds.Count - 1; i >= 0; i--)
+        {
+            SmokeClouds[i].TLeft -= dt;
+            if (SmokeClouds[i].TLeft <= 0f) SmokeClouds.RemoveAt(i);
+        }
+
         // Бомбы: баллистика + поверхность
         for (int i = _bombs.Count - 1; i >= 0; i--)
         {
@@ -192,11 +199,12 @@ public sealed partial class CombatDirector : Node3D
             ExplodeAt(p, s.AmmoId, s.TargetWayId, s.Night);
         }
 
-        // ПВО
+        // ПВО (v0.91: дрон в дымовой завесе невидим — стрелки теряют цель)
+        bool concealed = SmokeConceals(dronePos);
         bool shotDown = false;
         foreach (var site in Aaa)
         {
-            if (site.Tick(dt, dronePos, ref Integrity.Value))
+            if (site.Tick(dt, dronePos, ref Integrity.Value, concealed))
             {
                 _audio?.AaaShot();
                 SpawnTracerBurst(site.Pos, dronePos);
@@ -212,6 +220,74 @@ public sealed partial class CombatDirector : Node3D
         // Тряска затухает
         Shake = MathF.Max(0f, Shake - dt * 0.8f);
         return shotDown;
+    }
+
+    // ------------------------------------------------------------------
+    // Дымовые завесы (v0.91): маскировка от ПВО
+    // ------------------------------------------------------------------
+
+    public sealed class SmokeCloud
+    {
+        public Vector3 Pos;
+        public float Radius;
+        public float TLeft;
+    }
+
+    public readonly List<SmokeCloud> SmokeClouds = new();
+
+    /// <summary>Дрон внутри дымовой завесы (по горизонтали в радиусе,
+    /// по высоте в разумном слое вокруг облака) — невидим стрелкам.</summary>
+    public bool SmokeConceals(Vector3 p)
+    {
+        foreach (var c in SmokeClouds)
+        {
+            float d = new Vector2(p.X - c.Pos.X, p.Z - c.Pos.Z).Length();
+            if (d < c.Radius && p.Y > c.Pos.Y - 8f && p.Y < c.Pos.Y + 14f)
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Поставить завесу: плотное облако на ~45 с + визуальные частицы.</summary>
+    public void SpawnSmokeCloud(Vector3 pos)
+    {
+        var cloud = new SmokeCloud
+        {
+            Pos = pos + new Vector3(0f, 3f, 0f),
+            Radius = 10f,
+            TLeft = 45f,
+        };
+        SmokeClouds.Add(cloud);
+        SpawnSmokeVisual(cloud.Pos, cloud.TLeft);
+    }
+
+    private void SpawnSmokeVisual(Vector3 pos, float lifetime)
+    {
+        var smoke = new CpuParticles3D
+        {
+            Position = pos,
+            Amount = 26,
+            Lifetime = 4.5f,
+            Emitting = true,
+            Direction = new Vector3(0, 1, 0),
+            Spread = 25f,
+            InitialVelocityMin = 1.0f,
+            InitialVelocityMax = 2.4f,
+            Gravity = new Vector3(0.2f, 0.35f, 0),
+            ScaleAmountMin = 3.4f,
+            ScaleAmountMax = 6.0f,
+            Mesh = new BoxMesh { Size = new Vector3(1.8f, 1.8f, 1.8f) },
+        };
+        smoke.MaterialOverride = new StandardMaterial3D
+        {
+            AlbedoColor = new Color(0.88f, 0.88f, 0.9f, 0.62f),
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+        };
+        AddChild(smoke);
+        var tw = smoke.CreateTween();
+        tw.TweenInterval(lifetime);
+        tw.TweenCallback(Callable.From(smoke.QueueFree));
     }
 
     /// <summary>Ветер для баллистики — назначается GameRoot каждый кадр.</summary>
@@ -231,6 +307,18 @@ public sealed partial class CombatDirector : Node3D
         var ammo = AmmoCatalog.Find(ammoId);
         // Небольшой подъём эпицентра: взрыв «на поверхности»
         var blast = pos + new Vector3(0f, 1.2f, 0f);
+
+        // v0.91: дымовая кассета — не взрыв, а живая завеса (маскировка от ПВО)
+        if (ammoId == AmmoCatalog.SmokeGrenade)
+        {
+            SpawnSmokeCloud(pos);
+            _audio?.Explosion(pos.DistanceTo(droneRef));
+            return new StrikeResult
+            {
+                VerdictTitle = "ЗАВЕСА",
+                VerdictText = "Дымовая завеса поставлена: дрон внутри облака невидим стрелкам ПВО (~45 с).",
+            };
+        }
 
         // Список зданий рядом (кандидаты по ячейкам)
         var nearIdx = _collision.BuildingsNear(pos.X, pos.Z, ammo.radius + 6f);
@@ -389,10 +477,28 @@ public sealed partial class CombatDirector : Node3D
         // Коллизия: обломочная высота (FPV и бомбы работают с руиной)
         _collision.SetRuinTop(st.WayId, groundY + h);
 
-        // Ломаные плиты: 3-6 «стен-осколков» разной высоты внутри следа
-        var darkMat = new StandardMaterial3D { AlbedoColor = new Color(0.16f, 0.15f, 0.14f) };
-        var darkerMat = new StandardMaterial3D { AlbedoColor = new Color(0.11f, 0.10f, 0.10f) };
-        int slabs = 3 + _rng.Next(4);
+        // Ломаные плиты: 3-6 «стен-осколков» разной высоты внутри следа.
+        // v0.91: палитра и детали зависят от типа здания — склады дают ровные
+        // бетонные обломки, жилые/офисы — рваные с арматурой, храмы — светлые.
+        bool residential = st.Category is BldCategory.Residential or BldCategory.Office
+            or BldCategory.Commercial;
+        bool sacred = st.Category == BldCategory.Church;
+        var darkMat = new StandardMaterial3D
+        {
+            AlbedoColor = sacred
+                ? new Color(0.42f, 0.40f, 0.37f)
+                : residential ? new Color(0.20f, 0.185f, 0.175f)
+                : new Color(0.16f, 0.15f, 0.14f),
+        };
+        var darkerMat = new StandardMaterial3D
+        {
+            AlbedoColor = sacred
+                ? new Color(0.33f, 0.31f, 0.29f)
+                : residential ? new Color(0.14f, 0.13f, 0.125f)
+                : new Color(0.11f, 0.10f, 0.10f),
+        };
+        int slabs = (residential ? 4 : 3) + _rng.Next(4);
+        bool addRebar = residential;
         var cx = st.Centroid.x;
         var cz = st.Centroid.z;
         float extent = MathF.Sqrt(MathF.Max(st.AreaM2, 40f)) * 0.42f;
@@ -419,6 +525,35 @@ public sealed partial class CombatDirector : Node3D
                 MaterialOverride = _rng.Next(2) == 0 ? darkMat : darkerMat,
             };
             AddChild(slab);
+
+            // v0.91: торчащая арматура на обломках жилых/офисных зданий
+            if (addRebar && _rng.Next(3) > 0)
+            {
+                var rod = new MeshInstance3D
+                {
+                    Mesh = new CylinderMesh
+                    {
+                        TopRadius = 0.035f,
+                        BottomRadius = 0.035f,
+                        Height = 1.1f + (float)_rng.NextDouble() * 1.4f,
+                    },
+                    Position = slab.Position +
+                               new Vector3(
+                                   (float)(_rng.NextDouble() - 0.5) * 1.6f,
+                                   sh / 2f + 0.5f,
+                                   (float)(_rng.NextDouble() - 0.5) * 1.2f),
+                    RotationDegrees = new Vector3(
+                        (float)(_rng.NextDouble() * 26 - 13),
+                        (float)(_rng.NextDouble() * 360),
+                        (float)(_rng.NextDouble() * 26 - 13)),
+                    MaterialOverride = new StandardMaterial3D
+                    {
+                        AlbedoColor = new Color(0.34f, 0.22f, 0.16f),
+                        Metallic = 0.55f,
+                    },
+                };
+                AddChild(rod);
+            }
         }
 
         // Насыпь обломков в центре

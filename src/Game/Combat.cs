@@ -546,11 +546,13 @@ public sealed class AaaSite
     }
 
     /// <summary>Тик угрозы: dt в зоне обстрела → накопление, вне — остывание.
-    /// Возвращает true, если в этом тике произведён выстрел (для трассеров).</summary>
-    public bool Tick(float dt, Vector3 dronePos, ref float integrity)
+    /// concealed (v0.91): дрон в дымовой завесе — стрелки теряют цель: жара
+    /// остывает и выстрелов нет. Возвращает true, если произведён выстрел.</summary>
+    public bool Tick(float dt, Vector3 dronePos, ref float integrity,
+        bool concealed = false)
     {
         float dist = new Vector2(dronePos.X - Pos.X, dronePos.Z - Pos.Z).Length();
-        bool inRange = dist <= RangeM;
+        bool inRange = dist <= RangeM && !concealed;
         float prev = AccHeat;
         AccHeat = Math.Clamp(AccHeat + (inRange ? dt : -dt * 2f), 0f, 60f);
         if (inRange && prev < ReactionSec && AccHeat >= ReactionSec)

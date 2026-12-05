@@ -363,6 +363,24 @@ public static class GameSelfTest
             check("квесты: узлы-мишени собраны", nodes.Count, 14, 0.1);
             var builds = QuestSystem.CollectBuildingTargets(osm, frame, groundStub);
             check("квесты: здания-мишени собраны", builds.Count, 8, 0.1);
+
+            // v0.91: фолбэк малых городов — только анонимные крупные здания
+            // (масштаб 0.7: 0.0001° ≈ 7.8 м; 0.000205 ≈ 16 м)
+            var anonymous = new OsmData { South = 0, West = 0, North = 0.02, East = 0.02 };
+            anonymous.Ways.Add(WayRect(70, 0.010, 0.006, 0.000205, 0.000205,
+                new Dictionary<string, string> { ["building"] = "yes" }));
+            anonymous.Ways.Add(WayRect(71, 0.012, 0.010, 0.00018, 0.00018,
+                new Dictionary<string, string> { ["building"] = "house" }));
+            anonymous.Ways.Add(WayRect(72, 0.014, 0.006, 0.000128, 0.000128,
+                new Dictionary<string, string> { ["building"] = "shed" }));
+            var fb = QuestSystem.CollectBuildingTargets(anonymous, frame, groundStub);
+            Ok("квесты: фолбэк малых городов — крупные анонимные здания становятся целями",
+                fb.Count == 2);
+            Ok("квесты: фолбэк — мелкий сарай (10×10=100 м² < 120) не тянется",
+                !fb.Exists(x => x.OsmId == 72));
+            Ok("квесты: фолбэк — подпись без адреса «Здание»",
+                fb.Exists(x => x.OsmId == 70 && x.Name == "Здание"));
+
             var roads = QuestSystem.CollectRoads(osm, frame, 500f);
             check("квесты: дороги-маршруты найдены", roads.Count, 1, 0.1);
 
@@ -697,6 +715,25 @@ public static class GameSelfTest
             for (int i = 0; i < 300; i++)               // 6 с вне радиуса
                 aaa.Tick(0.02f, new Vector3(600f, 80f, 0f), ref integ);
             Ok("ПВО: вне радиуса угроза остывает", !aaa.UnderFire && integ >= beforeCool);
+
+            // 15.7b v0.91: дымовая завеса скрывает дрон — жара нет, выстрелов нет
+            var aaa2 = new AaaSite(new Vector3(0f, 0f, 0f), 200f, 4f, 15f);
+            var integ2 = 100f;
+            bool smokeFired = false;
+            for (int i = 0; i < 500 && !smokeFired; i++)  // 10 с в радиусе В ДЫМУ
+                smokeFired = aaa2.Tick(0.02f, new Vector3(50f, 80f, 0f), ref integ2,
+                    concealed: true);
+            Ok("ПВО: в дыму выстрелов нет", !smokeFired && !aaa2.UnderFire);
+            Ok("ПВО: в дыму целостность не страдает", integ2 == 100f);
+            // после выхода из дыма на прежней позиции цель быстро теряют:
+            // жара должна была остыть ниже реакции
+            Ok("ПВО: скрытие гасит накопленную угрозу", !aaa2.UnderFire);
+            // выходим из завесы — обычный обстрел возобновляется
+            bool firedAfter = false;
+            for (int i = 0; i < 500 && !firedAfter; i++)
+                firedAfter = aaa2.Tick(0.02f, new Vector3(50f, 80f, 0f), ref integ2);
+            Ok("ПВО: после выхода из дыма обстрел возобновляется",
+                firedAfter && integ2 < 100f);
 
             // 15.8 РЭБ: граница зоны
             var ew = new EwZone(new Vector3(100f, 0f, 100f), 150f);

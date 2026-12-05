@@ -20,10 +20,11 @@ else
   # Боевые CI-сценарии на 20 проверены многократно — оставлены на 20.
   if [ "$MODE" = "auto" ]; then
     export GOR_GAME_TIMESCALE=8
+    TIMEOUT=860   # v0.91: свежая локация строит тайлы с нуля — 560 с мало
   else
     export GOR_GAME_TIMESCALE=20
+    TIMEOUT=560
   fi
-  TIMEOUT=560
 fi
 
 DISP=$(( 90 + RANDOM % 20 ))

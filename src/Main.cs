@@ -238,6 +238,7 @@ public partial class Main : Node3D
             : new[]
             {
                 "https://overpass-api.de/api/interpreter",
+                "https://overpass.osm.ch/api/interpreter",
                 "https://overpass.kumi.systems/api/interpreter",
                 "https://overpass.private.coffee/api/interpreter",
                 "https://overpass.osm.jp/api/interpreter",
@@ -432,6 +433,7 @@ public partial class Main : Node3D
                 : new[]
                 {
                     "https://overpass-api.de/api/interpreter",
+                    "https://overpass.osm.ch/api/interpreter",
                     "https://overpass.kumi.systems/api/interpreter",
                     "https://overpass.private.coffee/api/interpreter",
                     "https://overpass.osm.jp/api/interpreter",

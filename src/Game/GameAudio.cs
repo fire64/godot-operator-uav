@@ -304,6 +304,9 @@ public sealed partial class GameAudio : Node
     /// <summary>Очередь обстрела ПВО (v0.89): короткая очередь уместных щелчков.</summary>
     public void AaaShot() => PlayOne(_sAaa, -7f, 0.9f + (float)_rng.NextDouble() * 0.25f);
 
+    /// <summary>Пробитие стены FPV-рамой (v0.91): глухой удар + шорох обломков.</summary>
+    public void BreachThud() => PlayOne(_sCrash, -11f, 1.45f);
+
     /// <summary>Статика РЭБ (v0.89): on — помехи в наушниках оператора.</summary>
     public void SetEwStatic(bool on)
     {
