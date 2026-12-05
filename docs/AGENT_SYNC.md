@@ -63,6 +63,13 @@
 
 ## Журнал
 
+### 2026-12-05 — GLM-5.3-Flash — v0.94.0 (Combat/Track/CI): два склада + GPX-трек ✅
+
+- Склады: bombing/strike — ДВА ящика (40%/70% линии пад→цель, разные стороны, сдвиг 30-60 м), FPV/ближние — у пада; Supplies-список, пополнение перебором, убираются когда все пусты; RouteSupplyPositions(pad,tgt,seed) — статический, покрыт самотестом; фикс полосы ящика (1.65→1.05 м).
+- GPX-трек: TrackRecorder (data-only), точка/1с в полёте, Close при посадке, Save в GOR_SHOT_DIR/user://tracks; каждый полёт-цикл — свой track_<utc>.gpx; Main.WorldToLatLon публичный.
+- CI: 3 локации зелёные (ГА/Онгудай/Сергиев Посад — тайлы качаются прогоном), bomb — 2 сброса с двумя складами, selftest 860/860 (+11).
+- Свежий клон: --headless --import; source env.sh в КАЖДОЙ bash-команде (сессии независимы).
+
 ### 2026-12-05 — GLM-5.3-Flash — v0.93.2 (Locations/Combat): GOR_LOCATION + склад на маршруте ✅
 
 - GOR_LOCATION=<ключ> — CI-выбор пресета локации (приоритет GOR_CENTER > GOR_LOCATION > профиль; fallback ГА). run_locations_ci.sh — валидация Онгудая в CI: мир 3371 узла, photo-квест выполнен, exit 0.

@@ -477,6 +477,58 @@ public static class GameSelfTest
             Ok("склад: константы (радиус 15 м, дистанция 120 м)",
                 SupplyCache.UseRadius == 15f && SupplyCache.DistanceFromPad == 120f);
 
+            // v0.94: два склада на маршруте — 40%/70% линии пад→цель,
+            // противоположные стороны маршрута, сдвиг 30-60 м
+            {
+                var pad = new Vector3(0f, 100f, 0f);
+                var tgt = new Vector3(1000f, 100f, 0f);
+                var ps = CombatDirector.RouteSupplyPositions(pad, tgt, 42);
+                Ok("склады: на маршруте ровно 2 позиции", ps.Count == 2);
+                Ok("склады: 40% и 70% линии пад→цель (±1 м)",
+                    MathF.Abs(ps[0].X - 400f) < 1f && MathF.Abs(ps[1].X - 700f) < 1f);
+                float z1 = ps[0].Z, z2 = ps[1].Z;
+                Ok("склады: противоположные стороны маршрута",
+                    MathF.Sign(z1) == -MathF.Sign(z2) && z1 != 0f);
+                Ok("склады: сдвиг от линии 30-60 м",
+                    MathF.Abs(MathF.Abs(z1) - MathF.Abs(z2)) < 0.01f &&
+                    MathF.Abs(z1) >= 29.9f && MathF.Abs(z1) <= 60.1f);
+                var psSeed = CombatDirector.RouteSupplyPositions(pad, tgt, 7);
+                Ok("склады: seed детерминирован",
+                    MathF.Abs(psSeed[0].Z - CombatDirector
+                        .RouteSupplyPositions(pad, tgt, 7)[0].Z) < 0.001f);
+            }
+
+            // v0.94: GPX-трек (реплей-минимум) — валидный XML, точки/высоты,
+            // закрытие трека останавливает запись
+            {
+                var trec = new TrackRecorder();
+                trec.Add(50.7907, 86.1442, 1280f);
+                trec.Add(50.7921, 86.1501, 1320f);
+                trec.Add(50.7940, 86.1560, 1290f);
+                string gpx = trec.ToGpx("test");
+                Ok("gpx: 3 точки в записи", trec.Count == 3);
+                Ok("gpx: содержит trkpt/ele/time и инвариантные запятые",
+                    gpx.Contains("<trkpt lat=\"50.79") && gpx.Contains("<ele>1280.0</ele>") &&
+                    gpx.Contains("<time>") && !gpx.Contains(','));
+                var xml = new System.Xml.XmlDocument();
+                xml.LoadXml(gpx);
+                Ok("gpx: валидный XML-документ (корень gpx)",
+                    xml.DocumentElement.Name == "gpx");
+                Ok("gpx: 3 узла trkpt и имя трека сохранены",
+                    gpx.Split("<trkpt").Length - 1 == 3 &&
+                    gpx.Contains("<name>test</name>"));
+                trec.Close(50.7945, 86.1580, 150f);
+                trec.Add(1, 1, 1f);
+                Ok("gpx: Close добавляет финальную точку и блокирует запись",
+                    trec.Closed && trec.Count == 4);
+                string tmp = System.IO.Path.Combine(
+                    System.IO.Path.GetTempPath(), "gor_selftest_track");
+                string path = trec.Save(tmp, "selftest");
+                Ok("gpx: файл сохранён и не пуст",
+                    System.IO.File.Exists(path) &&
+                    new System.IO.FileInfo(path).Length > 200);
+            }
+
             // v0.93.2: геометрия окна сброса — валидация аналитики фазы 31.
             // Симуляция показала: на пролёте 16 м/с окна НЕТ (инерция бомбы
             // уносит точку падения на 50+ м даже над целью), окно существует

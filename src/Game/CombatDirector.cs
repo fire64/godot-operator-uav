@@ -828,80 +828,97 @@ public sealed partial class CombatDirector : Node3D
     // Полевой склад боеприпасов (v0.93.1)
     // ------------------------------------------------------------------
 
-    /// <summary>Активный склад (null — миссия не боевая или склад убран).</summary>
-    public SupplyCache Supply;
-    private MeshInstance3D _supplyMesh;
+    /// <summary>Активные склады (пусто — миссия не боевая или склады убраны).</summary>
+    public List<SupplyCache> Supplies = new();
+    private readonly List<MeshInstance3D> _supplyMeshes = new();
 
-    /// <summary>Развёртывание склада: v0.93.2 — ящик НА МАРШРУТЕ (40% линии
-    /// пад→цель, боковой сдвиг 30-60 м) для бомбовых/корректировочных миссий —
-    /// дозаряд между заходами без полного возврата на базу; FPV-камикадзе и
-    /// ближние цели — у пада (120 м сбоку). Лимит 3 пополнения.</summary>
+    /// <summary>Развёртывание складов: v0.94 — для бомбовых/корректировочных
+    /// миссий с дальней целью ДВА ящика на маршруте (40% и 70% линии пад→цель,
+    /// противоположные стороны, сдвиг 30-60 м) — дозаряд между заходами без
+    /// полного возврата на базу; FPV-камикадзе и ближние цели — один у пада
+    /// (120 м сбоку). Лимит 3 пополнения на ящик.</summary>
     public void SetupSupply(CombatSpec cs)
     {
         ClearSupply();
         var rnd = new Random();
         var toTgt = cs.TargetCenter - HomePad;
         var flat = new Vector3(toTgt.X, 0f, toTgt.Z);
-        Vector3 basePos;
         if (cs.AmmoId == AmmoCatalog.FpvFrame || flat.Length() < 400f)
         {
             // У пада: боковой сдвиг в случайную сторону
             float ang = (float)(rnd.NextDouble() * Math.PI * 2);
-            basePos = HomePad + new Vector3(MathF.Cos(ang), 0f, MathF.Sin(ang)) *
-                SupplyCache.DistanceFromPad;
+            AddSupplyBox(cs, HomePad + new Vector3(MathF.Cos(ang), 0f,
+                MathF.Sin(ang)) * SupplyCache.DistanceFromPad);
         }
         else
         {
-            // На маршруте: 40% пути к цели + перпендикулярный сдвиг 30-60 м
-            var dir = flat.Normalized();
-            var perp = new Vector3(-dir.Z, 0f, dir.X);
-            float side = (rnd.Next(2) == 0 ? 1f : -1f) *
-                (30f + (float)rnd.NextDouble() * 30f);
-            basePos = HomePad + dir * (flat.Length() * 0.4f) + perp * side;
+            // На маршруте: 40% и 70% пути к цели, разные стороны маршрута
+            foreach (var p in RouteSupplyPositions(HomePad, cs.TargetCenter, rnd.Next()))
+                AddSupplyBox(cs, p);
         }
-        Supply = new SupplyCache
+        GD.Print($"[combat] полевые склады развёрнуты: {AmmoCatalog.NameOf(cs.AmmoId)}, " +
+                 $"{Supplies.Count} шт × лимит {SupplyCache.MaxRefills}×{SupplyCache.UnitsPerRefill}: " +
+                 string.Join("; ", Supplies.Select(s => $"{s.Pos.X:F0},{s.Pos.Z:F0}")));
+    }
+
+    /// <summary>Позиции складов на маршруте (v0.94): 40% и 70% линии
+    /// пад→цель, противоположные стороны, сдвиг 30-60 м. Статический —
+    /// покрыт самотестом. Y у результата игнорируется (берётся HomePad.Y).</summary>
+    public static List<Vector3> RouteSupplyPositions(Vector3 pad, Vector3 target, int seed)
+    {
+        var flat = new Vector3(target.X - pad.X, 0f, target.Z - pad.Z);
+        var dir = flat.Normalized();
+        var perp = new Vector3(-dir.Z, 0f, dir.X);
+        var rnd = new Random(seed);
+        float side = (rnd.Next(2) == 0 ? 1f : -1f) *
+            (30f + (float)rnd.NextDouble() * 30f);
+        return new List<Vector3>
+        {
+            pad + dir * (flat.Length() * 0.4f) + perp * side,
+            pad + dir * (flat.Length() * 0.7f) - perp * side,
+        };
+    }
+
+    private void AddSupplyBox(CombatSpec cs, Vector3 basePos)
+    {
+        var box = new SupplyCache
         {
             Pos = new Vector3(basePos.X, HomePad.Y, basePos.Z),
             AmmoId = cs.AmmoId,
             RefillsLeft = SupplyCache.MaxRefills,
         };
+        Supplies.Add(box);
         // Ящик: оливковый корпус с оранжевой маркировочной полосой
-        _supplyMesh = new MeshInstance3D
+        var mesh = new MeshInstance3D
         {
             Mesh = new BoxMesh { Size = new Vector3(2.2f, 1.2f, 1.4f) },
-            Position = Supply.Pos + new Vector3(0f, 0.6f, 0f),
+            Position = box.Pos + new Vector3(0f, 0.6f, 0f),
             MaterialOverride = new StandardMaterial3D
             {
                 AlbedoColor = new Color(0.32f, 0.36f, 0.22f),
                 Roughness = 0.85f,
             },
         };
-        AddChild(_supplyMesh);
-        var stripe = new MeshInstance3D
+        AddChild(mesh);
+        mesh.AddChild(new MeshInstance3D
         {
             Mesh = new BoxMesh { Size = new Vector3(2.24f, 0.18f, 1.44f) },
-            Position = Supply.Pos + new Vector3(0f, 1.05f, 0f),
+            Position = box.Pos + new Vector3(0f, 1.05f, 0f) - mesh.Position,
             MaterialOverride = new StandardMaterial3D
             {
                 AlbedoColor = new Color(1f, 0.55f, 0.1f),
                 EmissionEnabled = true,
                 Emission = new Color(0.5f, 0.25f, 0.03f),
             },
-        };
-        _supplyMesh.AddChild(stripe);
-        GD.Print($"[combat] полевой склад развёрнут: {AmmoCatalog.NameOf(cs.AmmoId)}, " +
-                 $"лимит {SupplyCache.MaxRefills}×{SupplyCache.UnitsPerRefill}, " +
-                 $"позиция {Supply.Pos.X:F0},{Supply.Pos.Z:F0}");
+        });
+        _supplyMeshes.Add(mesh);
     }
 
-    /// <summary>Убрать склад (миссия завершена/отменена или пополнения исчерпаны).</summary>
+    /// <summary>Убрать склады (миссия завершена/отменена или пополнения исчерпаны).</summary>
     public void ClearSupply()
     {
-        Supply = null;
-        if (_supplyMesh != null)
-        {
-            _supplyMesh.QueueFree();
-            _supplyMesh = null;
-        }
+        Supplies.Clear();
+        foreach (var m in _supplyMeshes) m.QueueFree();
+        _supplyMeshes.Clear();
     }
 }

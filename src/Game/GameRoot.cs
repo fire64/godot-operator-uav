@@ -77,6 +77,8 @@ public partial class GameRoot : Node3D
     private bool _autoTraining;                  // v0.93: CI-прогон курсов оператора
     private float _dbgBombT;                     // v0.93.2: таймер диагностики прицела
     private float _supplyCdT;                    // v0.93.1: кулдаун пополнения склада
+    private TrackRecorder _track;                // v0.94: GPX-трек полёта
+    private double _trackT;                      // накопитель интервала записи (1 с)
     private bool _ghostOn;                     // стены цели «призрачны» у входа
     private int _kamikazeAttempts;             // лимит рам в CI-сценарии
     private int _bombAttempts;
@@ -832,6 +834,18 @@ public partial class GameRoot : Node3D
     private void OnLanded()
     {
         var p = _drone.State.Position;
+        // v0.94: закрыть GPX-трек и сохранить (посадка в любой точке)
+        if (_track is { Closed: false } trk)
+        {
+            var (lLat, lLon) = _main.WorldToLatLon(p);
+            trk.Close(lLat, lLon, p.Y);
+            string dir = System.Environment.GetEnvironmentVariable("GOR_SHOT_DIR");
+            if (string.IsNullOrEmpty(dir))
+                dir = ProjectSettings.GlobalizePath("user://tracks");
+            var path = trk.Save(dir, $"track_{DateTime.UtcNow:yyyyMMdd_HHmmss}");
+            GD.Print($"[game] GPX-трек миссии: {path} ({trk.Count} точек)");
+            _hud.Toast("Трек сохранён (GPX)", new Color(0.4f, 0.95f, 0.5f));
+        }
         float dHome = new Vector2(p.X - _drone.HomePos.X, p.Z - _drone.HomePos.Z).Length();
         if (dHome < 8f)
         {
@@ -1209,13 +1223,16 @@ public partial class GameRoot : Node3D
         }
 
         // --- v0.93.1: полевой склад боеприпасов — пополнение посадкой ---
-        if (_combat?.Supply is { RefillsLeft: > 0 } sc && _drone.Landed)
+        // v0.94: складов может быть несколько (маршрут 40%/70% или у пада)
+        if (_drone.Landed && _combat?.Supplies is { Count: > 0 })
         {
             _supplyCdT -= dt;
             var dp = _drone.State.Position;
-            float dBox = new Vector2(dp.X - sc.Pos.X, dp.Z - sc.Pos.Z).Length();
-            if (dBox < SupplyCache.UseRadius && _supplyCdT <= 0f)
+            foreach (var sc in _combat.Supplies)
             {
+                if (sc.RefillsLeft <= 0) continue;
+                float dBox = new Vector2(dp.X - sc.Pos.X, dp.Z - sc.Pos.Z).Length();
+                if (dBox >= SupplyCache.UseRadius || _supplyCdT > 0f) continue;
                 _supplyCdT = 3f;
                 sc.RefillsLeft--;
                 _profile.AddAmmo(sc.AmmoId, SupplyCache.UnitsPerRefill);
@@ -1229,7 +1246,29 @@ public partial class GameRoot : Node3D
                                ? $" (осталось {sc.RefillsLeft})"
                                : " — склад пуст"),
                            new Color(0.4f, 0.95f, 0.5f));
-                if (sc.RefillsLeft <= 0) _combat.ClearSupply();
+                if (_combat.Supplies.All(s => s.RefillsLeft <= 0))
+                    _combat.ClearSupply();
+                break;
+            }
+        }
+
+        // --- v0.94: GPX-трек полёта (точка раз в 1 с, в полёте) ---
+        // на земле не пишем; посадку закрывает OnLanded
+        if (!_drone.Landed)
+        {
+            // новый трек на каждый полёт-цикл (посадка закрывает предыдущий)
+            if (_track == null || _track.Closed)
+            {
+                _track = new TrackRecorder();
+                _trackT = 0.0;
+            }
+            _trackT += dt;
+            if (_trackT >= 1.0 && !_track.Closed)
+            {
+                _trackT = 0.0;
+                var dp2 = _drone.State.Position;
+                var (tLat, tLon) = _main.WorldToLatLon(dp2);
+                _track.Add(tLat, tLon, dp2.Y);
             }
         }
 

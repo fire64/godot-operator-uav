@@ -7714,4 +7714,18 @@ public partial class Main : Node3D
 
     private static int EnvI(string name, int def) =>
         int.TryParse(Environment.GetEnvironmentVariable(name), out int v) ? v : def;
+
+    /// <summary>Мир → (lat, lon) для внешних потребителей (GPX-трек v0.94):
+    /// точный обратный Web Mercator через стример, фолбэк — линейная
+    /// интерполяция по bbox-референсам (режим разработки).</summary>
+    public (double lat, double lon) WorldToLatLon(Godot.Vector3 p)
+    {
+        if (_streamer != null)
+            return RegionStreamPlanner.WorldToLatLon(
+                p.X, p.Z, _streamer.OriginTx, _streamer.OriginTy,
+                _streamer.Zoom, _streamer.TileMeters);
+        double lon = _westRef + p.X / _extentRef * (_eastRef - _westRef);
+        double lat = _northRef - p.Z / _extentRef * (_northRef - _southRef);
+        return (lat, lon);
+    }
 }
