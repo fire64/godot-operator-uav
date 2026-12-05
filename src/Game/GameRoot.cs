@@ -75,6 +75,8 @@ public partial class GameRoot : Node3D
     private bool _autoBomb, _autoFpv;
     private readonly string _builtLocationKey;   // v0.93: ключ локации построенного мира
     private bool _autoTraining;                  // v0.93: CI-прогон курсов оператора
+    private float _dbgBombT;                     // v0.93.2: таймер диагностики прицела
+    private float _supplyCdT;                    // v0.93.1: кулдаун пополнения склада
     private bool _ghostOn;                     // стены цели «призрачны» у входа
     private int _kamikazeAttempts;             // лимит рам в CI-сценарии
     private int _bombAttempts;
@@ -549,6 +551,10 @@ public partial class GameRoot : Node3D
             if (cs.Ew != null && !_auto)
                 _hud.Toast("На маршруте зона РЭБ — GPS и видео будут глушиться", GameHudColorWarn());
 
+            // v0.93.1: полевой склад боеприпасов у пада — пополнение посадкой
+            if (q.Type is "bombing" or "kamikaze" or "strike")
+                _combat.SetupSupply(cs);
+
             if (q.Type == "kamikaze")
             {
                 // v0.90: пробоина — ребро цели, обращённое к базе, «окно»
@@ -589,11 +595,12 @@ public partial class GameRoot : Node3D
         {
             q.Active = false;
             q.Failed = false;
-            _hud.ActiveQuest = null;
-            _hud.Toast("Квест отменён");
-            _combat?.Aaa.Clear();
-            _combat?.Ew.Clear();
-            if (_kamikazeMode) ExitKamikaze();
+        _hud.ActiveQuest = null;
+        _hud.Toast("Квест отменён");
+        _combat?.Aaa.Clear();
+        _combat?.Ew.Clear();
+        _combat?.ClearSupply();     // v0.93.1: склад живёт только с миссией
+        if (_kamikazeMode) ExitKamikaze();
         }
     }
 
@@ -618,6 +625,7 @@ public partial class GameRoot : Node3D
             new Color(0.4f, 0.95f, 0.5f));
         _combat?.Aaa.Clear();
         _combat?.Ew.Clear();
+        _combat?.ClearSupply();     // v0.93.1: склад живёт только с миссией
         if (_kamikazeMode) ExitKamikaze();
         int lvlBefore = _profile.Level;
         int lvlAfter = GameProfile.LevelFromXp(_profile.Xp);
@@ -640,6 +648,7 @@ public partial class GameRoot : Node3D
         _hud.Toast($"Квест провален: {reason}", GameHudColorBad());
         _combat?.Aaa.Clear();
         _combat?.Ew.Clear();
+        _combat?.ClearSupply();     // v0.93.1: склад живёт только с миссией
         if (_kamikazeMode) ExitKamikaze();
         _hud.RefreshBoard();
         if (_lineup.TrueForAll(x => x.Done || x.Failed))
@@ -1199,11 +1208,35 @@ public partial class GameRoot : Node3D
             return;
         }
 
+        // --- v0.93.1: полевой склад боеприпасов — пополнение посадкой ---
+        if (_combat?.Supply is { RefillsLeft: > 0 } sc && _drone.Landed)
+        {
+            _supplyCdT -= dt;
+            var dp = _drone.State.Position;
+            float dBox = new Vector2(dp.X - sc.Pos.X, dp.Z - sc.Pos.Z).Length();
+            if (dBox < SupplyCache.UseRadius && _supplyCdT <= 0f)
+            {
+                _supplyCdT = 3f;
+                sc.RefillsLeft--;
+                _profile.AddAmmo(sc.AmmoId, SupplyCache.UnitsPerRefill);
+                _profile.Save();
+                if (_hud.ActiveQuest?.Combat is { } qcs)
+                    qcs.FramesLeft = _profile.AmmoCount(AmmoCatalog.FpvFrame);
+                _audio?.UiClick();
+                _hud.Toast($"Склад: +{SupplyCache.UnitsPerRefill} " +
+                           $"{AmmoCatalog.NameOf(sc.AmmoId)}" +
+                           (sc.RefillsLeft > 0
+                               ? $" (осталось {sc.RefillsLeft})"
+                               : " — склад пуст"),
+                           new Color(0.4f, 0.95f, 0.5f));
+                if (sc.RefillsLeft <= 0) _combat.ClearSupply();
+            }
+        }
+
         // --- Возрождение после крушения ---
         if (_respawnTimer > 0f)
         {
-            _respawnTimer -= dt;
-            if (_respawnTimer <= 0f)
+            _respawnTimer -= dt;            if (_respawnTimer <= 0f)
             {
                 _drone.Respawn(_drone.HomePos);
                 _hud.Toast("Новый дрон на площадке");
@@ -1856,7 +1889,7 @@ public partial class GameRoot : Node3D
                 break;
             }
 
-            case 31: // бомбардирский заход: сброс, когда прицел лёг в цель
+            case 31: // бомбардирский заход: сброс из расчётной точки висения
             {
                 var q = _hud.ActiveQuest;
                 if (q == null || q.Type != "bombing")
@@ -1866,11 +1899,21 @@ public partial class GameRoot : Node3D
                 }
                 var cs = q.Combat;
                 var target = cs.TargetCenter;
-                // Летим через цель по курсу (продолжаем противоветровое направление)
                 var wind2 = _combat.Wind2D;
                 Vector2 wdir = wind2.Length() > 0.5f ? wind2.Normalized() : new Vector2(0, 1);
-                var runEnd = target + new Vector3(wdir.X, 0f, wdir.Y) * 70f;
-                _drone.AutoTarget = new Vector3(runEnd.X, 0f, runEnd.Z);
+                // v0.93.2: финальная точка — АНАЛИТИЧЕСКАЯ позиция висения, из
+                // которой бомба (vel≈0) ложит в цель: дрейф измеряется одним
+                // PredictImpact от цели (движение бомбы в ветру нелинейно —
+                // wind*tFall занижает), hold = target - drift. Симуляция
+                // самотеста показала: на пролёте 16 м/с окна НЕТ (инерция
+                // бомбы уносит точку падения на 50+ м) — окно существует
+                // только у стоящего дрона. Дрон идёт на hold и сбрасывает
+                // стоя; остаточная ошибка гасится коррекцией на останове.
+                var (impTgtAuto, _, _) = BombBallistics.PredictImpact(
+                    target, Vector3.Zero, wind2, cs.AmmoId,
+                    _ground(target.X, target.Z), 0.05f, 25f);
+                var hold = target - (impTgtAuto - target);
+                _drone.AutoTarget = new Vector3(hold.X, 0f, hold.Z);
                 _drone.AutoTargetAgl = 100f;
                 _drone.AutoLand = false;
 
@@ -1889,16 +1932,30 @@ public partial class GameRoot : Node3D
                     _autoTimer = 0f;
                     AutoTrace($"бомба сброшена по прицелу (точка в {dImp:F0} м от центра)");
                 }
-                // v0.93-фикс CI: если дрон дошёл до конца боевого захода, а прицел
-                // не лёг (окно ~1 кадр при 1 FPS llvmpipe), точка удержания
-                // подтягивается под прогноз падения — сходимость за 2-3 тика;
-                // раньше дрон вечно висел на runEnd, батарея садилась → таймаут
-                else if (new Vector2(_drone.State.Position.X - runEnd.X,
-                             _drone.State.Position.Z - runEnd.Z).Length() < 25f)
+                // v0.93.2: финальная коррекция ТОЛЬКО на почти-останове —
+                // на подвижном дроне velocity в PredictImpact делает итерации
+                // расходящимися (лог CI: dImp 39→51→92 при vel 5-6 м/с).
+                // Стоящий дрон (vel < 1.5 м/с): impact стабилен, шаг 0.7 с
+                // клампом 20 м доводит dImp до окна за 1-2 кадра.
+                else
                 {
-                    var corr = new Vector3(impact.X - target.X, 0f, impact.Z - target.Z);
-                    if (corr.Length() > 60f) corr = corr.Normalized() * 60f;
-                    _drone.AutoTarget -= corr;
+                    var vel2 = new Vector2(_drone.State.Velocity.X,
+                        _drone.State.Velocity.Z);
+                    _dbgBombT += dt;
+                    if (_dbgBombT > 10f)
+                    {
+                        _dbgBombT = 0f;
+                        AutoTrace($"прицел: dImp={dImp:F0}/{thr:F0} м, " +
+                                  $"vel={vel2.Length():F1} м/с");
+                    }
+                    if (vel2.Length() < 1.5f && dImp >= thr)
+                    {
+                        var corr = new Vector3(impact.X - target.X, 0f,
+                            impact.Z - target.Z) * 0.7f;
+                        if (corr.Length() > 20f) corr = corr.Normalized() * 20f;
+                        _drone.AutoTarget = new Vector3(
+                            _drone.State.Position.X, 0f, _drone.State.Position.Z) - corr;
+                    }
                 }
                 break;
             }

@@ -607,3 +607,23 @@ public sealed class DroneIntegrity
     public bool Warning => Value <= 40f;
     public void Reset() => Value = 100f;
 }
+
+/// <summary>Полевой склад боеприпасов (v0.93.1): ящик у пада, развёртывается
+/// на время боевой миссии. Приземление в радиусе 15 м — пополнение (лимит
+/// задан RefillsLeft, исчерпан — склад убирается). Данные живут в
+/// CombatDirector, пополнение — в GameRoot.</summary>
+public sealed class SupplyCache
+{
+    public Vector3 Pos;
+    public string AmmoId;
+    public int RefillsLeft;
+
+    /// <summary>Стартовый запас пополнений на миссию.</summary>
+    public const int MaxRefills = 3;
+    /// <summary>Единиц боеприпаса за одно пополнение.</summary>
+    public const int UnitsPerRefill = 2;
+    /// <summary>Радиус посадки для зачёта пополнения, м.</summary>
+    public const float UseRadius = 15f;
+    /// <summary>Расстояние от пада до ящика, м (сбоку от стартовой площадки).</summary>
+    public const float DistanceFromPad = 120f;
+}

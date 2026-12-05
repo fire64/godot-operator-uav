@@ -823,4 +823,66 @@ public sealed partial class CombatDirector : Node3D
         AddChild(_sightMarker);
         return _sightMarker;
     }
+
+    // ------------------------------------------------------------------
+    // Полевой склад боеприпасов (v0.93.1)
+    // ------------------------------------------------------------------
+
+    /// <summary>Активный склад (null — миссия не боевая или склад убран).</summary>
+    public SupplyCache Supply;
+    private MeshInstance3D _supplyMesh;
+
+    /// <summary>Развёртывание склада у пада: ящик в 120 м сбоку от площадки,
+    /// боеприпас — тип текущей боевой миссии, лимит пополнений 3.</summary>
+    public void SetupSupply(CombatSpec cs)
+    {
+        ClearSupply();
+        float ang = (float)(new Random().NextDouble() * Math.PI * 2);
+        var dir = new Vector3(MathF.Cos(ang), 0f, MathF.Sin(ang));
+        Supply = new SupplyCache
+        {
+            Pos = HomePad + dir * SupplyCache.DistanceFromPad,
+            AmmoId = cs.AmmoId,
+            RefillsLeft = SupplyCache.MaxRefills,
+        };
+        Supply.Pos = new Vector3(Supply.Pos.X, HomePad.Y, Supply.Pos.Z);
+        // Ящик: оливковый корпус с оранжевой маркировочной полосой
+        _supplyMesh = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(2.2f, 1.2f, 1.4f) },
+            Position = Supply.Pos + new Vector3(0f, 0.6f, 0f),
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(0.32f, 0.36f, 0.22f),
+                Roughness = 0.85f,
+            },
+        };
+        AddChild(_supplyMesh);
+        var stripe = new MeshInstance3D
+        {
+            Mesh = new BoxMesh { Size = new Vector3(2.24f, 0.18f, 1.44f) },
+            Position = Supply.Pos + new Vector3(0f, 1.05f, 0f),
+            MaterialOverride = new StandardMaterial3D
+            {
+                AlbedoColor = new Color(1f, 0.55f, 0.1f),
+                EmissionEnabled = true,
+                Emission = new Color(0.5f, 0.25f, 0.03f),
+            },
+        };
+        _supplyMesh.AddChild(stripe);
+        GD.Print($"[combat] полевой склад развёрнут: {AmmoCatalog.NameOf(cs.AmmoId)}, " +
+                 $"лимит {SupplyCache.MaxRefills}×{SupplyCache.UnitsPerRefill}, " +
+                 $"позиция {Supply.Pos.X:F0},{Supply.Pos.Z:F0}");
+    }
+
+    /// <summary>Убрать склад (миссия завершена/отменена или пополнения исчерпаны).</summary>
+    public void ClearSupply()
+    {
+        Supply = null;
+        if (_supplyMesh != null)
+        {
+            _supplyMesh.QueueFree();
+            _supplyMesh = null;
+        }
+    }
 }

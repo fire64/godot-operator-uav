@@ -461,6 +461,56 @@ public static class GameSelfTest
                 GameProfile.FromJson(new GameProfile { LocationKey = "onguday" }
                     .ToJson()).LocationKey == "onguday");
 
+            // v0.93.1: полевой склад боеприпасов — лимиты и математика пополнения
+            var sup = new SupplyCache { AmmoId = "bomb_small", RefillsLeft = SupplyCache.MaxRefills };
+            var pSup = new GameProfile();
+            int usedRefills = 0;
+            while (sup.RefillsLeft > 0)
+            {
+                sup.RefillsLeft--;
+                pSup.AddAmmo(sup.AmmoId, SupplyCache.UnitsPerRefill);
+                usedRefills++;
+            }
+            Ok("склад: 3 пополнения по 2 ед. = 6 в запасе",
+                usedRefills == 3 && pSup.AmmoCount("bomb_small") == 6);
+            Ok("склад: после лимита RefillsLeft == 0", sup.RefillsLeft == 0);
+            Ok("склад: константы (радиус 15 м, дистанция 120 м)",
+                SupplyCache.UseRadius == 15f && SupplyCache.DistanceFromPad == 120f);
+
+            // v0.93.2: геометрия окна сброса — валидация аналитики фазы 31.
+            // Симуляция показала: на пролёте 16 м/с окна НЕТ (инерция бомбы
+            // уносит точку падения на 50+ м даже над целью), окно существует
+            // только на висении в точке hold = target - wind * tFall.
+            {
+                var tgt = new Vector3(0f, 300f, 0f);
+                var wind = new Vector2(0f, 4.8f);
+                float windLen = wind.Length();
+                float tFall = 5.6f;
+
+                // (1) пролёт со скоростью дрона: окна нет — факт для CI-логики
+                var (impFly, _, _) = BombBallistics.PredictImpact(
+                    new Vector3(tgt.X, tgt.Y + 100f, tgt.Z),
+                    new Vector3(-16f, 0f, 0f), wind, "bomb_small", tgt.Y, 0.05f, 25f);
+                float dFly = new Vector2(impFly.X - tgt.X, impFly.Z - tgt.Z).Length();
+                Ok("сброс: на пролёте 16 м/с окна нет (d ≥ 9 м)", dFly >= 9f);
+
+                // (2) висение в аналитической точке: дрейф измеряется ОДНИМ
+                // PredictImpact от цели (движение бомбы в ветру нелинейно —
+                // сопротивление воздуха даёт ветровой разгон, поэтому
+                // wind*tFall занижает сдвиг), hold = target - drift.
+                var (impTgt, tFallMeas, _) = BombBallistics.PredictImpact(
+                    new Vector3(tgt.X, tgt.Y + 100f, tgt.Z), Vector3.Zero, wind,
+                    "bomb_small", tgt.Y, 0.05f, 25f);
+                var drift = impTgt - tgt;
+                var hold = tgt - drift;
+                hold = new Vector3(hold.X, tgt.Y + 100f, hold.Z);
+                var (impHold, _, _) = BombBallistics.PredictImpact(
+                    hold, Vector3.Zero, wind, "bomb_small", tgt.Y, 0.05f, 25f);
+                float dHold = new Vector2(impHold.X - tgt.X, impHold.Z - tgt.Z).Length();
+                Ok($"сброс: из точки hold (vel=0, t={tFallMeas:F1} с) попадание < 9 м",
+                    dHold < 9f);
+            }
+
             var roads = QuestSystem.CollectRoads(osm, frame, 500f);
             check("квесты: дороги-маршруты найдены", roads.Count, 1, 0.1);
 
