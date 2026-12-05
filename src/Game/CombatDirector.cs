@@ -312,7 +312,7 @@ public sealed partial class CombatDirector : Node3D
         if (ammoId == AmmoCatalog.SmokeGrenade)
         {
             SpawnSmokeCloud(pos);
-            _audio?.Explosion(pos.DistanceTo(droneRef));
+            _audio?.SmokeDeploy();   // v0.92: шипящий выдох вместо взрыва
             return new StrikeResult
             {
                 VerdictTitle = "ЗАВЕСА",

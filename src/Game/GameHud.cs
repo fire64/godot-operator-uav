@@ -19,6 +19,8 @@ public partial class GameHud : CanvasLayer
     private Label _altL, _hdL, _vsL, _batL, _windL, _homeL, _modeL, _viewL;
     private Label _ammoL, _sightL;          // v0.89: боеприпасы и бомбовый прицел
     private StaticNoise _static;            // v0.89: помехи видеолинка в зонах РЭБ
+    private SmokeHaze _haze;                // v0.92: дымка завесы в кадре
+    public bool Concealed;                  // v0.92: дрон внутри облака дыма
     private ProgressBar _batBar;
     private Label _compass;
     private Label _warnBanner;
@@ -185,6 +187,10 @@ public partial class GameHud : CanvasLayer
         _static.SetAnchorsPreset(Control.LayoutPreset.FullRect);
         _static.Visible = false;
         AddChild(_static);
+        _haze = new SmokeHaze();
+        _haze.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        _haze.Visible = false;
+        AddChild(_haze);
 
         BuildBoard();
     }
@@ -321,6 +327,9 @@ public partial class GameHud : CanvasLayer
         // Помехи РЭБ: дрожат каждый кадр, пока активны
         _static.Visible = EwActive;
         if (EwActive) _static.QueueRedraw();
+        // Дымка завесы: клубы дыма между камерой и миром, пока дрон скрыт
+        _haze.Visible = Concealed;
+        if (Concealed) _haze.QueueRedraw();
         _batBar.Value = Battery;
         _batL.Text = $"{Battery:F0}%";
         var batCol = Battery > 40f ? Good : Battery > 15f ? Warn : Bad;
@@ -489,6 +498,30 @@ public partial class GameHud : CanvasLayer
             l.CustomMinimumSize = new Vector2(300f, 0f);
         }
         return l;
+    }
+}
+
+/// <summary>Дымка завесы (v0.92): серо-белые клубы между камерой и миром +
+/// лёгкая вуаль поверх кадра, пока дрон внутри облака. Управляется через
+/// HUD.Concealed (GameRoot). Мягкая альтернатива статике РЭБ.</summary>
+public partial class SmokeHaze : Control
+{
+    private readonly Random _rng = new();
+
+    public override void _Draw()
+    {
+        var size = GetViewportRect().Size;
+        // Клубы: крупные полупрозрачные пятна с мягким белым ядром
+        for (int i = 0; i < 16; i++)
+        {
+            float r = 70f + _rng.NextSingle() * 190f;
+            var c = new Vector2(_rng.NextSingle() * size.X, _rng.NextSingle() * size.Y);
+            float a = 0.10f + _rng.NextSingle() * 0.18f;
+            DrawCircle(c, r, new Color(0.86f, 0.87f, 0.9f, a));
+            DrawCircle(c, r * 0.55f, new Color(0.94f, 0.94f, 0.96f, a * 0.9f));
+        }
+        // Вуаль по всему кадру
+        DrawRect(new Rect2(Vector2.Zero, size), new Color(0.83f, 0.84f, 0.87f, 0.20f));
     }
 }
 

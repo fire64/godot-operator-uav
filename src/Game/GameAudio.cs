@@ -307,6 +307,10 @@ public sealed partial class GameAudio : Node
     /// <summary>Пробитие стены FPV-рамой (v0.91): глухой удар + шорох обломков.</summary>
     public void BreachThud() => PlayOne(_sCrash, -11f, 1.45f);
 
+    /// <summary>Развёртывание дымовой кассеты (v0.92): мягкий шипящий выдох
+    /// (whoosh car_pass с заниженным темпом), вместо переиспользования взрыва.</summary>
+    public void SmokeDeploy() => PlayOne(_sPass, -13f, 0.72f);
+
     /// <summary>Статика РЭБ (v0.89): on — помехи в наушниках оператора.</summary>
     public void SetEwStatic(bool on)
     {

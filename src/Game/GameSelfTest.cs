@@ -381,6 +381,50 @@ public static class GameSelfTest
             Ok("квесты: фолбэк — подпись без адреса «Здание»",
                 fb.Exists(x => x.OsmId == 70 && x.Name == "Здание"));
 
+            // v0.92: ограничение области миссии — изолированные цели не тянутся
+            // (якорь из плотных мест; перелёты 1-2 км убивали батарею — Онгудай).
+            // Масштаб 0.7: 0.02° ≈ 1.56 км. Два изолированных здания в 3 км.
+            var sparse = new OsmData { South = 0, West = 0, North = 0.05, East = 0.05 };
+            for (int i = 0; i < 6; i++)   // кластер с шагом ~390 м (> spread 370)
+                sparse.Ways.Add(WayRect(80 + i, 0.010, 0.006 + i * 0.005,
+                    0.0002, 0.0002,
+                    new Dictionary<string, string>
+                    {
+                        ["building"] = "yes",
+                        ["addr:street"] = "Ленина",
+                        ["addr:housenumber"] = $"{i + 1}",
+                    }));
+            sparse.Ways.Add(WayRect(90, 0.010, 0.045, 0.0002, 0.0002,
+                new Dictionary<string, string>
+                {
+                    ["building"] = "yes", ["addr:street"] = "Дальняя",
+                    ["addr:housenumber"] = "1",
+                }));
+            sparse.Ways.Add(WayRect(91, 0.045, 0.006, 0.0002, 0.0002,
+                new Dictionary<string, string>
+                {
+                    ["building"] = "yes", ["addr:street"] = "Дальняя",
+                    ["addr:housenumber"] = "2",
+                }));
+            var spNodes = QuestSystem.CollectBuildingTargets(sparse, frame, groundStub);
+            Ok("квесты: разреженный пул собран (8 целей)", spNodes.Count == 8);
+            bool isolatedPicked = false, pathTooLong = false;
+            for (int seed = 0; seed < 40; seed++)
+            {
+                var pq = QuestSystem.Generate(sparse, frame, groundStub, 1, seed, 4);
+                var photo = pq.Find(x => x.Type == "photo");
+                if (photo == null) continue;
+                if (photo.Targets.Exists(t => t.OsmId is 90 or 91))
+                    isolatedPicked = true;
+                float pth = 0;
+                for (int i = 1; i < photo.Targets.Count; i++)
+                    pth += photo.Targets[i - 1].WorldPos.DistanceTo(
+                        photo.Targets[i].WorldPos);
+                if (pth > 2100f) pathTooLong = true;
+            }
+            Ok("квесты: изолированные цели не попадают в миссию", !isolatedPicked);
+            Ok("квесты: путь фото-миссии ограничен (≤2.1 км)", !pathTooLong);
+
             var roads = QuestSystem.CollectRoads(osm, frame, 500f);
             check("квесты: дороги-маршруты найдены", roads.Count, 1, 0.1);
 

@@ -382,8 +382,32 @@ public static class QuestSystem
         if (pool.Count < count) pool = Merge(nodes, builds);
         if (pool.Count < count) return null;
 
-        var first = pool[rng.Next(pool.Count)];
+        // v0.92: ограничение области миссии — якорь берётся из «плотных» мест
+        // (есть соседи в радиусе), остальные цели — из его окрестности.
+        // В редких регионах прежний случайный выбор давал перелёты 1-2 км и
+        // смерть батареи до третьей цели (Онгудай)
+        float regionR = 750f + 150f * level;
+        var hubs = new List<QuestTarget>();
+        foreach (var t in pool)
+        {
+            int nb = 0;
+            foreach (var o in pool)
+                if (!ReferenceEquals(o, t) &&
+                    o.WorldPos.DistanceTo(t.WorldPos) <= regionR) nb++;
+            if (nb >= count - 1) hubs.Add(t);
+        }
+        var source = hubs.Count > 0 ? hubs : pool;
+        var first = source[rng.Next(source.Count)];
         targets.Add(first);
+        if (hubs.Count > 0)
+        {
+            var nearPool = new List<QuestTarget>();
+            foreach (var t in pool)
+                if (!ReferenceEquals(t, first) &&
+                    t.WorldPos.DistanceTo(first.WorldPos) <= regionR)
+                    nearPool.Add(t);
+            if (nearPool.Count >= count - 1) pool = nearPool;
+        }
         float spread = 250f + 60f * count;
         for (int attempt = 0; attempt < 300 && targets.Count < count; attempt++)
         {

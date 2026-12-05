@@ -1269,9 +1269,10 @@ public partial class GameRoot : Node3D
             _drone.Config.GpsBrake = _ewJammed ? 0f
                 : _kamikazeMode ? 0.6f : _cfgGpsBrake;
 
-            // v0.91: дымовая завеса — скрытие от ПВО
+            // v0.91: дымовая завеса — скрытие от ПВО; v0.92: дымка в кадре
             bool concealedNow = _combat.SmokeClouds.Count > 0 &&
                                 _combat.SmokeConceals(_drone.State.Position);
+            _hud.Concealed = concealedNow;
             if (concealedNow != _concealed)
             {
                 _concealed = concealedNow;
