@@ -23,6 +23,10 @@ public sealed class GameProfile
     public int CameraTier { get; set; }       // 0..3 — радиус засчитываемой съёмки
     public int PropTier { get; set; }         // 0..3 — пропеллеры: расход/шум (v0.88)
 
+    /// <summary>Выбранная локация (v0.93): ключ из LocationCatalog.Presets.
+    /// Меняется кнопками ◀/▶ в главном меню; применяется при перезапуске.</summary>
+    public string LocationKey { get; set; } = "gorno-altaysk";
+
     // --- Боевой блок (v0.89) ------------------------------------------------
 
     /// <summary>Репутация оператора 0..100 (старт 50): нарушений ROE — минус,

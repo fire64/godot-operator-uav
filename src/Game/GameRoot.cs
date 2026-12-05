@@ -73,6 +73,8 @@ public partial class GameRoot : Node3D
     private bool _autoStrike;                  // GOR_GAME_AUTO=strike
     // v0.90: пробоина FPV-захода и CI-сценарии bomb/fpv
     private bool _autoBomb, _autoFpv;
+    private readonly string _builtLocationKey;   // v0.93: ключ локации построенного мира
+    private bool _autoTraining;                  // v0.93: CI-прогон курсов оператора
     private bool _ghostOn;                     // стены цели «призрачны» у входа
     private int _kamikazeAttempts;             // лимит рам в CI-сценарии
     private int _bombAttempts;
@@ -100,7 +102,8 @@ public partial class GameRoot : Node3D
 
     public GameRoot(Main main, FreeFlyCamera cam, Func<string, Task> capture,
         Func<float, float, float> groundAt, OsmData osm, TerrainData grid,
-        OsmGeoFrame frame, float extent, Vector3 focusPoint, string shotDir)
+        OsmGeoFrame frame, float extent, Vector3 focusPoint, string shotDir,
+        string builtLocationKey = "gorno-altaysk")
     {
         _main = main;
         _cam = cam;
@@ -111,12 +114,18 @@ public partial class GameRoot : Node3D
         _frame = frame;
         _extent = extent;
         _shotDir = shotDir;
+        _builtLocationKey = builtLocationKey;
         string auto = System.Environment.GetEnvironmentVariable("GOR_GAME_AUTO") ?? "";
-        _auto = auto is "1" or "smoke" or "strike" or "bomb" or "fpv";
+        // v0.93-фикс: в списке не было "auto" — сценарий фото-CI молча деградировал
+        // в режим меню (без MENU_SHOT он не завершается → таймаут CI)
+        _auto = auto is "1" or "auto" or "smoke" or "strike" or "bomb" or "fpv" or "training";
         _autoSmoke = auto == "smoke";
         _autoStrike = auto == "strike";
         _autoBomb = auto == "bomb";
         _autoFpv = auto == "fpv";
+        // v0.93: CI-прогон курсов оператора — авто проходит урок 1
+        // (фото → возврат → посадка → зачёт квеста с RequireLanding)
+        _autoTraining = auto == "training";
         int seed = (int)EnvF("GOR_GAME_SEED", 20261203f);
         _rng = new Random(seed);
         // ProcessMode.Always: работать при паузе дерева (доска заданий не
@@ -195,7 +204,7 @@ public partial class GameRoot : Node3D
             // v0.87: главное меню — игра стартует после «НАЧАТЬ ПОЛЁТ»
             _menu = new MainMenu { Audio = _audio };
             AddChild(_menu);
-            _menu.StartRequested += HideMenu;
+            _menu.StartRequested += OnMenuStart;   // v0.93: смена локации → пересборка мира
             _menu.HangarRequested += () => ShowHangar(fromMenu: true);
             _menu.QuitRequested += () => GetTree().Quit();
             ShowMenu(first: true);
@@ -255,6 +264,25 @@ public partial class GameRoot : Node3D
         if (_menu?.IsFirstStart == true)
             _hud.Toast("Управление: W/S газ · A/D рыскание · стрелки наклон · " +
                        "Space фото · V вид · H возврат · Tab задания", GameHudColorAccent());
+    }
+
+    /// <summary>«НАЧАТЬ ПОЛЁТ» (v0.93): если локация сменена в меню — сохранить
+    /// профиль и пересобрать мир на новом центре (перезагрузка главной сцены),
+    /// иначе обычный старт полёта.</summary>
+    private void OnMenuStart()
+    {
+        if (_menu != null && _menu.SelectedLocation != _builtLocationKey)
+        {
+            _profile.LocationKey = _menu.SelectedLocation;
+            _profile.Save();
+            var loc = LocationCatalog.Find(_menu.SelectedLocation);
+            GD.Print($"[game] смена локации: {_builtLocationKey} → {_menu.SelectedLocation} " +
+                     $"({loc.NameRu}) — перезагрузка сцены");
+            _audio?.UiClick();
+            GetTree().ReloadCurrentScene();
+            return;
+        }
+        HideMenu();
     }
 
     /// <summary>Облёт площадки в меню: камера медленно кружит над базой.</summary>
@@ -402,6 +430,27 @@ public partial class GameRoot : Node3D
         int needLevel = _autoStrike ? 4 : _autoBomb ? 4 : _autoFpv ? 5 : 0;
         int genLevel = needLevel > 0 ? Math.Max(_profile.Level, needLevel) : _profile.Level;
         string needType = _autoStrike ? "strike" : _autoBomb ? "bombing" : _autoFpv ? "kamikaze" : null;
+        // v0.93: курсы оператора — первая сессия нового пилота начинается с
+        // трёх уроков; CI-прогон training тоже получает линейку уроков,
+        // остальные CI-сценарии ждут обычную линейку
+        if ((!_auto || _autoTraining) && _profile.MissionsDone == 0 && _profile.Level == 1)
+        {
+            var training = QuestSystem.GenTrainingLineup(_osm, _frame, _ground, _drone.HomePos);
+            if (training != null)
+            {
+                _lineup = training;
+                foreach (var q in _lineup)
+                {
+                    q.Done = false;
+                    q.Failed = false;
+                }
+                _hud.Lineup = _lineup;
+                _hud.ActiveQuest = null;
+                if (!quiet)
+                    _hud.Toast("Курсы оператора: 3 урока — Tab", GameHudColorAccent());
+                return;
+            }
+        }
         int seed = (int)EnvF("GOR_GAME_SEED", 20261203f) + genLevel * 7919 + _rng.Next(1, 99999);
         _lineup = QuestSystem.Generate(_osm, _frame, _ground, genLevel, seed, 3, _combat);
         // CI-сценарий: перегенерация, пока в линейке нет нужного боевого квеста
@@ -716,13 +765,22 @@ public partial class GameRoot : Node3D
                     if (_auto)
                         GD.Print($"[game-auto] снимок ЗАСЧИТАН: {hit.Name}, d={dH:F0} м, " +
                                  $"AGL={agl:F0} → {q.PhotosTaken}/{q.Targets.Count}");
-                    if (q.Type == "photo")
-                    {
-                        _hud.Toast($"Снимок {hit.Name}: {q.PhotosTaken}/{q.Targets.Count}",
-                            new Color(0.4f, 0.95f, 0.5f));
-                        if (q.PhotosTaken >= q.Targets.Count)
-                            CompleteQuest(q);
-                    }
+                        if (q.Type == "photo")
+                        {
+                            _hud.Toast($"Снимок {hit.Name}: {q.PhotosTaken}/{q.Targets.Count}",
+                                new Color(0.4f, 0.95f, 0.5f));
+                            if (q.PhotosTaken >= q.Targets.Count)
+                            {
+                                // v0.93: учебные квесты — после снимков посадка
+                                if (q.RequireLanding && !q.PhotosPhaseDone)
+                                {
+                                    q.PhotosPhaseDone = true;
+                                    _hud.Toast("Съёмка засчитана — вернитесь на площадку (H) " +
+                                               "и приземлитесь", new Color(0.4f, 0.95f, 0.5f));
+                                }
+                                else CompleteQuest(q);
+                            }
+                        }
                     else
                     {
                         _hud.Toast($"Объект найден и снят: {hit.Name}", new Color(0.4f, 0.95f, 0.5f));
@@ -775,6 +833,10 @@ public partial class GameRoot : Node3D
             }
             if (_drone.RthActive)
                 _hud.Toast("Возврат выполнен — дрон на площадке", new Color(0.4f, 0.95f, 0.5f));
+            // v0.93: учебный квест — финал после посадки (снимки уже засчитаны)
+            if (_hud.ActiveQuest is { Done: false, Failed: false } tq &&
+                tq.RequireLanding && tq.PhotosPhaseDone)
+                CompleteQuest(tq);
         }
     }
 
@@ -1594,8 +1656,9 @@ public partial class GameRoot : Node3D
             _autoTraceT = 0f;
             AutoTrace("тик");
         }
-        // Предохранитель: 420 с на весь сценарий
-        if (_autoTotal > 420f)
+        // Предохранитель: 420 с на весь сценарий (v0.93: GOR_AUTO_LIMIT —
+        // подъём для медленных CI-хостов, где боевой цикл не сходится в 420 с)
+        if (_autoTotal > EnvF("GOR_AUTO_LIMIT", 420f))
         {
             FinishAuto(1, "таймаут автотеста");
             return;
@@ -1825,6 +1888,17 @@ public partial class GameRoot : Node3D
                     _autoPhase = 32;
                     _autoTimer = 0f;
                     AutoTrace($"бомба сброшена по прицелу (точка в {dImp:F0} м от центра)");
+                }
+                // v0.93-фикс CI: если дрон дошёл до конца боевого захода, а прицел
+                // не лёг (окно ~1 кадр при 1 FPS llvmpipe), точка удержания
+                // подтягивается под прогноз падения — сходимость за 2-3 тика;
+                // раньше дрон вечно висел на runEnd, батарея садилась → таймаут
+                else if (new Vector2(_drone.State.Position.X - runEnd.X,
+                             _drone.State.Position.Z - runEnd.Z).Length() < 25f)
+                {
+                    var corr = new Vector3(impact.X - target.X, 0f, impact.Z - target.Z);
+                    if (corr.Length() > 60f) corr = corr.Normalized() * 60f;
+                    _drone.AutoTarget -= corr;
                 }
                 break;
             }

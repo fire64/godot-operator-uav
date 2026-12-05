@@ -30,10 +30,25 @@ public partial class Main : Node3D
     private static readonly bool GameMode = EnvS("GOR_GAME", "1") == "1";
     // Основной полигон разработки: Москва-Сити (небоскрёбы, building:part,
     // Москва-река, мосты/развязки, метро/МЦК, плотная городская застройка).
-    private readonly double _centerLat = EnvD("GOR_CENTER_LAT",
-        EnvS("GOR_GAME", "1") == "1" ? 51.9585 : 55.7490604);
-    private readonly double _centerLon = EnvD("GOR_CENTER_LON",
-        EnvS("GOR_GAME", "1") == "1" ? 85.9602 : 37.5393920);
+    // v0.93: в игре центр берётся из пресета локации профиля (меню ◀/▶);
+    // env GOR_CENTER_LAT/LON сохраняет приоритет (CI, разработка, регионы).
+    private static readonly LocationCatalog.Entry GameLocation = ResolveGameLocation();
+
+    private static LocationCatalog.Entry ResolveGameLocation()
+    {
+        string latEnv = System.Environment.GetEnvironmentVariable("GOR_CENTER_LAT");
+        string lonEnv = System.Environment.GetEnvironmentVariable("GOR_CENTER_LON");
+        if (latEnv != null && lonEnv != null &&
+            double.TryParse(latEnv, NumberStyles.Any, CultureInfo.InvariantCulture, out double la) &&
+            double.TryParse(lonEnv, NumberStyles.Any, CultureInfo.InvariantCulture, out double lo))
+            return new LocationCatalog.Entry("env", "env", la, lo);
+        if (EnvS("GOR_GAME", "1") != "1")
+            return new LocationCatalog.Entry("dev", "dev", 55.7490604, 37.5393920);
+        return LocationCatalog.Find(GameProfile.Load().LocationKey);
+    }
+
+    private readonly double _centerLat = EnvD("GOR_CENTER_LAT", GameLocation.Lat);
+    private readonly double _centerLon = EnvD("GOR_CENTER_LON", GameLocation.Lon);
     private readonly int _terrainZoom = EnvI("GOR_TERRAIN_ZOOM", 13);
     // Дефолт 0 = 1 z13-тайл (3.4 км, режим разработки); полный полигон
     // 10.1 км — GOR_TERRAIN_RADIUS=1 (Ф5.4).
@@ -767,7 +782,7 @@ public partial class Main : Node3D
                 _hint.Visible = false;
                 var gameRoot = new GameRoot(this, (FreeFlyCamera)_camera, path => CaptureTo(path),
                     SampleWorldGround, osm, grid, frame, extent,
-                    focusPoint, shotDir);
+                    focusPoint, shotDir, GameLocation.Key);
                 AddChild(gameRoot);
                 SetStatus("Игра «Оператор БПЛА»");
                 GD.Print($"[game] режим игры активен (GOR_GAME=1 по умолчанию): центр {_centerLat:F4},{_centerLon:F4}, " +
@@ -1814,8 +1829,15 @@ public partial class Main : Node3D
     }
 
     /// <summary>Живой HUD полёта: скорость, высота над рельефом, гео-координаты камеры.</summary>
+    private int _dbgTick;   // v0.93-диагностика: счётчик вызовов _Process
+
     public override void _Process(double delta)
     {
+        // v0.93: диагностика зависаний CI — каждые 300 тиков, только в CI-прогонах
+        _dbgTick++;
+        if (_dbgTick % 300 == 0 &&
+            System.Environment.GetEnvironmentVariable("GOR_GAME_AUTO") != null)
+            GD.Print($"[dbg-proc] Main._Process тик {_dbgTick}");
         if (!_fly || _gridRef == null || _camera == null || GetTree().Paused)
             return;
 

@@ -39,6 +39,10 @@ public sealed class Quest
     public float HoverSec;              // для delivery: время висения у точки
     public float PhotoMinAgl = 25f, PhotoMaxAgl = 170f;
 
+    // v0.93: курсы оператора — после снимков требуется посадка на площадке
+    public bool RequireLanding;
+    public bool PhotosPhaseDone;        // снимки засчитаны, ждём посадку
+
     /// <summary>Боевая часть миссии (strike/bombing/kamikaze); null — гражданская.</summary>
     public CombatSpec Combat;
 
@@ -59,7 +63,9 @@ public sealed class Quest
         switch (Type)
         {
             case "photo":
-                return $"Снимки: {PhotosTaken}/{Targets.Count}";
+                return RequireLanding && PhotosPhaseDone
+                    ? "Возврат на площадку и посадка (H)"
+                    : $"Снимки: {PhotosTaken}/{Targets.Count}";
             case "delivery":
                 return NextTarget == 0
                     ? $"Груз забран: {(HoverProgress > 0 ? $"{HoverProgress * 100f:F0}%" : "нет")}"
@@ -371,6 +377,77 @@ public static class QuestSystem
             }
         }
         return (null, null);
+    }
+
+    // ------------------------------------------------------------------
+    // Курсы оператора (v0.93): обучающая линейка для новых пилотов
+    // ------------------------------------------------------------------
+
+    /// <summary>Три учебных миссии для первой сессии (MissionsDone == 0):
+    /// 1 — съёмка и возврат, 2 — серия снимков и посадка, 3 — маршрут с грузом.
+    /// Механика обычная (photo/delivery — тот же код зачёта), но радиусы
+    /// щедрые, ветер слабый, описания объясняют управление. null — в мире
+    /// нет целей для обучения.</summary>
+    public static List<Quest> GenTrainingLineup(OsmData osm, OsmGeoFrame frame,
+        Func<float, float, float> ground, Vector3 home)
+    {
+        var pool = Merge(CollectNodeTargets(osm, frame, ground),
+                         CollectBuildingTargets(osm, frame, ground));
+        if (pool.Count < 2) return null;
+        // Уроки локальны: цели в порядке возрастания дальности от площадки
+        var near = new List<QuestTarget>(pool);
+        near.Sort((x, y) => x.WorldPos.DistanceTo(home)
+            .CompareTo(y.WorldPos.DistanceTo(home)));
+        if (near.Count > 6) near.RemoveRange(6, near.Count - 6);
+
+        var les1 = new Quest
+        {
+            Type = "photo",
+            Title = "Курсы оператора — Урок 1: съёмка и возврат",
+            Description = "W/S — газ, A/D — рыскание, стрелки — наклон, мышь — камера, " +
+                          "Q/E — подвес. Подлетите к «" + near[0].Name + "» и снимите (Space) " +
+                          "в радиусе 140 м (высота 25–170 м), затем вернитесь к площадке (H) " +
+                          "и приземлитесь.",
+            Targets = { near[0] },
+            Radius = 140f,
+            TimeLimitSec = 420f,
+            WindSpeed = 1.5f,
+            RequireLanding = true,
+            RewardMoney = 80f,
+            RewardXp = 30f,
+        };
+        var second = near.Count > 2 ? near[2] : near[0];
+        var les2 = new Quest
+        {
+            Type = "photo",
+            Title = "Курсы оператора — Урок 2: серия снимков и посадка",
+            Description = "Снимите два объекта: «" + near[1].Name + "» и «" + second.Name +
+                          "» (Space, радиус 110 м), порядок любой. После обоих снимков — " +
+                          "возврат на площадку (H) и посадка: батарея расходуется на весь маршрут.",
+            Targets = { near[1], second },
+            Radius = 110f,
+            TimeLimitSec = 480f,
+            WindSpeed = 2.5f,
+            RequireLanding = true,
+            RewardMoney = 120f,
+            RewardXp = 45f,
+        };
+        var les3 = new Quest
+        {
+            Type = "delivery",
+            Title = "Курсы оператора — Урок 3: маршрут и груз",
+            Description = $"Заберите груз над «{near[0].Name}» (висение ниже 6 м, 3 с) " +
+                          $"и доставьте к «{near[near.Count - 1].Name}». Следите за ветром " +
+                          "(стрелка в HUD) и батареей: перелёт с грузом тратит больше.",
+            Targets = { near[0], near[near.Count - 1] },
+            Radius = 45f,
+            TimeLimitSec = 420f,
+            WindSpeed = 2f,
+            HoverSec = 3f,
+            RewardMoney = 150f,
+            RewardXp = 50f,
+        };
+        return new List<Quest> { les1, les2, les3 };
     }
 
     private static Quest GenPhoto(List<QuestTarget> nodes, List<QuestTarget> builds,

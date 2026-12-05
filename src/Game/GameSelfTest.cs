@@ -425,6 +425,42 @@ public static class GameSelfTest
             Ok("квесты: изолированные цели не попадают в миссию", !isolatedPicked);
             Ok("квесты: путь фото-миссии ограничен (≤2.1 км)", !pathTooLong);
 
+            // v0.93: курсы оператора — обучающая линейка для первой сессии
+            var tr = QuestSystem.GenTrainingLineup(osm, frame, groundStub,
+                new Vector3(1507, 300, 1507));
+            Ok("курсы: линейка из 3 уроков", tr != null && tr.Count == 3);
+            Ok("курсы: состав photo/photo/delivery",
+                tr != null && tr[0].Type == "photo" && tr[1].Type == "photo" &&
+                tr[2].Type == "delivery");
+            Ok("курсы: уроки 1-2 требуют посадку, урок 3 — нет",
+                tr != null && tr[0].RequireLanding && tr[1].RequireLanding &&
+                !tr[2].RequireLanding);
+            Ok("курсы: щедрые радиусы и слабый ветер",
+                tr != null && tr[0].Radius >= 140f && tr[0].WindSpeed <= 3f &&
+                tr[2].Radius >= 45f && tr[2].HoverSec == 3f);
+            Ok("курсы: до снимков — обычный зачёт «Снимки»",
+                tr != null && tr[0].PhotosTaken == 0 && !tr[0].PhotosPhaseDone &&
+                tr[0].ProgressText().StartsWith("Снимки"));
+            Ok("курсы: титулы уроков единые",
+                tr != null && tr[0].Title.Contains("Урок 1") &&
+                tr[2].Title.Contains("Урок 3"));
+
+            // v0.93: каталог локаций + ключ в профиле
+            Ok("локации: три проверенных пресета", LocationCatalog.Presets.Count == 3);
+            Ok("локации: Онгудай по ключу (CI-координата)",
+                Math.Abs(LocationCatalog.Find("onguday").Lat - 50.7907) < 0.01 &&
+                Math.Abs(LocationCatalog.Find("onguday").Lon - 86.1442) < 0.01);
+            Ok("локации: неизвестный ключ → Горно-Алтайск",
+                LocationCatalog.Find("zzz").Key == "gorno-altaysk");
+            Ok("локации: перебор по кругу",
+                LocationCatalog.Next("sergiev-posad").Key == "gorno-altaysk" &&
+                LocationCatalog.Prev("gorno-altaysk").Key == "sergiev-posad");
+            Ok("профиль: дефолт локации — Горно-Алтайск",
+                new GameProfile().LocationKey == "gorno-altaysk");
+            Ok("профиль: LocationKey переживает JSON-круг",
+                GameProfile.FromJson(new GameProfile { LocationKey = "onguday" }
+                    .ToJson()).LocationKey == "onguday");
+
             var roads = QuestSystem.CollectRoads(osm, frame, 500f);
             check("квесты: дороги-маршруты найдены", roads.Count, 1, 0.1);
 

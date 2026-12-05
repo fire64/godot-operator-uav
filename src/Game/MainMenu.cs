@@ -22,7 +22,12 @@ public sealed partial class MainMenu : CanvasLayer
     private TextureRect _bg;
     private ColorRect _dim;
     private Label _title, _subtitle, _profileLine;
+    private Label _locLabel, _locHint;                  // v0.93: выбор локации
+    private string _selectedLocation = "gorno-altaysk";
     private Button _start, _hangar, _quit;
+
+    /// <summary>Выбранный в меню ключ локации (LocationCatalog.Presets).</summary>
+    public string SelectedLocation => _selectedLocation;
     private bool _firstStart = true;
 
     public MainMenu() => Layer = 40;
@@ -108,6 +113,26 @@ public sealed partial class MainMenu : CanvasLayer
         _profileLine.HorizontalAlignment = HorizontalAlignment.Center;
         box.AddChild(_profileLine);
 
+        // v0.93: выбор локации — ◀ / ▶ перебирают пресеты LocationCatalog.
+        // Применяется при «НАЧАТЬ ПОЛЁТ»: мир пересобирается на новом центре.
+        var locRow = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        box.AddChild(locRow);
+        var locPrev = new Button { Text = "◀", CustomMinimumSize = new Vector2(46f, 34f) };
+        locPrev.Pressed += OnLocPrev;
+        locRow.AddChild(locPrev);
+        _locLabel = MakeLabel("Локация: Горно-Алтайск", 15, new Color(0.85f, 0.95f, 1f));
+        _locLabel.CustomMinimumSize = new Vector2(280f, 34f);
+        _locLabel.HorizontalAlignment = HorizontalAlignment.Center;
+        _locLabel.VerticalAlignment = VerticalAlignment.Center;
+        locRow.AddChild(_locLabel);
+        var locNext = new Button { Text = "▶", CustomMinimumSize = new Vector2(46f, 34f) };
+        locNext.Pressed += OnLocNext;
+        locRow.AddChild(locNext);
+        _locHint = MakeLabel("выбранная локация применится при запуске полёта", 11,
+            new Color(0.55f, 0.65f, 0.78f, 0.85f));
+        _locHint.HorizontalAlignment = HorizontalAlignment.Center;
+        box.AddChild(_locHint);
+
         // Подсказка по управлению (низ экрана) и версия (левый низ)
         var hint = MakeLabel(
             "W/S — газ · A/D — рыскание · стрелки / IJKL — наклон · мышь — камера · " +
@@ -121,7 +146,7 @@ public sealed partial class MainMenu : CanvasLayer
         hint.HorizontalAlignment = HorizontalAlignment.Center;
         AddChild(hint);
 
-        var ver = MakeLabel("v0.88.0 · Godot 4.7 · данные OpenStreetMap (ODbL)", 11,
+        var ver = MakeLabel("v0.93.0 · Godot 4.7 · данные OpenStreetMap (ODbL)", 11,
             new Color(0.55f, 0.65f, 0.78f, 0.8f));
         ver.SetAnchorsPreset(Control.LayoutPreset.BottomLeft);
         ver.Position = new Vector2(14f, -26f);
@@ -146,6 +171,26 @@ public sealed partial class MainMenu : CanvasLayer
         QuitRequested?.Invoke();
     }
 
+    // v0.93: перебор пресетов локаций по кругу
+    private void OnLocPrev()
+    {
+        Audio?.UiClick();
+        _selectedLocation = LocationCatalog.Prev(_selectedLocation).Key;
+        UpdateLocationLabel();
+    }
+
+    private void OnLocNext()
+    {
+        Audio?.UiClick();
+        _selectedLocation = LocationCatalog.Next(_selectedLocation).Key;
+        UpdateLocationLabel();
+    }
+
+    private void UpdateLocationLabel()
+    {
+        _locLabel.Text = $"Локация: {LocationCatalog.Find(_selectedLocation).NameRu}";
+    }
+
     /// <summary>Открыть меню: first=true — старт игры («НАЧАТЬ ПОЛЁТ»),
     /// иначе пауза («ПРОДОЛЖИТЬ»). profile — строка профиля пилота.</summary>
     public void Open(bool first, GameProfile profile)
@@ -156,6 +201,9 @@ public sealed partial class MainMenu : CanvasLayer
         _profileLine.Text = profile == null ? "" :
             $"Пилот: уровень {profile.Level} · {profile.Money} ₽ · " +
             $"миссий {profile.MissionsDone} · фото {profile.PhotosTotal} · крашей {profile.Crashes}";
+        // v0.93: локация — из профиля (или дефолт для нового сейва)
+        _selectedLocation = profile?.LocationKey ?? "gorno-altaysk";
+        UpdateLocationLabel();
     }
 
     public void Close() => Visible = false;

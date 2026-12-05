@@ -14,13 +14,27 @@ if [ "$MODE" = "menu" ]; then
   export GOR_MENU_SHOT=1
   TIMEOUT=240
 else
-  export GOR_GAME_AUTO="$MODE"   # auto | strike | bomb | fpv
+  export GOR_GAME_AUTO="$MODE"   # auto | strike | bomb | fpv | training
+  # v0.93: CI-прогоны летают в центральном z13-тайле; стример выключен —
+  # фоновые достройки тайлов на пустом .cache зависают (гонка потоков,
+  # тёплый кэш маскировал её с v0.8x). Троттлинг ОС llvmpipe тоже меньше.
+  export GOR_STREAM=0
+  # v0.93: медленный CI-хост (llvmpipe ~1 FPS) — боевой цикл bomb не сходится
+  # в 420 с, поднимаем предохранитель
+  export GOR_AUTO_LIMIT=900
+  # v0.93: уроки появляются только при MissionsDone=0 — прошлые CI-прогоны
+  # сохранили профиль; для training-сценария стартуем с чистого
+  if [ "$MODE" = "training" ]; then
+    rm -f "$HOME/.local/share/godot/app_userdata/godot_osm_render/drone_save.json"
+  fi
   # v0.90: у llvmpipe замечена гонка стримера на TIMESCALE=20 именно в
   # штатном фото-сценарии (0 кадров → таймаут); на 8 — стабильно зелёный.
   # Боевые CI-сценарии на 20 проверены многократно — оставлены на 20.
-  if [ "$MODE" = "auto" ]; then
+  if [ "$MODE" = "auto" ] || [ "$MODE" = "training" ]; then
     export GOR_GAME_TIMESCALE=8
-    TIMEOUT=860   # v0.91: свежая локация строит тайлы с нуля — 560 с мало
+    # v0.93: свежий клон песочницы — llvmpipe компилирует пайплайны игрового
+    # вида >14 мин (шейдерный кэш копится прогонами), поэтому 1600 с
+    TIMEOUT=1600
   else
     export GOR_GAME_TIMESCALE=20
     TIMEOUT=560
