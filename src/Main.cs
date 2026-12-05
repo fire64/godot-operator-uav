@@ -36,6 +36,10 @@ public partial class Main : Node3D
 
     private static LocationCatalog.Entry ResolveGameLocation()
     {
+        // v0.93.2: GOR_LOCATION=<ключ LocationCatalog> — CI-выбор пресета
+        // локации без правки профиля (приоритет между координатами и профилем)
+        string locEnv = System.Environment.GetEnvironmentVariable("GOR_LOCATION");
+        if (locEnv.HasText()) return LocationCatalog.Find(locEnv);
         string latEnv = System.Environment.GetEnvironmentVariable("GOR_CENTER_LAT");
         string lonEnv = System.Environment.GetEnvironmentVariable("GOR_CENTER_LON");
         if (latEnv != null && lonEnv != null &&

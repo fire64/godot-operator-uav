@@ -832,20 +832,39 @@ public sealed partial class CombatDirector : Node3D
     public SupplyCache Supply;
     private MeshInstance3D _supplyMesh;
 
-    /// <summary>Развёртывание склада у пада: ящик в 120 м сбоку от площадки,
-    /// боеприпас — тип текущей боевой миссии, лимит пополнений 3.</summary>
+    /// <summary>Развёртывание склада: v0.93.2 — ящик НА МАРШРУТЕ (40% линии
+    /// пад→цель, боковой сдвиг 30-60 м) для бомбовых/корректировочных миссий —
+    /// дозаряд между заходами без полного возврата на базу; FPV-камикадзе и
+    /// ближние цели — у пада (120 м сбоку). Лимит 3 пополнения.</summary>
     public void SetupSupply(CombatSpec cs)
     {
         ClearSupply();
-        float ang = (float)(new Random().NextDouble() * Math.PI * 2);
-        var dir = new Vector3(MathF.Cos(ang), 0f, MathF.Sin(ang));
+        var rnd = new Random();
+        var toTgt = cs.TargetCenter - HomePad;
+        var flat = new Vector3(toTgt.X, 0f, toTgt.Z);
+        Vector3 basePos;
+        if (cs.AmmoId == AmmoCatalog.FpvFrame || flat.Length() < 400f)
+        {
+            // У пада: боковой сдвиг в случайную сторону
+            float ang = (float)(rnd.NextDouble() * Math.PI * 2);
+            basePos = HomePad + new Vector3(MathF.Cos(ang), 0f, MathF.Sin(ang)) *
+                SupplyCache.DistanceFromPad;
+        }
+        else
+        {
+            // На маршруте: 40% пути к цели + перпендикулярный сдвиг 30-60 м
+            var dir = flat.Normalized();
+            var perp = new Vector3(-dir.Z, 0f, dir.X);
+            float side = (rnd.Next(2) == 0 ? 1f : -1f) *
+                (30f + (float)rnd.NextDouble() * 30f);
+            basePos = HomePad + dir * (flat.Length() * 0.4f) + perp * side;
+        }
         Supply = new SupplyCache
         {
-            Pos = HomePad + dir * SupplyCache.DistanceFromPad,
+            Pos = new Vector3(basePos.X, HomePad.Y, basePos.Z),
             AmmoId = cs.AmmoId,
             RefillsLeft = SupplyCache.MaxRefills,
         };
-        Supply.Pos = new Vector3(Supply.Pos.X, HomePad.Y, Supply.Pos.Z);
         // Ящик: оливковый корпус с оранжевой маркировочной полосой
         _supplyMesh = new MeshInstance3D
         {
