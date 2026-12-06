@@ -1,29 +1,13 @@
 # notimplemented.txt — что рендер ещё не поддерживает
-# 2026-12-06 20:16 UTC
+# 2026-12-06 21:10 UTC
 
 ## Неизвестные значения: категория | значение | объектов | пример OSM
-amenity | pharmacy | 7 | node 439779827
-amenity | post_office | 5 | node 1988188035
-natural | spring | 4 | node 770320197
-amenity | school | 3 | node 962966896
-man_made | water_tap | 3 | node 8296408317
-amenity | driving_school | 2 | node 1327865033
-amenity | dentist | 2 | node 1971536115
-amenity | college | 2 | node 2665818445
-wall:colour | motley | 2 | 
-amenity | kindergarten | 1 | node 1971558536
-amenity | music_school | 1 | node 1988188030
-amenity | police | 1 | node 4898499821
-amenity | community_centre | 1 | node 4900048221
-amenity | university | 1 | node 6480351964
-amenity | townhall | 1 | node 14270950601
-historic | cannon | 1 | node 4912370422
-information | office | 1 | node 5064873660
-office | notary | 1 | node 11010591448
-traffic_calming | yes | 1 | node 4960429069
+amenity | post_office | 3 | node 4827051577
+noexit | yes | 2 | node 5222737418
+amenity | public_bath | 1 | node 4824174570
+amenity | vehicle_inspection | 1 | node 4825239879
+amenity | funeral_hall | 1 | node 14152800214
+amenity | dentist | 1 | node 14252492168
+amenity | townhall | 1 | node 14259044110
 
 ## Скипнутые объекты: причина [объект]
-полигон: незамкнутое кольцо (127 точек, кусков 1)
-полигон: незамкнутое кольцо (13 точек, кусков 1)
-полигон: незамкнутое кольцо (200 точек, кусков 4)
-полигон: незамкнутое кольцо (38 точек, кусков 1)
