@@ -18,6 +18,7 @@ public sealed class GameProfile
     public int MissionsDone { get; set; }
     public int PhotosTotal { get; set; }
     public int Crashes { get; set; }
+    public double DistanceKm { get; set; }      // v0.97: суммарный налёт (Steam ach_10km)
     public int BatteryTier { get; set; }      // 0..3 — ёмкость батареи
     public int MotorTier { get; set; }        // 0..3 — тяга/скорость
     public int CameraTier { get; set; }       // 0..3 — радиус засчитываемой съёмки
@@ -203,8 +204,11 @@ public sealed class GameProfile
         }
     }
 
+    // v0.97-фикс: раньше DefaultPath вкладывал drone_save.json внутрь
+    // drone_save.json (path существовал, но никогда не использовался; первым
+    // потребителем стал cloud-push Steam — CI поймал FileNotFoundException)
     public static string DefaultPath() =>
-        Path.Combine(ProjectSettingsUserDir(), "drone_save.json");
+        Path.Combine(UserDirResolver(), "drone_save.json");
 
     /// <summary>Каталог пользовательских данных Godot (user://) без Godot-вызовов
     /// в тестах: в рантайме — ProjectSettings.GlobalizePath("user://").</summary>

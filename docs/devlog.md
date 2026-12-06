@@ -2748,3 +2748,71 @@ Way 36128102 «Сушильная башня» (Лавра, 56.311358/38.132131)
   трёх локаций на живом токене (открыта), 17.3 открытые пункты
   (пешеход-коллизии, LOD зданий, issue Ф16.4, bad-case крыши —
   ждёт пользователя, замер GPU).
+
+## 2026-12-07 — v0.97.0 (Steam/Integration): ачивки, лидерборд,
+## облачные сохранения, Rich Presence — graceful degradation
+
+- Запрос пользователя: «интеграция со Steam — ачивки, инвентарь,
+  лидерборд, облачные сохранения и другое». Решение: сервис-слой
+  data-only + runtime-адаптер GodotSteam без compile-зависимости
+  (Engine.HasSingleton("Steam") в рантайме); без Steam-клиента/расширения
+  игра работает как раньше (CI/headless не тронуты), разблокировки
+  копятся в user://steam_state.json и доставляются при первом запуске
+  с бэкендом (offline-first).
+- src/Game/SteamService.cs (data-only): каталог 13 ачивок (RU-названия),
+  идемпотентный Achieve + offline-очередь + FlushPending, буфер
+  статистики + StoreStats, лидерборд mission_score (формула: фото 100,
+  квест 500, боевой kill 400, 1/100 м; провал −200, крушение −300,
+  кламп ≥ 0), Rich Presence-текст, CloudPush/CloudPull, StateJson/
+  LoadState (JSON roundtrip). Mock-бэкенд (GOR_STEAM_MOCK=1) пишет вызовы
+  в лог — CI-свидетельство.
+- src/Game/SteamGodotBridge.cs: defensive-адаптер GodotSteam 4.x
+  (snake_case: steamInit/set_achievement/set_stat_int/
+  upload_leaderboard_score/set_rich_presence/fileWrite/fileRead/
+  store_stats) — каждый вызов try/catch + [steam]-лог; имена правятся
+  в одном файле при смене версии расширения.
+- Хуки GameRoot: взлёт → ach_first_flight (старт сессии MissionScore),
+  фото → ach_first_photo, квест → first_quest/quest_10/first_combat/
+  kamikaze/level5/rich, провал → сессия, крушение → ach_first_crash,
+  RTH-посадка → ach_rth, 10 сбросов → ach_strikes_10, налёт ≥ 10 км →
+  ach_10km (новое поле GameProfile.DistanceKm, копится по трек-точкам),
+  реплей → ach_replay; посадка = SteamMissionEnd: сабмит очков,
+  статистика, steam_state.json, облачный пуш профиля. Presence —
+  в SyncHud с троттлингом 5 с.
+- Облачные сохранения: пуш профиля после квеста/посадки (drone_save.json
+  → Remote Storage "profile.json"); pull при старте, если локального
+  файла нет (первый запуск на новой машине); локальная копия всегда
+  не старее, ts-мерж UseCloudCopy — в data-only на будущее.
+- CI: run_game_xvfb.sh включает GOR_STEAM_MOCK=1.
+- БАГИ ЦИКЛА: (1) GameSave.DefaultPath вкладывал
+  drone_save.json/drone_save.json — метод существовал годами, но был
+  мёртв; первым потребителем стал cloud-push (CI → FileNotFoundException),
+  фикс + тест; (2) flaky-тест равных меток времени (UtcNow×2 — разные
+  тики — один DateTime); (3) FlushPending с ошибкой доставки оставлял
+  хвост без счётчика — переписан (delivered/rest).
+- Самотест 896/896 (+21 steam: каталог, идемпотентность, roundtrip,
+  offline-очередь+flush, очки/клампы, лидерборд, presence ×3, облако ×3,
+  статистика, выключенный сервис, DefaultPath).
+- Восстановление песочницы (пересборка вычистила каталог): репозиторий
+  клонирован из GitHub (f74ce56), .NET SDK 8.0.428 переустановлен
+  (analyzers потеряны), .godot/imported пересобран через
+  `--headless --import` (1020 ресурсов) — без него самотест Ф11.1 краснеет
+  (Error loading resource .tres); шаг добавлен в docs/recovery.md.
+- CI-свидетельства (авто-сценарий под Xvfb, все exit 0): первый прогон —
+  unlocks ach_first_flight/photo/quest/rth, очки миссии 712 (фото 2,
+  квесты 1, 1261 м), steam_state.json (unlocked 4, stats photos=2/
+  missions=1/distance=1316), cloud push краснел по багу DefaultPath;
+  прогон после фикса — очки 712 без дублей разблокировок
+  (идемпотентность на персистентном состоянии steam_state.json);
+  чистовой прогон — полный Steam-цикл: «облако: profile.json записан»
+  ×2 (после квеста и после посадки), очки миссии 626 (фото 1, квесты 1,
+  2607 м, крушения 0), повторных unlock-ов нет — состояние пережило
+  перезапуски.
+- ROADMAP: Ф18 «Steam-интеграция» открыта — 18.1 сервис-слой ✅,
+  18.2 живой контур (нужны GodotSteam GDExtension + App ID на
+  Steamworks-портале + прогон на пользовательской машине — в песочнице
+  Steam-клиента нет), 18.3 бэклог (Deck, DLC/Workshop, борды по
+  локациям/сезоны). Инвентарь из запроса: ачивки ✅, лидерборд ✅,
+  облако ✅, presence ✅, статистика ✅; инвентарь Steam — под «18.3»
+  (в игре уже есть собственный ангар/ OwnedItems — перенос на
+  Steam Inventory оставлен до решения о издании).

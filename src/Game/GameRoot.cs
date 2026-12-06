@@ -93,6 +93,13 @@ public partial class GameRoot : Node3D
     private double _hbNextWallMs;              // CI-сердцебиение: доказательство живых кадров
     private bool _concealed;                   // v0.91: дрон в дымовой завесе
     private bool _fpvInside;                   // v0.91: FPV внутри следа цели (пробитие)
+    // v0.97: Steam — ачивки/статистика/лидерборд/облако/presence.
+    // Graceful degradation: без GodotSteam — offline-first (очередь в
+    // steam_state.json), без GOR_STEAM_OFF=1 — полностью выключен.
+    private SteamService _steam;
+    private MissionScore _session;             // итоги полёта → очки лидерборда
+    private bool _steamWasLanded = true;       // переход «на земле → в воздухе»
+    private float _steamPresenceT;             // троттлинг Rich Presence (5 с)
 
     // Вид камеры
     public enum ViewMode { Fpv, Chase, GroundStation }
@@ -150,6 +157,10 @@ public partial class GameRoot : Node3D
 
     public override void _Ready()
     {
+        // v0.97: Steam до загрузки профиля — облако может поднять сейв
+        // на новой машине (без GodotSteam — offline-first, без него — off)
+        SteamInit();
+        SteamCloudPullProfile();
         _profile = GameProfile.Load();
         _config = DroneConfig.FromProfile(_profile);
         _collision = new WorldCollision(_osm, _frame, _ground);
@@ -645,6 +656,20 @@ public partial class GameRoot : Node3D
             _profile.ApplyReputation(2);
         }
         _profile.Save();
+        // v0.97: Steam — ачивки квеста/уровня/богатства, сессия, облако
+        _session.QuestsDone++;
+        if (q.IsCombat)
+        {
+            _session.CombatKills++;
+            _steam?.Achieve("ach_first_combat");
+        }
+        if (q.Type == "kamikaze") _steam?.Achieve("ach_kamikaze");
+        _steam?.Achieve("ach_first_quest");
+        if (_profile.MissionsDone >= 10) _steam?.Achieve("ach_quest_10");
+        if (_profile.Level >= 5) _steam?.Achieve("ach_level5");
+        if (_profile.Money >= 5000) _steam?.Achieve("ach_rich");
+        SaveSteamState();
+        SteamCloudPushProfile();
         _hud.Toast($"Квест выполнен! +{money:F0}₽ +{q.RewardXp:F0}XP" +
                    (repF > 1.01f ? " (бонус репутации)" : repF < 0.99f ? " (урезано за репутацию)" : ""),
             new Color(0.4f, 0.95f, 0.5f));
@@ -675,6 +700,7 @@ public partial class GameRoot : Node3D
         _combat?.Ew.Clear();
         _combat?.ClearSupply();     // v0.93.1: склад живёт только с миссией
         if (_kamikazeMode) ExitKamikaze();
+        _session.QuestsFailed++;   // v0.97: Steam-сессия
         _hud.RefreshBoard();
         if (_lineup.TrueForAll(x => x.Done || x.Failed))
             NewLineup(quiet: false);
@@ -730,6 +756,8 @@ public partial class GameRoot : Node3D
         }
         _profile.PhotosTotal++;
         _profile.Save();
+        _steam?.Achieve("ach_first_photo");   // v0.97
+        _session.Photos++;
 
         if (q is { Done: false, Failed: false } && hit != null)
         {
@@ -849,6 +877,9 @@ public partial class GameRoot : Node3D
         _profile.Crashes++;
         _profile.Money = Math.Max(0, _profile.Money - 100);
         _profile.Save();
+        _steam?.Achieve("ach_first_crash");   // v0.97
+        _session.Crashes++;
+        SaveSteamState();
         if (_hud.ActiveQuest is { Done: false, Failed: false } q)
             FailQuest(q, "крушение");
         _respawnTimer = 3.5f;
@@ -879,7 +910,10 @@ public partial class GameRoot : Node3D
                 _hud.Toast("Батарея заменена (100%)", new Color(0.4f, 0.95f, 0.5f));
             }
             if (_drone.RthActive)
+            {
                 _hud.Toast("Возврат выполнен — дрон на площадке", new Color(0.4f, 0.95f, 0.5f));
+                _steam?.Achieve("ach_rth");   // v0.97
+            }
             // v0.93: учебный квест — финал после посадки (снимки уже засчитаны)
             if (_hud.ActiveQuest is { Done: false, Failed: false } tq &&
                 tq.RequireLanding && tq.PhotosPhaseDone)
@@ -924,6 +958,7 @@ public partial class GameRoot : Node3D
             return;
         }
         StartReplay(pts, src);
+        _steam?.Achieve("ach_replay");   // v0.97
     }
 
     /// <summary>CI-режим: реплей GPX-файла; файл не читается / тркpt < 2 —
@@ -1023,6 +1058,110 @@ public partial class GameRoot : Node3D
     }
 
     // ------------------------------------------------------------------
+    // Steam (v0.97): ачивки, статистика, лидерборд, облако, presence
+    // ------------------------------------------------------------------
+
+    /// <summary>Выбор бэкенда: GOR_STEAM_OFF=1 — полностью выключен;
+    /// GOR_STEAM_MOCK=1 — mock для CI (вызовы в лог — доказательство);
+    /// иначе GodotSteam-синглтон (без расширения — offline-first).
+    /// Состояние ачивок — user://steam_state.json (рядом с профилем).</summary>
+    private void SteamInit()
+    {
+        Action<string> log = s => GD.Print(s);
+        if (System.Environment.GetEnvironmentVariable("GOR_STEAM_OFF") == "1")
+        {
+            GD.Print("[steam] выключен (GOR_STEAM_OFF=1)");
+            return;
+        }
+        ISteamBackend backend = System.Environment.GetEnvironmentVariable("GOR_STEAM_MOCK") == "1"
+            ? new SteamMockBackend()
+            : SteamGodotBridge.TryCreate(log);
+        _steam = new SteamService(backend, log);
+        try
+        {
+            string statePath = Path.Combine(GameProfile.UserDirResolver(),
+                SteamService.StateFileName);
+            if (File.Exists(statePath))
+                _steam.LoadState(File.ReadAllText(statePath));
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[steam] state не прочитан: {ex.Message}");
+        }
+        _steam.FlushPending();   // доставка offline-очереди прошлого запуска
+        SaveSteamState();
+    }
+
+    /// <summary>steam_state.json: разблокировки + очередь + статистика.</summary>
+    private void SaveSteamState()
+    {
+        if (_steam == null) return;
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(GameProfile.UserDirResolver(), SteamService.StateFileName),
+                _steam.StateJson());
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[steam] state не сохранён: {ex.Message}");
+        }
+    }
+
+    /// <summary>Облако → локальный профиль (первый запуск на новой машине:
+    /// локального файла нет). Локальная копия всегда не старее — пуш после
+    /// каждого Save; ts-мерж (UseCloudCopy) — в data-only, на будущее.</summary>
+    private void SteamCloudPullProfile()
+    {
+        if (_steam == null) return;
+        try
+        {
+            byte[] cloud = _steam.CloudPull(SteamService.ProfileCloudName);
+            if (cloud == null || cloud.Length == 0) return;
+            string local = GameProfile.DefaultPath();
+            if (File.Exists(local)) return;
+            File.WriteAllBytes(local, cloud);
+            GD.Print("[steam] профиль восстановлен из облака (Steam Cloud)");
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[steam] cloud pull: {ex.Message}");
+        }
+    }
+
+    /// <summary>Локальный профиль → облако (после важных событий: квест,
+    /// посадка, покупка в ангаре).</summary>
+    private void SteamCloudPushProfile()
+    {
+        if (_steam == null) return;
+        try
+        {
+            _steam.CloudPush(SteamService.ProfileCloudName,
+                File.ReadAllBytes(GameProfile.DefaultPath()));
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[steam] cloud push: {ex.Message}");
+        }
+    }
+
+    /// <summary>Конец полётной сессии (посадка): сабмит очков лидерборда,
+    /// статистика Steam, сохранение состояния ачивок и облака профиля.</summary>
+    private void SteamMissionEnd()
+    {
+        if (_steam == null) return;
+        _steam.SubmitMissionScore(_session);
+        _steam.SetStat("photos_total", _profile.PhotosTotal);
+        _steam.SetStat("missions_done", _profile.MissionsDone);
+        _steam.SetStat("crashes_total", _profile.Crashes);
+        _steam.SetStat("strikes_total", _profile.StrikesTotal);
+        _steam.SetStat("distance_m", (int)(_profile.DistanceKm * 1000.0));
+        _steam.StoreStats();
+        SaveSteamState();
+        SteamCloudPushProfile();
+    }
+
+    // ------------------------------------------------------------------
     // Боевые действия (v0.89)
     // ------------------------------------------------------------------
 
@@ -1070,6 +1209,7 @@ public partial class GameRoot : Node3D
             _profile.ConsumeAmmo(cs.AmmoId);
             _profile.StrikesTotal++;
             _profile.Save();
+            if (_profile.StrikesTotal >= 10) _steam?.Achieve("ach_strikes_10");   // v0.97
             _combat.DropBomb(_drone.State.Position, BombVelocity(),
                 cs.AmmoId, cs.TargetWays[Math.Min(cs.DestroyedTargets, cs.TargetWays.Count - 1)],
                 q.Night);
@@ -1090,6 +1230,7 @@ public partial class GameRoot : Node3D
             _profile.ConsumeAmmo(_ammoSel);
             _profile.StrikesTotal++;
             _profile.Save();
+            if (_profile.StrikesTotal >= 10) _steam?.Achieve("ach_strikes_10");   // v0.97
             _combat.DropBomb(_drone.State.Position, BombVelocity(), _ammoSel, 0, false);
             _hud.Toast($"Свободный сброс: {AmmoCatalog.NameOf(_ammoSel)} — ROE учитывается!",
                 GameHudColorWarn());
@@ -1472,6 +1613,12 @@ public partial class GameRoot : Node3D
         // на земле не пишем; посадку закрывает OnLanded
         if (!_drone.Landed)
         {
+            if (_steamWasLanded)   // v0.97: взлёт — новая сессия для Steam
+            {
+                _session = new MissionScore();
+                _steam?.Achieve("ach_first_flight");
+            }
+            _steamWasLanded = false;
             // новый трек на каждый полёт-цикл (посадка закрывает предыдущий)
             if (_track == null || _track.Closed)
             {
@@ -1487,8 +1634,21 @@ public partial class GameRoot : Node3D
                 var (tLat, tLon) = _main.WorldToLatLon(dp2);
                 _track.Add(tLat, tLon, dp2.Y);
                 _trackWorld.Add(dp2);
+                // v0.97: налёт сессии/профиля — очки лидерборда и ach_10km
+                float seg = _trackWorld.Count >= 2
+                    ? new Vector2(dp2.X - _trackWorld[^2].X,
+                                  dp2.Z - _trackWorld[^2].Z).Length()
+                    : 0f;
+                _session.DistanceM += (int)seg;
+                _profile.DistanceKm += seg / 1000.0;
+                if (_profile.DistanceKm >= 10.0) _steam?.Achieve("ach_10km");
                 _hud.SetTrack(_trackWorld);   // v0.95: след на радаре
             }
+        }
+        else if (!_steamWasLanded)
+        {
+            _steamWasLanded = true;
+            SteamMissionEnd();   // v0.97: посадка = конец сессии
         }
 
         // --- Возрождение после крушения ---
@@ -1928,6 +2088,20 @@ public partial class GameRoot : Node3D
         _hud.LastInput = _drone.LastInput;
         _hud.CompassText = FlightSearch.FormatCompass(
             new Vector3(-MathF.Sin(_drone.State.Yaw), 0f, -MathF.Cos(_drone.State.Yaw)));
+
+        // v0.97: Rich Presence — статус для списка друзей Steam (троттлинг 5 с)
+        _steamPresenceT -= 1f;
+        if (_steam != null && _steamPresenceT <= 0f)
+        {
+            _steamPresenceT = 5f;
+            var hp = _drone.HomePos;
+            var sp = _drone.State.Position;
+            int dh = (int)new Vector2(sp.X - hp.X, sp.Z - hp.Z).Length();
+            _steam.SetPresence(SteamScoring.PresenceText(
+                _drone.Landed, _drone.RthActive,
+                _hud.ActiveQuest is { Done: false, Failed: false } aq ? aq.Title : null,
+                dh, null));
+        }
     }
 
     // ------------------------------------------------------------------

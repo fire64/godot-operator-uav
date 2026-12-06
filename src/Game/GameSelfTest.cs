@@ -1282,6 +1282,131 @@ public static class GameSelfTest
             Ok("реплей: roundtrip LatLonToWorld↔WorldToLatLon (4 города)", rtOk);
         }
 
+        // ------------------------------------------------------------------
+        // 19. Steam-интеграция (v0.97): каталог, ачивки, очередь, счёт,
+        //     presence, облако, mock-бэкенд — всё data-only
+        // ------------------------------------------------------------------
+        {
+            // Каталог: уникальные id, непустые RU-названия
+            var ids = new HashSet<string>();
+            bool catalogOk = true;
+            foreach (var d in AchievementCatalog.All)
+                if (!ids.Add(d.Id) ||
+                    string.IsNullOrWhiteSpace(d.NameRu) ||
+                    string.IsNullOrWhiteSpace(d.HintRu))
+                    catalogOk = false;
+            Ok("steam: каталог — 13 уникальных id с RU-названиями",
+                catalogOk && AchievementCatalog.All.Length == 13);
+
+            // Идемпотентность: первая разблокировка true, повтор false
+            var mock = new SteamMockBackend();
+            var svc = new SteamService(mock, s => { });
+            Ok("steam: Achieve первый раз true, повтор false",
+                svc.Achieve("ach_first_flight") && !svc.Achieve("ach_first_flight"));
+            Ok("steam: неизвестный id отвергнут",
+                !svc.Achieve("ach_нет_такого") && svc.UnlockedCount == 1);
+            Ok("steam: mock получил ровно один unlock",
+                mock.Calls.Count == 1 && mock.Calls[0] == "unlock:ach_first_flight");
+
+            // Персистентное состояние: roundtrip JSON
+            svc.Achieve("ach_first_photo");
+            var svc2 = new SteamService(new SteamMockBackend(), s => { });
+            svc2.LoadState(svc.StateJson());
+            Ok("steam: StateJson → LoadState восстановил обе ачивки",
+                svc2.IsUnlocked("ach_first_flight") && svc2.IsUnlocked("ach_first_photo"));
+
+            // Offline-очередь: без бэкенда копится, Flush доставляет
+            var offline = new SteamService(null, s => { });
+            Ok("steam: offline-разблокировки копятся (3 шт)",
+                offline.Achieve("ach_first_flight") &&
+                offline.Achieve("ach_replay") && offline.Achieve("ach_10km") &&
+                offline.PendingCount == 3);
+            var late = new SteamMockBackend();
+            var lateSvc = new SteamService(late, s => { });
+            lateSvc.LoadState(offline.StateJson());
+            int flushed = lateSvc.FlushPending();
+            Ok("steam: flush доставил очередь в mock",
+                flushed == 3 && late.Achievements.Count == 3 &&
+                late.Achievements.Contains("ach_replay"));
+
+            // Очки миссии: детерминированная формула и кламп >= 0
+            var good = new MissionScore
+            {
+                Photos = 2, QuestsDone = 1, DistanceM = 800,
+            };   // 200 + 500 + 8 = 708
+            Ok("steam: очки миссии 2ф+1к+800м = 708",
+                SteamScoring.MissionPoints(good) == 708);
+            var bad = new MissionScore { QuestsFailed = 3, Crashes = 2 };   // −1200 → 0
+            Ok("steam: негативная сессия клампится в 0",
+                SteamScoring.MissionPoints(bad) == 0);
+            Ok("steam: пустая сессия не сабмитится",
+                new SteamService(new SteamMockBackend(), s => { })
+                    .SubmitMissionScore(new MissionScore()) == 0);
+            var mk = new SteamMockBackend();
+            new SteamService(mk, s => { }).SubmitMissionScore(good);
+            Ok("steam: сабмит попал в лидерборд",
+                mk.Leaderboards["mission_score"] == 708 && mk.Calls[0].StartsWith("score:"));
+
+            // Rich Presence: квест/RTH/посадка
+            Ok("steam: presence квеста содержит название и дистанцию",
+                SteamScoring.PresenceText(false, false, "Найти объект", 1230, null)
+                    .Contains("Квест: Найти объект") &&
+                SteamScoring.PresenceText(false, false, "Найти объект", 1230, null)
+                    .Contains("1230 м"));
+            Ok("steam: presence RTH приоритетнее квеста",
+                SteamScoring.PresenceText(false, true, "Найти объект", 0, null)
+                    .Contains("Возврат на базу"));
+            Ok("steam: presence на земле — площадка",
+                SteamScoring.PresenceText(true, false, null, 0, null) == "На площадке (меню/ангар)");
+
+            // Облако: побеждает более свежая копия; при равенстве — локальная
+            Ok("steam: облако свежее локального → применяем",
+                SteamScoring.UseCloudCopy(
+                    DateTime.UtcNow.AddMinutes(-5), DateTime.UtcNow));
+            Ok("steam: облако старее локального → оставляем локальную",
+                !SteamScoring.UseCloudCopy(
+                    DateTime.UtcNow, DateTime.UtcNow.AddHours(-1)));
+            DateTime eqTs = DateTime.UtcNow;   // один тик — иначе UtcNow×2 flaky
+            Ok("steam: равные метки → локальная",
+                !SteamScoring.UseCloudCopy(eqTs, eqTs));
+
+            // Статистика: буфер + StoreStats
+            var ms = new SteamMockBackend();
+            var statSvc = new SteamService(ms, s => { });
+            statSvc.SetStat("photos_total", 3);
+            statSvc.SetStat("distance_m", 12345);
+            statSvc.StoreStats();
+            statSvc.StoreStats();   // второй вызов — no-op (буфер чист)
+            Ok("steam: SetStat доставлен, store_stats один раз",
+                ms.Calls.Contains("stat:photos_total=3") &&
+                ms.Calls.Contains("stat:distance_m=12345") &&
+                ms.Calls.Count(c => c == "store_stats") == 1);
+
+            // Облако в mock: файл попал в хранилище, вызов записан
+            Ok("steam: cloud push в mock доставлен",
+                statSvc.CloudPush("profile.json",
+                    System.Text.Encoding.UTF8.GetBytes("{}")) &&
+                ms.Cloud.ContainsKey("profile.json") &&
+                ms.Calls.Exists(c => c.StartsWith("cloud_write:profile.json")));
+
+            // Выключенный сервис: null-бэкенд не бросает исключений
+            var off = new SteamService(null, s => { });
+            off.SetStat("x", 1);
+            off.SetPresence("проверка");
+            off.StoreStats();
+            off.SubmitMissionScore(good);
+            Ok("steam: выключенный сервис безопасен",
+                off.CloudPush("f", new byte[] { 1 }) == false &&
+                off.CloudPull("f") == null);
+
+            // DefaultPath без двойного вложения (v0.97-фикс: cloud-push поймал)
+            string dp = GameProfile.DefaultPath();
+            Ok("steam: DefaultPath = user://drone_save.json (без вложения)",
+                dp == System.IO.Path.Combine(GameProfile.UserDirResolver(), "drone_save.json") &&
+                !dp.Contains("drone_save.json" + System.IO.Path.DirectorySeparatorChar +
+                             "drone_save.json"));
+        }
+
         return 0;   // счёт ведёт делегат Check в Main.RunSelfTest
     }
 

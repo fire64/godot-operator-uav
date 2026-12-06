@@ -44,6 +44,12 @@
 
 4. **Сборка**: `cd /home/z/my-project/godot_osm_render && $DOTNET_ROOT/dotnet build`
 
+4a. **Импорт ресурсов Godot** (2026-12-06: свежий клон/чистка `.godot` ломает
+   загрузку .tres-материалов — `Error loading resource`, самотест Ф11.1 краснеет;
+   `.godot/imported` не переносится git'ом): `GOR_FLY=0 GOR_GAME=0 "$GODOT_BIN"
+   --headless --path . --import` — пересобирает `.godot/imported` (~1020
+   ресурсов, ~1-2 мин). Повторять после добавления новых текстур.
+
 5. **Прогон этапа 1 со скриншотами**: `bash /home/z/my-project/scripts/run_stage1.sh`
 
 6. **Проверка скриншотов на «пустоту»**: `python3 /home/z/my-project/scripts/verify_shots.py godot_osm_render/screenshots/stage1_pose*.png`

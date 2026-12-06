@@ -7,6 +7,7 @@ source /home/z/my-project/scripts/env.sh
 export LIBGL_ALWAYS_SOFTWARE=1
 export GALLIUM_DRIVER=llvmpipe
 export GOR_FLY=1   # игра требует _fly=true (GOR_GAME=1 по умолчанию)
+export GOR_STEAM_MOCK=1   # v0.97: mock-бэкенд Steam — [steam] вызовы в лог CI
 
 MODE=${1:-auto}
 LOG="/home/z/my-project/scripts/game_xvfb_$MODE.log"
