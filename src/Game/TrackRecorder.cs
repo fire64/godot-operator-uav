@@ -49,6 +49,14 @@ public sealed class TrackRecorder
         Closed = true;
     }
 
+    /// <summary>Копия (lat, lon) точек для отрисовки следа на мини-карте (v0.95).</summary>
+    public List<(double Lat, double Lon)> PointsSnapshot()
+    {
+        var list = new List<(double, double)>(_pts.Count);
+        foreach (var p in _pts) list.Add((p.Lat, p.Lon));
+        return list;
+    }
+
     /// <summary>GPX 1.1: trk/trkseg/trkpt с ele (метры) и time (ISO-8601 UTC).</summary>
     public string ToGpx(string name)
     {

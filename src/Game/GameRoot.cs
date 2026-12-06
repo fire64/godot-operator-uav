@@ -79,6 +79,7 @@ public partial class GameRoot : Node3D
     private float _supplyCdT;                    // v0.93.1: кулдаун пополнения склада
     private TrackRecorder _track;                // v0.94: GPX-трек полёта
     private double _trackT;                      // накопитель интервала записи (1 с)
+    private readonly List<Vector3> _trackWorld = new();  // v0.95: след для радара
     private bool _ghostOn;                     // стены цели «призрачны» у входа
     private int _kamikazeAttempts;             // лимит рам в CI-сценарии
     private int _bombAttempts;
@@ -1261,6 +1262,7 @@ public partial class GameRoot : Node3D
             {
                 _track = new TrackRecorder();
                 _trackT = 0.0;
+                _trackWorld.Clear();   // v0.95: след нового полёта с чистого листа
             }
             _trackT += dt;
             if (_trackT >= 1.0 && !_track.Closed)
@@ -1269,6 +1271,8 @@ public partial class GameRoot : Node3D
                 var dp2 = _drone.State.Position;
                 var (tLat, tLon) = _main.WorldToLatLon(dp2);
                 _track.Add(tLat, tLon, dp2.Y);
+                _trackWorld.Add(dp2);
+                _hud.SetTrack(_trackWorld);   // v0.95: след на радаре
             }
         }
 

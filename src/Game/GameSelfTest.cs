@@ -527,6 +527,11 @@ public static class GameSelfTest
                 Ok("gpx: файл сохранён и не пуст",
                     System.IO.File.Exists(path) &&
                     new System.IO.FileInfo(path).Length > 200);
+                var snap = trec.PointsSnapshot();
+                Ok("gpx: PointsSnapshot — 4 точки, первая и финальная совпадают",
+                    snap.Count == 4 &&
+                    Math.Abs(snap[0].Lat - 50.7907) < 1e-6 &&
+                    Math.Abs(snap[3].Lon - 86.1580) < 1e-6);
             }
 
             // v0.93.2: геометрия окна сброса — валидация аналитики фазы 31.

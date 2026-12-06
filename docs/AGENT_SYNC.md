@@ -63,6 +63,13 @@
 
 ## Журнал
 
+### 2026-12-06 — GLM-5.3-Flash — v0.95.0 (Radar/Track): след полёта на радаре ✅
+
+- След GPX-трека на игровом радаре: TrackWorld (мировые точки 1/с), DrawLine-сегменты с разрывом вне радиуса; TrackRecorder.PointsSnapshot; самотест 861/861 (+1).
+- БАГ Godot: DrawPolyline(antialiased=true) на llvmpipe/gl_compatibility МОЛЧА роняет _Draw (радар исчезает без ERROR) — правило: DrawLine по сегментам; см. devlog.
+- Репутация уже зрелая (ReputationFactor 0.8-1.2 на награды, GameSave.cs) — расширение не потребовалось.
+- Песочница: пересборка вычистила tools/+secrets/ — восстановлено через scripts/restore_tools.sh (SDK 8.0.428 обязателен, runtime 8.0.34; DOTNET_ROLL_FORWARD=LatestMinor в env.sh); CI СП идёт БЕЗ Mapbox-токена из tile_cache (Overpass-регион+terrain+satellite СП) — «Поиск объекта» ВЫПОЛНЕН exit 0; Mapbox- и GitHub-токены ПОТЕРЯНЫ → push v0.95.0 отложен до нового secrets/gh_token.
+
 ### 2026-12-05 — GLM-5.3-Flash — v0.94.0 (Combat/Track/CI): два склада + GPX-трек ✅
 
 - Склады: bombing/strike — ДВА ящика (40%/70% линии пад→цель, разные стороны, сдвиг 30-60 м), FPV/ближние — у пада; Supplies-список, пополнение перебором, убираются когда все пусты; RouteSupplyPositions(pad,tgt,seed) — статический, покрыт самотестом; фикс полосы ящика (1.65→1.05 м).

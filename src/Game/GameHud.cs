@@ -412,6 +412,10 @@ public partial class GameHud : CanvasLayer
     // События
     // ------------------------------------------------------------------
 
+    /// <summary>След полёта на радаре (v0.95): список мировых точек трека,
+    /// обновляется раз в секунду из GPX-записи GameRoot.</summary>
+    public void SetTrack(List<Vector3> pts) => _radar.TrackWorld = pts;
+
     public void Toast(string text, Color? color = null)
     {
         var l = MakeLabel(text, 14, color ?? Colors.White);
@@ -591,6 +595,7 @@ public partial class RadarIndicator : Control
     public Vector3 HomePos;
     public Quest Quest;
     public List<Quest> Lineup;
+    public List<Vector3> TrackWorld;   // v0.95: след полёта (мировые точки, 1/с)
     private const float R = 95f;
     private const float RangeM = 1600f;
 
@@ -648,5 +653,27 @@ public partial class RadarIndicator : Control
         {
             c + fwd * 9f, c + fwd * -5f + left * 6f, c + fwd * -5f - left * 6f,
         }, new Color(0.4f, 0.9f, 1f));
+
+        // v0.95: след полёта — отрезки внутри радиуса радара (Control без
+        // клипа: точки вне радиуса разрывают линию; сегмент ≤16 м при
+        // скорости 16 м/с — разрывы редки). DrawLine вместо DrawPolyline —
+        // polyline с antialiasing на gl_compatibility молча роняет _Draw.
+        if (TrackWorld is { Count: > 1 })
+        {
+            var traceCol = new Color(0.4f, 0.9f, 1f, 0.45f);
+            Vector2? prev = null;
+            foreach (var w in TrackWorld)
+            {
+                var p = Map(w);
+                if ((p - c).Length() <= R + 8f)
+                {
+                    if (prev.HasValue)
+                        DrawLine(prev.Value, p, traceCol, 1.5f, true);
+                    prev = p;
+                }
+                else
+                    prev = null;
+            }
+        }
     }
 }

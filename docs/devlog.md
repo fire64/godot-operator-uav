@@ -2660,3 +2660,26 @@ Way 36128102 «Сушильная башня» (Лавра, 56.311358/38.132131)
 - Итоговая CI-матрица v0.94: auto ✓ (ГА) onguday ✓ sergiev-posad ✓
   bomb ✓ (2 склада на маршруте: 1182,1756 / 1054,2057; два сброса 7/8 м;
   GPX 106 точек) training ✓ selftest 860/860.
+
+## 2026-12-06 — v0.95.0 (Radar/Track): след полёта на радаре
+
+- След GPX-трека на игровом радаре: RadarIndicator.TrackWorld (мировые
+  точки, 1/с из GPX-записи GameRoot), отрезки DrawLine внутри радиуса,
+  точки вне радиуса разрывают линию (Control без ClipContents — у радара
+  нулевой Size, клип вырезал бы всё). TrackRecorder.PointsSnapshot —
+  копия (lat, lon) для внешних потребителей.
+- БАГ Godot/gl_compatibility: DrawPolyline с antialiased=true на
+  llvmpipe МОЛЧА роняет _Draw (без ERROR в логе — радар просто исчезает
+  целиком; diagnóstico отключением блока). Правило проекта: для линий в
+  Control-рисовании использовать DrawLine по сегментам; DrawPolyline —
+  только с width=-1/antialiased=false и при проверенном рендере.
+- Репутационная экономика: расширение НЕ потребовалось —
+  GameProfile.Reputation (0-100) уже даёт множитель наград
+  ReputationFactor 0.8-1.2 и применяется в квестах/вердиктах (v0.92).
+- CI: СП из кэша ЗЕЛЁНЫЙ БЕЗ Mapbox-токена (Overpass-регион + terrain +
+  satellite 4×4 z15 СП в tile_cache) — «Аэрофотосъёмка объектов» ВЫПОЛНЕН,
+  GPX 211 точек, след на радаре подтверждён кадром FPV.
+- Восстановление песочницы (пересборка вычистила tools/ и secrets/):
+  scripts/restore_tools.sh (SDK 8.0.428 + Godot 4.7.2 mono), env.sh
+  пересоздан (+DOTNET_ROLL_FORWARD=LatestMinor), Mapbox-токен ПОТЕРЯН —
+  CI-прогоны только из tile_cache; GitHub-токен ПОТЕРЯН — push отложен.
