@@ -7728,4 +7728,21 @@ public partial class Main : Node3D
         double lat = _northRef - p.Z / _extentRef * (_northRef - _southRef);
         return (lat, lon);
     }
+
+    /// <summary>(lat, lon) → мир — обратная к WorldToLatLon (v0.96: реплей
+    /// GPX-трека в текущем мире). Симметрична ей: стример — точный Web
+    /// Mercator, фолбэк — линейная интерполяция по bbox-референсам.</summary>
+    public Godot.Vector3 LatLonToWorld(double lat, double lon)
+    {
+        if (_streamer != null)
+        {
+            var (x, z) = RegionStreamPlanner.LatLonToWorld(
+                lat, lon, _streamer.OriginTx, _streamer.OriginTy,
+                _streamer.Zoom, _streamer.TileMeters);
+            return new Godot.Vector3(x, 0f, z);
+        }
+        float xB = (float)((lon - _westRef) / (_eastRef - _westRef) * _extentRef);
+        float zB = (float)((_northRef - lat) / (_northRef - _southRef) * _extentRef);
+        return new Godot.Vector3(xB, 0f, zB);
+    }
 }

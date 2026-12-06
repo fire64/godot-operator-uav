@@ -57,6 +57,22 @@ public static class RegionStreamPlanner
         return (lat, lon);
     }
 
+    /// <summary>Точный прямой Web Mercator: (lat, lon) → мировые координаты
+    /// (v0.96: реплей GPX-трека в текущем мире). Обратна WorldToLatLon.</summary>
+    public static (float x, float z) LatLonToWorld(
+        double lat, double lon, int originTx, int originTy,
+        int zoom, float tileMeters)
+    {
+        double n = Math.Pow(2.0, zoom);
+        double fx = (lon + 180.0) / 360.0 * n;
+        double latRad = Math.Clamp(lat, -85.05112878, 85.05112878) * Math.PI / 180.0;
+        // /2 — обязательна: ty = n·(1−ln(tan φ+sec φ)/π)/2 (Web Mercator);
+        // без неё мир уезжает на ~100° широты (поймал самотест roundtrip'а)
+        double fy = n * (1.0 - Math.Log(Math.Tan(latRad) + 1.0 / Math.Cos(latRad)) / Math.PI) / 2.0;
+        return ((float)((fx - originTx) * tileMeters),
+                (float)((fy - originTy) * tileMeters));
+    }
+
     /// <summary>
     /// Возвращает упорядоченный по приоритету (ближайшие первыми) список тайлов,
     /// которые должны быть загружены с полным OSM для текущей позиции камеры.

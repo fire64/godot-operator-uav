@@ -57,6 +57,16 @@ public sealed class TrackRecorder
         return list;
     }
 
+    /// <summary>Полная копия точек с временем записи (v0.96: реплей текущего
+    /// полёта до текущего момента — P до посадки).</summary>
+    public List<TrackReplayer.Pt> FullSnapshot()
+    {
+        var list = new List<TrackReplayer.Pt>(_pts.Count);
+        foreach (var p in _pts)
+            list.Add(new TrackReplayer.Pt { TSec = p.TSec, Lat = p.Lat, Lon = p.Lon, AltM = p.AltM });
+        return list;
+    }
+
     /// <summary>GPX 1.1: trk/trkseg/trkpt с ele (метры) и time (ISO-8601 UTC).</summary>
     public string ToGpx(string name)
     {

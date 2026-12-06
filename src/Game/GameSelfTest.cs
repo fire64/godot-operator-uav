@@ -1200,6 +1200,88 @@ public static class GameSelfTest
             Ok("внешний взрыв: не помечен как внутренний", !resOut.InsideHit);
         }
 
+        // ------------------------------------------------------------------
+        // 18. Реплей GPX-трека (v0.96): парсер, Catmull-Rom плеер, roundtrip
+        // ------------------------------------------------------------------
+        {
+            const string gpx = "<gpx version=\"1.1\"><trk><name>t</name><trkseg>" +
+                "<trkpt lat=\"52.490000\" lon=\"82.770000\"><ele>205.0</ele><time>2026-12-06T21:12:33Z</time></trkpt>" +
+                "<trkpt lat=\"52.491000\" lon=\"82.770000\"><ele>206.0</ele><time>2026-12-06T21:12:34Z</time></trkpt>" +
+                "<trkpt lat=\"52.491000\" lon=\"82.771000\"><ele>207.0</ele><time>2026-12-06T21:12:35Z</time></trkpt>" +
+                "</trkseg></trk></gpx>";
+            Ok("реплей: GPX-парсер — 3 trkpt",
+                TrackReplayer.TryParseGpx(gpx, out var rp) && rp.Count == 3);
+            Ok("реплей: время от первой точки (0/1/2 с)",
+                rp[0].TSec == 0 && rp[1].TSec == 1 && rp[2].TSec == 2);
+            Ok("реплей: ele прочитан (205..207)",
+                rp[0].AltM == 205f && rp[2].AltM == 207f);
+            Ok("реплей: мусор не парсится", !TrackReplayer.TryParseGpx("<gpx></gpx>", out _));
+
+            var world = new List<TrackReplayPlayer.Wpt>
+            {
+                new() { T = 0, X = 0f, Y = 100f, Z = 0f },
+                new() { T = 1, X = 10f, Y = 100f, Z = 0f },
+                new() { T = 2, X = 10f, Y = 100f, Z = 10f },
+            };
+            var pl = new TrackReplayPlayer(world);
+            Ok("реплей: TotalSec = 2 с", Math.Abs(pl.TotalSec - 2.0) < 1e-9);
+            Ok("реплей: длина траектории ≈ 20 м",
+                MathF.Abs(TrackReplayer.LengthMeters(
+                    world.Select(w => (w.X, w.Y, w.Z, w.T)).ToList()) - 20f) < 0.01f);
+            // t=1 (опорная точка): позиция совпадает с P1 точно (Catmull при u=1)
+            pl.Advance(1f);
+            pl.Sample(out float sx, out float _, out float sz);
+            Ok("реплей: опорная точка t=1 → X=10, Z≈0",
+                MathF.Abs(sx - 10f) < 0.01f && MathF.Abs(sz) < 0.01f);
+            // t=0.5: гладкая интерполяция близка к хорде P0-P1
+            var pl2 = new TrackReplayPlayer(world);
+            pl2.Advance(0.5f);
+            pl2.Sample(out float mx, out float _, out float mz);
+            Ok("реплей: t=0.5 близок к хорде P0-P1 (X≈5, Z≈0)",
+                MathF.Abs(mx - 5f) < 2f && MathF.Abs(mz) < 1.5f);
+            Ok("реплей: направление +X (Fx≈1, Fz≈0)",
+                MathF.Abs(pl2.Fx - 1f) < 0.15f && MathF.Abs(pl2.Fz) < 0.15f);
+            // Множитель скорости и прогресс
+            pl2.Speed = 4f;
+            pl2.Advance(0.25f);   // +1 с виртуального времени → t=1.5
+            Ok("реплей: скорость ×4 — t=1.5 за 0.25 с", Math.Abs(pl2.TimeSec - 1.5) < 0.01f);
+            Ok("реплей: прогресс (1.5-0)/2 = 0.75", Math.Abs(pl2.Progress01() - 0.75) < 0.02f);
+            pl2.Advance(10f);
+            Ok("реплей: после конца — зажим на TotalSec",
+                Math.Abs(pl2.TimeSec - 2.0) < 1e-9 && pl2.Finished);
+
+            // FullSnapshot у TrackRecorder (v0.96: реплей до посадки)
+            var tr = new TrackRecorder();
+            tr.Start();
+            tr.Add(55.0, 37.0, 100f);
+            tr.Add(55.001, 37.001, 102f);
+            tr.Close(55.002, 37.002, 103f);
+            var full = tr.FullSnapshot();
+            Ok("реплей: FullSnapshot — 3 точки, время монотонно, ele жив",
+                full.Count == 3 && full[2].AltM == 103f && full[2].TSec >= full[1].TSec);
+
+            // Обратная конвертация Web Mercator: (lat,lon)→мир→(lat,lon) — тождество.
+            // origin — тайл самой точки (реалистично: origin = стартовый тайл сцены),
+            // иначе мир уезжает на миллионы метров и теряется точность float.
+            double[] rlats = { 51.9585, 55.749, 46.7373, 56.3107 };
+            double[] rlons = { 85.9602, 37.5394, 38.2889, 38.1304 };
+            bool rtOk = true;
+            for (int i = 0; i < rlats.Length && rtOk; i++)
+            {
+                int otx = (int)Math.Floor((rlons[i] + 180.0) / 360.0 * 8192);
+                double lr = rlats[i] * Math.PI / 180.0;
+                int oty = (int)Math.Floor(8192 *
+                    (1.0 - Math.Log(Math.Tan(lr) + 1.0 / Math.Cos(lr)) / Math.PI) / 2.0);
+                var (wx, wz) = RegionStreamPlanner.LatLonToWorld(
+                    rlats[i], rlons[i], otx, oty, 13, 611.5f);
+                var (bl, bo) = RegionStreamPlanner.WorldToLatLon(
+                    wx, wz, otx, oty, 13, 611.5f);
+                if (Math.Abs(bl - rlats[i]) > 1e-6 || Math.Abs(bo - rlons[i]) > 1e-6)
+                    rtOk = false;
+            }
+            Ok("реплей: roundtrip LatLonToWorld↔WorldToLatLon (4 города)", rtOk);
+        }
+
         return 0;   // счёт ведёт делегат Check в Main.RunSelfTest
     }
 

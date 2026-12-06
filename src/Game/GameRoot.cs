@@ -80,6 +80,13 @@ public partial class GameRoot : Node3D
     private TrackRecorder _track;                // v0.94: GPX-трек полёта
     private double _trackT;                      // накопитель интервала записи (1 с)
     private readonly List<Vector3> _trackWorld = new();  // v0.95: след для радара
+    // v0.96: реплей GPX-трека — камера прокручивает записанную траекторию
+    private TrackReplayPlayer _replay;           // активный плеер (null — полёт)
+    private string _lastTrackPath;               // последний сохранённый GPX (P после посадки)
+    private readonly string _replayCinematic;    // CI: GOR_REPLAY_TRACK=<файл.gpx>
+    private float _replaySpeed = 1f;             // множитель (P: 1→4→10→1)
+    private float _replayShotT;                  // таймер снимков CI
+    private int _replayShots;                    // счётчик снимков CI
     private bool _ghostOn;                     // стены цели «призрачны» у входа
     private int _kamikazeAttempts;             // лимит рам в CI-сценарии
     private int _bombAttempts;
@@ -131,6 +138,9 @@ public partial class GameRoot : Node3D
         // v0.93: CI-прогон курсов оператора — авто проходит урок 1
         // (фото → возврат → посадка → зачёт квеста с RequireLanding)
         _autoTraining = auto == "training";
+        // v0.96: CI-режим реплея — GOR_REPLAY_TRACK=<файл.gpx>: камера
+        // прокручивает трек, снимки GOR_REPLAY_SHOT_SEC, выход Quit(0/1)
+        _replayCinematic = System.Environment.GetEnvironmentVariable("GOR_REPLAY_TRACK") ?? "";
         int seed = (int)EnvF("GOR_GAME_SEED", 20261203f);
         _rng = new Random(seed);
         // ProcessMode.Always: работать при паузе дерева (доска заданий не
@@ -206,17 +216,29 @@ public partial class GameRoot : Node3D
         }
         else
         {
-            // v0.87: главное меню — игра стартует после «НАЧАТЬ ПОЛЁТ»
-            _menu = new MainMenu { Audio = _audio };
-            AddChild(_menu);
-            _menu.StartRequested += OnMenuStart;   // v0.93: смена локации → пересборка мира
-            _menu.HangarRequested += () => ShowHangar(fromMenu: true);
-            _menu.QuitRequested += () => GetTree().Quit();
-            ShowMenu(first: true);
-            if (EnvF("GOR_MENU_SHOT", 0f) > 0f)
-                _ = MenuShot();
-            if (EnvF("GOR_HANGAR_SHOT", 0f) > 0f)
-                _ = HangarShot();
+            // v0.96: CI-реплей — без меню, сразу запуск плеера по GPX-файлу
+            if (_replayCinematic.Length > 0)
+            {
+                _started = true;
+                _hud.Visible = true;
+                Input.MouseMode = Input.MouseModeEnum.Captured;
+                _mouseCaptured = true;
+                StartReplayFromFile(_replayCinematic);
+            }
+            else
+            {
+                // v0.87: главное меню — игра стартует после «НАЧАТЬ ПОЛЁТ»
+                _menu = new MainMenu { Audio = _audio };
+                AddChild(_menu);
+                _menu.StartRequested += OnMenuStart;   // v0.93: смена локации → пересборка мира
+                _menu.HangarRequested += () => ShowHangar(fromMenu: true);
+                _menu.QuitRequested += () => GetTree().Quit();
+                ShowMenu(first: true);
+                if (EnvF("GOR_MENU_SHOT", 0f) > 0f)
+                    _ = MenuShot();
+                if (EnvF("GOR_HANGAR_SHOT", 0f) > 0f)
+                    _ = HangarShot();
+            }
         }
     }
 
@@ -268,7 +290,7 @@ public partial class GameRoot : Node3D
         _started = true;
         if (_menu?.IsFirstStart == true)
             _hud.Toast("Управление: W/S газ · A/D рыскание · стрелки наклон · " +
-                       "Space фото · V вид · H возврат · Tab задания", GameHudColorAccent());
+                       "Space фото · V вид · H возврат · P реплей · Tab задания", GameHudColorAccent());
     }
 
     /// <summary>«НАЧАТЬ ПОЛЁТ» (v0.93): если локация сменена в меню — сохранить
@@ -844,6 +866,7 @@ public partial class GameRoot : Node3D
             if (string.IsNullOrEmpty(dir))
                 dir = ProjectSettings.GlobalizePath("user://tracks");
             var path = trk.Save(dir, $"track_{DateTime.UtcNow:yyyyMMdd_HHmmss}");
+            _lastTrackPath = path;   // v0.96: источник реплея (P)
             GD.Print($"[game] GPX-трек миссии: {path} ({trk.Count} точек)");
             _hud.Toast("Трек сохранён (GPX)", new Color(0.4f, 0.95f, 0.5f));
         }
@@ -861,6 +884,141 @@ public partial class GameRoot : Node3D
             if (_hud.ActiveQuest is { Done: false, Failed: false } tq &&
                 tq.RequireLanding && tq.PhotosPhaseDone)
                 CompleteQuest(tq);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Реплей GPX-трека (v0.96)
+    // ------------------------------------------------------------------
+
+    /// <summary>P: старт реплея — источник: текущий полёт (до посадки) либо
+    /// последний сохранённый GPX; повторное P / Esc — выход.</summary>
+    private void ToggleReplay()
+    {
+        if (_replay != null)
+        {
+            StopReplay();
+            return;
+        }
+        List<TrackReplayer.Pt> pts = null;
+        string src = null;
+        if (_track is { Count: >= 2 } t)
+        {
+            pts = t.FullSnapshot();
+            src = $"текущий полёт, {t.Count} точек";
+        }
+        else if (!string.IsNullOrEmpty(_lastTrackPath) &&
+                 System.IO.File.Exists(_lastTrackPath))
+        {
+            var xml = System.IO.File.ReadAllText(_lastTrackPath);
+            if (TrackReplayer.TryParseGpx(xml, out pts))
+                src = System.IO.Path.GetFileName(_lastTrackPath);
+        }
+        else
+        {
+            src = null;
+        }
+        if (pts == null || pts.Count < 2)
+        {
+            _hud.Toast("Реплей недоступен — трек ещё не записан (посадка сохраняет GPX)");
+            return;
+        }
+        StartReplay(pts, src);
+    }
+
+    /// <summary>CI-режим: реплей GPX-файла; файл не читается / тркpt < 2 —
+    /// exit 1, чтобы прогон покраснел (GOR_REPLAY_TRACK).</summary>
+    private void StartReplayFromFile(string path)
+    {
+        try
+        {
+            var xml = System.IO.File.ReadAllText(path);
+            if (!TrackReplayer.TryParseGpx(xml, out var pts))
+            {
+                GD.PrintErr($"[game] реплей-CI: в файле нет двух корректных trkpt: {path}");
+                GetTree().Quit(1);
+                return;
+            }
+            StartReplay(pts, System.IO.Path.GetFileName(path));
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"[game] реплей-CI: файл не прочитан: {path} ({ex.Message})");
+            GetTree().Quit(1);
+        }
+    }
+
+    /// <summary>Запуск плеера: (lat, lon, ele) → мировые точки через
+    /// Main.LatLonToWorld; ele — мировая высота дрона на момент записи (Y).
+    /// Камеру сразу ставим на старт трека — без пролёта с позиции дрона.</summary>
+    private void StartReplay(List<TrackReplayer.Pt> pts, string src)
+    {
+        var world = new List<TrackReplayPlayer.Wpt>(pts.Count);
+        foreach (var p in pts)
+        {
+            var w = _main.LatLonToWorld(p.Lat, p.Lon);
+            world.Add(new TrackReplayPlayer.Wpt { T = p.TSec, X = w.X, Y = p.AltM, Z = w.Z });
+        }
+        float lenM = 0f;
+        for (int i = 1; i < world.Count; i++)
+            lenM += new Vector3(world[i].X - world[i - 1].X,
+                                world[i].Y - world[i - 1].Y,
+                                world[i].Z - world[i - 1].Z).Length();
+        _replay = new TrackReplayPlayer(world) { Speed = _replaySpeed };
+        // v0.96: GOR_REPLAY_SPEED — переопределение множителя для CI (llvmpipe
+        // даёт delta ~0.05 с: без ускорения трек растягивается в 20 раз)
+        float envSpeed = EnvF("GOR_REPLAY_SPEED", 0f);
+        if (envSpeed > 0f) _replay.Speed = envSpeed;
+        _replay.Sample(out float sx, out float sy, out float sz);
+        _cam.GlobalPosition = new Vector3(sx, MathF.Max(sy, _ground(sx, sz) + 1.5f), sz);
+        _audio.SetQuestBeacon(null);
+        _hud.Toast($"РЕПЛЕЙ: {src} · {lenM / 1000f:F1} км · {_replay.TotalSec:F0} с · " +
+                   "Esc — выход · P — скорость", GameHudColorAccent());
+        GD.Print($"[game] реплей: {world.Count} точек, {lenM:F0} м, " +
+                 $"{_replay.TotalSec:F0} с ({src})");
+    }
+
+    /// <summary>Выход из реплея: камера вернётся к дрону (chase пересчитает позицию).</summary>
+    private void StopReplay()
+    {
+        if (_replay == null) return;
+        _replay = null;
+        _chaseInit = false;
+        _hud.ModeText = "GPS";
+        _hud.Toast("Реплей завершён", GameHudColorAccent());
+    }
+
+    /// <summary>Камера-«глаза» на траектории: позиция Catmull-Rom по времени
+    /// записи, взгляд вперёд по касательной (чуть вниз). ele трека — высота
+    /// в мире записи; защита от рельефа — не ниже грунта +1.5 м.</summary>
+    private void ReplayCamera(float dt)
+    {
+        _replay.Sample(out float x, out float y, out float z);
+        float g = _ground(x, z);
+        if (y < g + 1.5f) y = g + 1.5f;
+        var pos = new Vector3(x, y, z);
+        _cam.GlobalPosition = pos;
+        _cam.LookAt(pos + new Vector3(_replay.Fx, -0.18f, _replay.Fz), Vector3.Up);
+        _cam.Fov = _baseFov;
+        _hud.ModeText = $"REPLAY {_replay.Progress01() * 100f:F0}% " +
+                        $"{_replay.TimeSec:F0}/{_replay.TotalSec:F0}с ×{_replay.Speed:F0}";
+    }
+
+    /// <summary>Снимок кадра реплея (CI): лог в стиле [shot], ошибки не валят прогон.</summary>
+    private async System.Threading.Tasks.Task ReplayShotAsync(string name)
+    {
+        _replayShots++;
+        for (int i = 0; i < 2; i++)
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        try
+        {
+            string full = System.IO.Path.Combine(_shotDir, name);
+            await _capture(full);
+            GD.Print($"[shot] {full}");
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[game] снимок реплея не снят: {ex.Message}");
         }
     }
 
@@ -1097,6 +1255,26 @@ public partial class GameRoot : Node3D
                 HideMenu();
             return;
         }
+        // v0.96: в реплее — только P (скорость 1→4→10→1) и Esc (выход)
+        if (_replay != null)
+        {
+            if (e is InputEventKey rk && rk.Pressed && !rk.Echo)
+            {
+                if (rk.Keycode == Key.P)
+                {
+                    _replaySpeed = _replaySpeed >= 10f ? 1f : _replaySpeed * 4f;
+                    _replay.Speed = _replaySpeed;
+                    _hud.Toast($"Скорость реплея ×{_replaySpeed:F0}", GameHudColorAccent());
+                }
+                else if (rk.Keycode == Key.Escape)
+                {
+                    StopReplay();
+                    if (_replayCinematic.Length > 0)
+                        GetTree().Quit(0);
+                }
+            }
+            return;
+        }
         switch (e)
         {
             case InputEventMouseButton mb when mb.Pressed:
@@ -1151,6 +1329,10 @@ public partial class GameRoot : Node3D
                         break;
                     case Key.Tab:
                         _hud.ShowBoard(!_hud.BoardVisible);
+                        _audio?.UiClick();
+                        break;
+                    case Key.P:      // v0.96: реплей трека полёта
+                        ToggleReplay();
                         _audio?.UiClick();
                         break;
                     case Key.G:
@@ -1220,6 +1402,39 @@ public partial class GameRoot : Node3D
             _audio.DronePos = _drone.State.Position;
             _audio.SetMotor(0f, running: false);
             _audio.SetWind(0f, 0f, 0f);
+            return;
+        }
+
+        // --- v0.96: реплей GPX-трека — камера по записанной траектории ---
+        // симуляция стоит (как в меню/ангаре), квесты и физика не тикают
+        if (_replay != null)
+        {
+            _replay.Advance(dt);
+            if (_replay.Finished)
+            {
+                StopReplay();
+                if (_replayCinematic.Length > 0)
+                {
+                    GD.Print($"[game] реплей-CI завершён: {_replayShots} снимков, exit 0");
+                    GetTree().Quit(0);
+                }
+                return;
+            }
+            ReplayCamera(dt);
+            _audio.DronePos = _drone.State.Position;
+            _audio.SetMotor(0f, running: false);
+            _audio.SetWind(0f, 0f, 0f);
+            // CI-снимки раз в GOR_REPLAY_SHOT_SEC секунд (реального времени)
+            float shotEvery = EnvF("GOR_REPLAY_SHOT_SEC", 0f);
+            if (_replayCinematic.Length > 0 && shotEvery > 0f)
+            {
+                _replayShotT += dt;
+                if (_replayShotT >= shotEvery)
+                {
+                    _replayShotT = 0f;
+                    _ = ReplayShotAsync($"replay_{_replayShots:00}.png");
+                }
+            }
             return;
         }
 
