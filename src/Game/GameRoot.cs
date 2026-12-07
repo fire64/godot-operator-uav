@@ -100,6 +100,8 @@ public partial class GameRoot : Node3D
     private MissionScore _session;             // итоги полёта → очки лидерборда
     private bool _steamWasLanded = true;       // переход «на земле → в воздухе»
     private float _steamPresenceT;             // троттлинг Rich Presence (5 с)
+    // v0.98: Steam Inventory — промо-предметы и расходники (см. SteamInit)
+    private SteamInventoryService _inv;
 
     // Вид камеры
     public enum ViewMode { Fpv, Chase, GroundStation }
@@ -162,6 +164,7 @@ public partial class GameRoot : Node3D
         SteamInit();
         SteamCloudPullProfile();
         _profile = GameProfile.Load();
+        SteamInvApplyCosmetics();   // v0.98: косметика инвентаря → ангар профиля
         _config = DroneConfig.FromProfile(_profile);
         _collision = new WorldCollision(_osm, _frame, _ground);
 
@@ -668,6 +671,18 @@ public partial class GameRoot : Node3D
         if (_profile.MissionsDone >= 10) _steam?.Achieve("ach_quest_10");
         if (_profile.Level >= 5) _steam?.Achieve("ach_level5");
         if (_profile.Money >= 5000) _steam?.Achieve("ach_rich");
+        // v0.98: награды в Steam-инвентарь (идемпотентно, 1 шт за предмет)
+        if (_profile.MissionsDone >= 10) SteamInvGrant("item_paint_camo", "10 квестов");
+        if (_profile.Level >= 5) SteamInvGrant("item_decal_star", "уровень 5");
+        if (_profile.Level >= 10) SteamInvGrant("item_paint_gold", "уровень 10");
+        switch (q.Type)
+        {
+            case "bombing": SteamInvGrant("item_bomb_he_pack", "боевая миссия"); break;
+            case "kamikaze": SteamInvGrant("item_frame_fpv", "миссия камикадзе"); break;
+            case "search": SteamInvGrant("item_battery_full", "поиск выполнен"); break;
+            case "patrol": SteamInvGrant("item_smoke_pack", "патруль выполнен"); break;
+            case "delivery": SteamInvGrant("item_bomb_small_pack", "доставка выполнена"); break;
+        }
         SaveSteamState();
         SteamCloudPushProfile();
         _hud.Toast($"Квест выполнен! +{money:F0}₽ +{q.RewardXp:F0}XP" +
@@ -1064,7 +1079,8 @@ public partial class GameRoot : Node3D
     /// <summary>Выбор бэкенда: GOR_STEAM_OFF=1 — полностью выключен;
     /// GOR_STEAM_MOCK=1 — mock для CI (вызовы в лог — доказательство);
     /// иначе GodotSteam-синглтон (без расширения — offline-first).
-    /// Состояние ачивок — user://steam_state.json (рядом с профилем).</summary>
+    /// AppID: GOR_STEAM_APPID (по умолчанию 2811500) + steam_appid.txt.
+    /// Состояние — user://steam_state.json (ачивки) и steam_inv.json.</summary>
     private void SteamInit()
     {
         Action<string> log = s => GD.Print(s);
@@ -1073,26 +1089,48 @@ public partial class GameRoot : Node3D
             GD.Print("[steam] выключен (GOR_STEAM_OFF=1)");
             return;
         }
+        // v0.98: AppID 2811500 (страница игры опубликована); steam_appid.txt
+        // рядом с project.godot создаётся, если отсутствует (dev-запуски)
+        string appId = System.Environment.GetEnvironmentVariable("GOR_STEAM_APPID")
+                       ?? "2811500";
+        try
+        {
+            string appidPath = Godot.ProjectSettings.GlobalizePath("res://steam_appid.txt");
+            if (!File.Exists(appidPath))
+                File.WriteAllText(appidPath, appId);
+            log($"[steam] AppID {appId} (steam_appid.txt)");
+        }
+        catch (Exception ex)
+        {
+            log($"[steam] steam_appid.txt: {ex.Message}");
+        }
         ISteamBackend backend = System.Environment.GetEnvironmentVariable("GOR_STEAM_MOCK") == "1"
             ? new SteamMockBackend()
             : SteamGodotBridge.TryCreate(log);
         _steam = new SteamService(backend, log);
+        _inv = new SteamInventoryService(backend, log);
         try
         {
             string statePath = Path.Combine(GameProfile.UserDirResolver(),
                 SteamService.StateFileName);
             if (File.Exists(statePath))
                 _steam.LoadState(File.ReadAllText(statePath));
+            string invPath = Path.Combine(GameProfile.UserDirResolver(),
+                SteamInventoryService.FileName);
+            if (File.Exists(invPath))
+                _inv.LoadState(File.ReadAllText(invPath));
         }
         catch (Exception ex)
         {
             GD.Print($"[steam] state не прочитан: {ex.Message}");
         }
-        _steam.FlushPending();   // доставка offline-очереди прошлого запуска
+        _steam.FlushPending();   // доставка offline-очередей прошлого запуска
+        _inv.FlushPending();
         SaveSteamState();
     }
 
-    /// <summary>steam_state.json: разблокировки + очередь + статистика.</summary>
+    /// <summary>steam_state.json (ачивки+статистика) и steam_inv.json
+    /// (инвентарь): разблокировки + очереди.</summary>
     private void SaveSteamState()
     {
         if (_steam == null) return;
@@ -1101,11 +1139,51 @@ public partial class GameRoot : Node3D
             File.WriteAllText(
                 Path.Combine(GameProfile.UserDirResolver(), SteamService.StateFileName),
                 _steam.StateJson());
+            if (_inv != null)
+                File.WriteAllText(
+                    Path.Combine(GameProfile.UserDirResolver(), SteamInventoryService.FileName),
+                    _inv.StateJson());
         }
         catch (Exception ex)
         {
             GD.Print($"[steam] state не сохранён: {ex.Message}");
         }
+    }
+
+    /// <summary>v0.98: промо-выдача предмета в Steam-инвентарь (идемпотентно:
+    /// 1 шт на предмет), тост игроку и сохранение состояния. Косметика
+    /// (окрасы/наклейки) сразу попадает в ангар профиля.</summary>
+    private void SteamInvGrant(string apiName, string why)
+    {
+        if (_inv == null || !_inv.Grant(apiName)) return;
+        var def = InventoryCatalog.Find(apiName);
+        if (def is { Kind: "paint" or "decal" } && !_profile.Owns(def.EffectId))
+        {
+            _profile.OwnedItems.Add(def.EffectId);
+            _profile.Save();
+        }
+        _hud.Toast($"Steam-инвентарь: {def?.NameRu} — награда ({why})",
+            GameHudColorAccent());
+        SaveSteamState();
+    }
+
+    /// <summary>v0.98: косметика из зеркала инвентаря → профиль (при старте:
+    /// выдача могла случиться на другой машине / до обновления профиля).</summary>
+    private void SteamInvApplyCosmetics()
+    {
+        if (_inv == null || _profile == null) return;
+        bool changed = false;
+        foreach (var kv in _inv.Mirror)
+        {
+            var def = InventoryCatalog.Find(kv.Key);
+            if (def is { Kind: "paint" or "decal" } && kv.Value > 0 &&
+                !_profile.Owns(def.EffectId))
+            {
+                _profile.OwnedItems.Add(def.EffectId);
+                changed = true;
+            }
+        }
+        if (changed) _profile.Save();
     }
 
     /// <summary>Облако → локальный профиль (первый запуск на новой машине:
@@ -1194,6 +1272,17 @@ public partial class GameRoot : Node3D
         if (q is { Done: false, Failed: false } && q.Type == "bombing")
         {
             var cs = q.Combat;
+            if (_profile.AmmoCount(cs.AmmoId) <= 0 &&
+                _inv != null && _inv.TryTake(
+                    _inv.FirstConsumableByEffect(cs.AmmoId) ?? "", out var ipx))
+            {
+                // v0.98: авто-расход пакета боеприпасов из Steam-инвентаря
+                _profile.AddAmmo(ipx.EffectId, ipx.Count);
+                _profile.Save();
+                SaveSteamState();
+                _hud.Toast($"Из Steam-инвентаря: +{ipx.Count} × {AmmoCatalog.NameOf(ipx.EffectId)}",
+                    GameHudColorAccent());
+            }
             if (_profile.AmmoCount(cs.AmmoId) <= 0)
             {
                 _hud.Toast($"Боеприпасы кончились: {AmmoCatalog.NameOf(cs.AmmoId)}",
@@ -1234,6 +1323,20 @@ public partial class GameRoot : Node3D
             _combat.DropBomb(_drone.State.Position, BombVelocity(), _ammoSel, 0, false);
             _hud.Toast($"Свободный сброс: {AmmoCatalog.NameOf(_ammoSel)} — ROE учитывается!",
                 GameHudColorWarn());
+        }
+        else if (_inv != null && _inv.TryTake(
+                     _inv.FirstConsumableByEffect(_ammoSel) ?? "", out var fpx))
+        {
+            // v0.98: свободный сброс — пакет из Steam-инвентаря
+            _profile.AddAmmo(fpx.EffectId, fpx.Count);
+            _profile.ConsumeAmmo(_ammoSel);
+            _profile.StrikesTotal++;
+            _profile.Save();
+            SaveSteamState();
+            if (_profile.StrikesTotal >= 10) _steam?.Achieve("ach_strikes_10");
+            _combat.DropBomb(_drone.State.Position, BombVelocity(), _ammoSel, 0, false);
+            _hud.Toast($"Из Steam-инвентаря: +{fpx.Count} × {AmmoCatalog.NameOf(fpx.EffectId)}",
+                GameHudColorAccent());
         }
         else
             _hud.Toast($"Нет боеприпасов: {AmmoCatalog.NameOf(_ammoSel)} — ангар (G), выбор (X)",
@@ -2073,6 +2176,18 @@ public partial class GameRoot : Node3D
         _hud.GimbalPitch = _drone.GimbalPitch;
         _hud.HomePos = _drone.HomePos;
         _hud.Battery = _drone.State.Battery;
+        // v0.98: авто-расход аккумулятора из Steam-инвентаря при разряде
+        if (_inv != null && !_drone.Landed && _drone.State.Battery is > 0f and < 35f)
+        {
+            string pack = _inv.FirstConsumableByEffect("battery");
+            if (pack != null && _inv.TryTake(pack, out var bfx))
+            {
+                _drone.State.Battery = 100f;
+                SaveSteamState();
+                _hud.Toast("Аккумулятор из Steam-инвентаря: заряд 100%",
+                    GameHudColorAccent());
+            }
+        }
         var w = _wind.Sample(_drone.State.TimeSec);
         _hud.WindSpeed = w.Speed;
         _hud.WindDirRad = MathF.Atan2(w.Vx, -w.Vz);   // азимут течения (0=N)

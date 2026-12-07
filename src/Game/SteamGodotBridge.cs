@@ -110,4 +110,19 @@ public sealed class SteamGodotBridge : ISteamBackend
         try { _steam.Call("store_stats"); }
         catch (Exception ex) { _log($"[steam] store_stats: {ex.Message}"); }
     }
+
+    // v0.98: Steam Inventory — промо-выдача и расход. Полный клиентский
+    // цикл (request_inventory + item_instanceid) верифицируется на живом
+    // клиенте (18.2); вызовы defensive, как весь bridge.
+    public void AddPromoItem(int defId)
+    {
+        try { _steam.Call("add_promo_item", defId); }
+        catch (Exception ex) { _log($"[steam] add_promo_item: {ex.Message}"); }
+    }
+
+    public void ConsumeItem(int defId, int count)
+    {
+        try { _steam.Call("consume_item", defId, count); }
+        catch (Exception ex) { _log($"[steam] consume_item: {ex.Message}"); }
+    }
 }

@@ -875,6 +875,7 @@ public static partial class LivingCity
                 }
             }
 
+            PedObstacles.Reset();   // v0.98: новый мир — чистый индекс стен
             InitPedestrians(res);
             Step(0f);
         }

@@ -291,6 +291,7 @@ public static partial class LivingCity
                         float ang = ((hk & 255) / 255f) * MathF.Tau;
                         float rad = 0.55f + ((hk >> 8) & 63) / 63f * 0.95f;
                         Vector3 p = ho.Pos + new Vector3(MathF.Cos(ang) * rad, 0f, MathF.Sin(ang) * rad);
+                        if (PedObstacles.Blocked(p.X, p.Z)) continue;   // v0.98: не в стене
                         float yaw = baseYaw + (((hk >> 16) & 63) / 63f - 0.5f) * 0.7f;
                         _hangoutPeds.Add(new HangoutPed
                         {
@@ -338,6 +339,7 @@ public static partial class LivingCity
                 for (int i = 0; i < states.Count; i++)
                 {
                     var st = states[i];
+                    float prevDist = st.Dist;   // v0.98: для отката у стены
                     bool walking = true;
                     if (st.DwellTimer > 0f)
                     {
@@ -346,7 +348,6 @@ public static partial class LivingCity
                     }
                     else
                     {
-                        float prevDist = st.Dist;
                         st.Dist += st.Dir * st.Speed * dt;
                         if (st.Path.SignalDists is { Length: > 0 } sigs && st.Dir > 0f)
                         {
@@ -371,6 +372,14 @@ public static partial class LivingCity
                     }
 
                     Vector3 pos = SamplePath(st.Path, st.Dist, st.Dir < 0f, out Vector3 fwd);
+                    // v0.98 (17.3): стены зданий — разворот вместо прохода сквозь
+                    if (PedObstacles.Blocked(pos.X, pos.Z))
+                    {
+                        st.Dist = prevDist;
+                        st.Dir = -st.Dir;
+                        st.NextSignalIdx = 0;
+                        pos = SamplePath(st.Path, st.Dist, st.Dir < 0f, out fwd);
+                    }
                     if (walking)
                         pos.Y += MathF.Abs(MathF.Sin(_time * 6.5f + st.Phase)) * 0.035f;
                     Basis b = BuildVehicleBasis(fwd);

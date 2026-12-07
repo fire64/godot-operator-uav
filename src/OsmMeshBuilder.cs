@@ -3369,6 +3369,21 @@ void fragment() {
         // самой высокой точкой + height. Прежний «минимум кольца − 1 м»
         // закапывал постройки в склоны Лавры: купола торчали из земли
         // без стен, дома-«монолиты» на косогорах.
+        // v0.98 (17.3): bbox контура → препятствие пешеходов (навесы/roof
+        // на колоннах walkable — регистрация выше, до return).
+        {
+            float bMinX = float.MaxValue, bMinZ = float.MaxValue,
+                  bMaxX = float.MinValue, bMaxZ = float.MinValue;
+            foreach (var p in outer)
+            {
+                float px = (float)p.X, pz = (float)p.Z;
+                if (px < bMinX) bMinX = px;
+                if (px > bMaxX) bMaxX = px;
+                if (pz < bMinZ) bMinZ = pz;
+                if (pz > bMaxZ) bMaxZ = pz;
+            }
+            PedObstacles.AddBox(bMinX, bMinZ, bMaxX, bMaxZ);
+        }
         int vn = outer.Count;
         var grounds = new float[vn];
         float minG = float.MaxValue, maxG = float.MinValue;

@@ -102,6 +102,9 @@ public interface ISteamBackend
     void CloudWrite(string fileName, byte[] data);
     byte[] CloudRead(string fileName);
     void StoreStats();
+    // v0.98: Steam Inventory (промо-выдачи и расходники)
+    void AddPromoItem(int defId);
+    void ConsumeItem(int defId, int count);
 }
 
 /// <summary>Mock-бэкенд: записывает вызовы (CI-свидетельство) и хранит
@@ -138,6 +141,15 @@ public sealed class SteamMockBackend : ISteamBackend
     public byte[] CloudRead(string fileName) =>
         Cloud.TryGetValue(fileName, out byte[] b) ? b : null;
     public void StoreStats() => Log("store_stats");
+
+    public readonly Dictionary<int, int> PromoItems = new();
+    public void AddPromoItem(int defId)
+    {
+        PromoItems.TryGetValue(defId, out int n);
+        PromoItems[defId] = n + 1;
+        Log($"promo:{defId}");
+    }
+    public void ConsumeItem(int defId, int count) => Log($"consume:{defId}x{count}");
 }
 
 /// <summary>Сервис Steam: идемпотентные ачивки с локальной очередью

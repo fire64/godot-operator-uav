@@ -1407,6 +1407,104 @@ public static class GameSelfTest
                              "drone_save.json"));
         }
 
+        // ------------------------------------------------------------------
+        // 20. Steam Inventory (v0.98): каталог, промо-выдачи, расходники,
+        //     offline-очереди, персистентность — data-only
+        // ------------------------------------------------------------------
+        {
+            // Каталог: уникальные defid и apiName, расходники с эффектом
+            var defIds = new HashSet<int>();
+            var apiNames = new HashSet<string>();
+            bool invCatalogOk = true;
+            foreach (var d in InventoryCatalog.All)
+            {
+                if (!defIds.Add(d.DefId) || !apiNames.Add(d.ApiName) ||
+                    string.IsNullOrWhiteSpace(d.NameRu) ||
+                    string.IsNullOrWhiteSpace(d.EffectId) ||
+                    (d.Consumable && d.EffectCount <= 0))
+                    invCatalogOk = false;
+            }
+            Ok("inv: каталог — 8 предметов, уникальные id, расходники валидны",
+                invCatalogOk && InventoryCatalog.All.Length == 8);
+            Ok("inv: расходники покрывают игровые id боеприпасов",
+                InventoryCatalog.Find("item_bomb_he_pack").EffectId == AmmoCatalog.BombHe &&
+                InventoryCatalog.Find("item_frame_fpv").EffectId == AmmoCatalog.FpvFrame &&
+                InventoryCatalog.Find("item_bomb_small_pack").EffectId == AmmoCatalog.BombSmall &&
+                InventoryCatalog.Find("item_smoke_pack").EffectId == AmmoCatalog.SmokeGrenade);
+
+            // Промо-модель: одна выдача на предмет
+            var mock = new SteamMockBackend();
+            var inv = new SteamInventoryService(mock, s => { });
+            Ok("inv: Grant первый раз true, повтор false",
+                inv.Grant("item_decal_star") && !inv.Grant("item_decal_star"));
+            Ok("inv: неизвестный apiName отвергнут",
+                !inv.Grant("item_нет") && inv.Count("item_нет") == 0);
+            Ok("inv: mock получил add_promo_item(1003) ровно один раз",
+                mock.PromoItems[1003] == 1 &&
+                mock.Calls.Count(c => c == "promo:1003") == 1);
+
+            // Расход: эффект + подтверждение бэкенду
+            var inv2 = new SteamInventoryService(new SteamMockBackend(), s => { });
+            inv2.Grant("item_bomb_he_pack");
+            Ok("inv: TryTake даёт эффект bomb_he ×3",
+                inv2.TryTake("item_bomb_he_pack", out var fx) &&
+                fx.Kind == "ammo" && fx.EffectId == AmmoCatalog.BombHe && fx.Count == 3);
+            Ok("inv: после расхода предмета нет, второй Take false",
+                inv2.Count("item_bomb_he_pack") == 0 &&
+                !inv2.TryTake("item_bomb_he_pack", out _));
+
+            // Персистентность: зеркала и очереди roundtrip
+            var off = new SteamInventoryService(null, s => { });
+            off.Grant("item_battery_full");
+            off.Grant("item_smoke_pack");
+            off.TryTake("item_battery_full", out _);
+            var restored = new SteamInventoryService(new SteamMockBackend(), s => { });
+            restored.LoadState(off.StateJson());
+            Ok("inv: StateJson roundtrip — зеркало восстановлено",
+                restored.Count("item_smoke_pack") == 1 &&
+                restored.Count("item_battery_full") == 0);
+            Ok("inv: offline-выдачи (2 шт) в очереди, flush доставляет",
+                restored.FlushPending() == 2);
+
+            // Поиск расходника по игровому эффекту (авто-применение)
+            Ok("inv: FirstConsumableByEffect находит правильный пакет",
+                off.FirstConsumableByEffect(AmmoCatalog.SmokeGrenade) == "item_smoke_pack" &&
+                off.FirstConsumableByEffect("bomb_he") == null);
+            Ok("inv: paint/decal не расходники — не ищутся как пакеты",
+                off.FirstConsumableByEffect("paint_camo") == null);
+
+            // Выключенный сервис: no-op без исключений
+            var invOff = new SteamInventoryService(null, s => { });
+            Ok("inv: выключенный сервис безопасен",
+                !invOff.TryTake("item_smoke_pack", out _) &&
+                invOff.FlushPending() == 0);
+        }
+
+        // ------------------------------------------------------------------
+        // 21. Коллизии пешеходов (v0.98, 17.3): индекс препятствий PedObstacles
+        // ------------------------------------------------------------------
+        {
+            PedObstacles.Reset();
+            // один bbox через 4 ячейки (24 м сетка): 0..100 по X, 0..30 по Z
+            PedObstacles.AddBox(0f, 0f, 100f, 30f);
+            Ok("ped: bbox зарегистрирован, Count=1",
+                PedObstacles.Count == 1);
+            Ok("ped: точка внутри здания занята",
+                PedObstacles.Blocked(50f, 15f));
+            Ok("ped: точка снаружи свободна",
+                !PedObstacles.Blocked(-20f, -20f) && !PedObstacles.Blocked(200f, 15f));
+            Ok("ped: радиус 0.55 м — касание стены тоже блок",
+                PedObstacles.Blocked(100.4f, 15f) &&
+                !PedObstacles.Blocked(101.0f, 15f));
+            // второй bbox в другой ячейке — обе находятся
+            PedObstacles.AddBox(200f, 200f, 240f, 240f);
+            Ok("ped: мульти-ячеечный индекс находит оба bbox",
+                PedObstacles.Blocked(220f, 220f) && PedObstacles.Blocked(50f, 15f));
+            PedObstacles.Reset();
+            Ok("ped: Reset очищает индекс",
+                PedObstacles.Count == 0 && !PedObstacles.Blocked(50f, 15f));
+        }
+
         return 0;   // счёт ведёт делегат Check в Main.RunSelfTest
     }
 
