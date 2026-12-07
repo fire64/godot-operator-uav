@@ -727,12 +727,26 @@ public partial class Main : Node3D
             _streamer = new RegionStreamer(
                 tx0, ty0, _terrainZoom, tileMeters,
                 _streamMargin, _streamKeepRadius, _streamMaxTiles, _streamPrefetch,
-                // Ф16.1: диспетчер — GOR_ASYNC_TILE=0 возвращает sync-путь
-                req => _asyncTile ? LoadStreamTileAsyncBg(req) : LoadStreamTileSync(req),
+    /// <summary>Выбор бэкенда стримера: GOR_ASYNC_TILE=0 — sync-путь.
+    /// v0.98.1: обе обёрнуты в LoadStreamTileSafe — мир пересобран
+    /// (меню → полёт / смена локации), задача старой эпохи не роняет
+    /// процесс, а тихо отменяется (см. StreamLifetime).</summary>
+    req => LoadStreamTileSafe(
+        _asyncTile ? LoadStreamTileAsyncBg(req) : LoadStreamTileSync(req), req),
                 _streamHorizon);
             _streamer.RegisterInitialRegion(tx0, tx1, ty0, ty1, grid, initRegionRoot);
-            GD.Print($"[stream] стример готов: z{_terrainZoom} старт ({tx0},{ty0})..({tx1},{ty1}), " +
-                     $"тайл {tileMeters:F0} м, margin {_streamMargin:F2}, keepRadius {_streamKeepRadius}, maxTiles {_streamMaxTiles}");
+        GD.Print($"[stream] стример готов: z{_terrainZoom} старт ({tx0},{ty0})..({tx1},{ty1}), " +
+                 $"тайл {tileMeters:F0} м, margin {_streamMargin:F2}, keepRadius {_streamKeepRadius}, maxTiles {_streamMaxTiles}");
+        }
+        // v0.98.1: reload-стресс (GOR_RELOAD_TEST=<сек>, "1" = 12 с) — CI-репро
+        // «меню → полёт»; после reload задачи старого мира тихо отменяются.
+        // Однострельный: после первого reload env помечается "done", иначе
+        // каждая сессия перезагружается бесконечно (OOM-ловушка).
+        string reloadTest = System.Environment.GetEnvironmentVariable("GOR_RELOAD_TEST");
+        if (reloadTest is { Length: > 0 } && reloadTest != "0" && reloadTest != "done")
+        {
+            System.Environment.SetEnvironmentVariable("GOR_RELOAD_TEST", "done");
+            _ = ReloadStressAsync(reloadTest == "1" ? 12 : EnvI("GOR_RELOAD_TEST", 12));
         }
         fly.GroundAt = SampleWorldGround;
         if (EnvS("GOR_PED", "0") == "1")
@@ -5782,6 +5796,80 @@ public partial class Main : Node3D
     /// кеша v3. На главном потоке — только Godot-объекты: текстуры, ArrayMesh,
     /// ноды (с бюджетом кадра между группами). GOR_ASYNC_TILE=0 → sync-путь.
     /// </summary>
+    // --- v0.98.1 (Ф19.1): время жизни мира для задач стриминга ---------------
+    // «НАЧАТЬ ПОЛЁТ» со сменой локации делает ReloadCurrentScene: старая
+    // сцена (Main, корни тайлов) освобождена, а задачи LoadStreamTileAsyncBg,
+    // висевшие на await (сеть/кеш/WaitFrames), просыпаются на освобождённых
+    // объектах → ObjectDisposedException («[stream] OSM тайла ... пропущен»,
+    // останов отладчика). Эпоха берётся при создании сессии Main; задачи
+    // проверяют её на каждой await-границе (StreamEpochDead) и корректно
+    // откатываются (StreamAbort). Верхнеуровневая обёртка
+    // (LoadStreamTileSafe) ловит всё, что проскочило мимо границ.
+
+    /// <summary>Эпоха текущей сессии мира (new Main → новая эпоха).</summary>
+    private readonly long _worldEpoch = StreamLifetime.Next();
+
+    /// <summary>Сцена пересобрана/нода освобождена — трогать дерево нельзя.</summary>
+    private bool StreamEpochDead(Node3D root)
+    {
+        if (!StreamLifetime.Alive(_worldEpoch)) return true;
+        try
+        {
+            if (root == null || root.NativeInstance == IntPtr.Zero ||
+                !GodotObject.IsInstanceValid(root)) return true;
+            if (NativeInstance == IntPtr.Zero || !GodotObject.IsInstanceValid(this))
+                return true;
+            return false;
+        }
+        catch (ObjectDisposedException) { return true; }
+    }
+
+    /// <summary>Корректный откат задачи: освободить живой корень, вернуть null
+    /// (pump стримера положит тайл в retry-cooldown; в мёртвой сессии pump мёртв).</summary>
+    private RegionStreamer.LoadedTile StreamAbort(TileKey key, Node3D root)
+    {
+        try
+        {
+            if (root != null && GodotObject.IsInstanceValid(root))
+                root.QueueFree();
+        }
+        catch (ObjectDisposedException) { }
+        GD.Print($"[stream] тайла ({key.X},{key.Y}) отменена — мир пересобран (меню → полёт)");
+        return null;
+    }
+
+    /// <summary>Верхнеуровневая страховка лоадера: любое исключение, проскочившее
+    /// мимо границ фаз (включая ObjectDisposedException после reload),
+    /// не роняет процесс — лог и null (pump: retry-cooldown).</summary>
+    private async Task<RegionStreamer.LoadedTile> LoadStreamTileSafe(
+        Task<RegionStreamer.LoadedTile> task, TileLoadRequest req)
+    {
+        try
+        {
+            return await task;
+        }
+        catch (Exception ex)
+        {
+            bool stale = !StreamLifetime.Alive(_worldEpoch);
+            GD.PrintErr($"[stream] тайла ({req.Key.X},{req.Key.Y}): " +
+                        (stale ? "отменена — мир пересобран" : "ошибка") +
+                        $" ({ex.GetType().Name}: {ex.Message})");
+            return null;
+        }
+    }
+
+    /// <summary>v0.98.1: CI-репро «меню → полёт» — reload сцены в разгар
+    /// сборки/стриминга: задачи старого мира обязаны тихо отмениться, новый
+    /// мир собирается без ObjectDisposedException. GOR_RELOAD_TEST=<сек> —
+    /// задержка до reload (12 при "1"); >1 сек — reload после старта полёта.
+    /// Память: сессии строго последовательные (OOM-ловушка 3 сессий подряд).</summary>
+    private async Task ReloadStressAsync(int delaySec)
+    {
+        await Task.Delay(Math.Clamp(delaySec, 1, 180) * 1000);
+        GD.Print("[reload-test] reload сцены в разгар стриминга");
+        ReloadNow();
+    }
+
     private async Task<RegionStreamer.LoadedTile> LoadStreamTileAsyncBg(TileLoadRequest req)
     {
         TileKey key = req.Key;
@@ -5807,6 +5895,8 @@ public partial class Main : Node3D
         if (cacheEligible)
         {
             var tc = await TryLoadTerrainCacheBgAsync(tileCacheDir);
+            if (StreamEpochDead(root))
+                return StreamAbort(key, root);
             if (tc.Ok)
             {
                 var tMatC = MakeTerrainMaterial(tc.Tex, tc.Mode == "texture");
@@ -5816,18 +5906,22 @@ public partial class Main : Node3D
                 });
                 AddChild(root);
                 var lc = await LoadSceneCacheAsync(tileCacheDir, root, bgDecode: true);
+                if (StreamEpochDead(root))
+                    return StreamAbort(key, root);
                 if (lc.Ok)
                 {
                     if (Night && _cachedLamps.Count > 0)
                         AddNightLights(_cachedLamps,
                             new Vector3(_streamer.TileMeters * 0.5f, 0f, _streamer.TileMeters * 0.5f), root);
-                    GD.Print($"[stream] тайл ({key.X},{key.Y}) из дискового кеша ({lc.Verts} верш., 0 fetch), {sw.ElapsedMilliseconds} мс");
+                        GD.Print($"[stream] тайл ({key.X},{key.Y}) из дискового кеша ({lc.Verts} верш., 0 fetch), {sw.ElapsedMilliseconds} мс");
                     return new RegionStreamer.LoadedTile
                     {
                         Key = key, Root = root, Grid = tc.Grid,
                         OffsetX = origin.X, OffsetZ = origin.Z, Pinned = false, TerrainOnly = false,
                     };
                 }
+                if (StreamEpochDead(root))
+                    return StreamAbort(key, root);
                 root.QueueFree();
                 root = new Node3D { Name = $"region_z{_terrainZoom}_{key.X}_{key.Y}", Position = origin };
             }
@@ -5836,12 +5930,16 @@ public partial class Main : Node3D
         // --- ФАЗА A1: байты рельефа (сеть — фон, внутри GetTilesAsync) ---
         var tCoords = new List<(int z, int x, int y)> { (_terrainZoom, key.X, key.Y) };
         byte[][] tBytes = await _terrainFetcherRef.GetTilesAsync(TileFetcher.TerrainUrl, tCoords);
+        if (StreamEpochDead(root))
+            return StreamAbort(key, root);
         if (CountNotNull(tBytes) == 0)
             return null;
 
         // --- ФАЗА A2 (фон): декод сетки высот ---
         TerrainData tileGrid = await Task.Run(() => TerrainData.BuildGrid(
             tBytes, 1, 1, _terrainZoom, _centerLat, _meshResolution, _heightScale));
+        if (StreamEpochDead(root))
+            return StreamAbort(key, root);
         // Стыковка кромок — чистая float-математика, мкс (соседей не меняет).
         int stitched = _streamer.StitchAgainstLoadedNeighbors(key, tileGrid);
         if (stitched > 0)
@@ -5867,6 +5965,8 @@ public partial class Main : Node3D
                 for (int x = sx0; x <= sx1; x++)
                     sCoords.Add((_satelliteZoom, x, y));
             byte[][] sBytes = await _satFetcherRef.GetTilesAsync(TileFetcher.SatelliteUrl, sCoords);
+            if (StreamEpochDead(root))
+                return StreamAbort(key, root);
             if (CountNotNull(sBytes) > 0)
             {
                 // --- ФАЗА A3 (фон): склейка/кроп/ресайз/мипмапы Image ---
@@ -5883,6 +5983,8 @@ public partial class Main : Node3D
                     if (_mipmaps) cropped.GenerateMipmaps();
                     return (Cropped: cropped, Cache: cacheCopy);
                 });
+                if (StreamEpochDead(root))
+                    return StreamAbort(key, root);
                 satFinalTile = satData.Cache;
                 tex = ImageTexture.CreateFromImage(satData.Cropped);   // главный поток
             }
@@ -5895,11 +5997,15 @@ public partial class Main : Node3D
 
         // --- ФАЗА A4 (фон): массивы меша рельефа; главный — ArrayMesh ---
         var tData = await Task.Run(() => MeshBuilder.BuildData(tileGrid));
+        if (StreamEpochDead(root))
+            return StreamAbort(key, root);
         ArrayMesh tMesh = MeshBuilder.MeshFromData(tData);
         var tMat = MakeTerrainMaterial(tex, triplanar);
         root.AddChild(new MeshInstance3D { Name = "terrain", Mesh = tMesh, MaterialOverride = tMat });
         AddChild(root);
         await WaitFrames(1);
+        if (StreamEpochDead(root))
+            return StreamAbort(key, root);
 
         OsmPicker tilePicker = null;
         OsmData tileOsmKeep = null;      // v0.68: для динамической травы тайла
@@ -6023,6 +6129,8 @@ public partial class Main : Node3D
                     // --- Ф16.1: сохранение кеша — .bin в фоне, .res/meta на главном ---
                     if (cacheEligible)
                     {
+                        if (StreamEpochDead(root))
+                            return StreamAbort(key, root);
                         string modeStr = triplanar ? "texture" : "satellite";
                         var tMeta = await SaveTileCacheAsync(
                             tileCacheDir, tMesh, satFinalTile, tileGrid, modeStr);
@@ -6038,10 +6146,16 @@ public partial class Main : Node3D
             }
             catch (Exception ex)
             {
-                GD.PrintErr($"[stream] OSM тайла ({key.X},{key.Y}) пропущен (терраин остаётся): " +
-                            $"{ex.GetType().Name}: {ex.Message}");
+                if (!StreamLifetime.Alive(_worldEpoch))
+                    GD.Print($"[stream] OSM тайла ({key.X},{key.Y}) отменена — мир пересобран");
+                else
+                    GD.PrintErr($"[stream] OSM тайла ({key.X},{key.Y}) пропущен (терраин остаётся): " +
+                                $"{ex.GetType().Name}: {ex.Message}");
             }
         }
+
+        if (StreamEpochDead(root))
+            return StreamAbort(key, root);
 
         return new RegionStreamer.LoadedTile
         {
@@ -6090,6 +6204,8 @@ public partial class Main : Node3D
             root.AddChild(new MeshInstance3D { Name = "terrain", Mesh = cachedTMesh, MaterialOverride = tMatC });
             AddChild(root);
             var lc = await LoadSceneCacheAsync(tileCacheDir, root);
+            if (StreamEpochDead(root))
+                return StreamAbort(key, root);
             if (lc.Ok)
             {
                 if (Night && _cachedLamps.Count > 0)
@@ -6102,12 +6218,16 @@ public partial class Main : Node3D
                     OffsetX = origin.X, OffsetZ = origin.Z, Pinned = false, TerrainOnly = false,
                 };
             }
+            if (StreamEpochDead(root))
+                return StreamAbort(key, root);
             root.QueueFree();
             root = new Node3D { Name = $"region_z{_terrainZoom}_{key.X}_{key.Y}", Position = origin };
         }
 
         var tCoords = new List<(int z, int x, int y)> { (_terrainZoom, key.X, key.Y) };
         byte[][] tBytes = await _terrainFetcherRef.GetTilesAsync(TileFetcher.TerrainUrl, tCoords);
+        if (StreamEpochDead(root))
+            return StreamAbort(key, root);
         if (CountNotNull(tBytes) == 0)
             return null;
 
@@ -6138,6 +6258,8 @@ public partial class Main : Node3D
                 for (int x = sx0; x <= sx1; x++)
                     sCoords.Add((_satelliteZoom, x, y));
             byte[][] sBytes = await _satFetcherRef.GetTilesAsync(TileFetcher.SatelliteUrl, sCoords);
+            if (StreamEpochDead(root))
+                return StreamAbort(key, root);
             if (CountNotNull(sBytes) > 0)
             {
                 var (stitchedImg, _, tilePx) = SatelliteStitcher.Stitch(sBytes, colsS, rowsS);
@@ -6159,6 +6281,8 @@ public partial class Main : Node3D
         root.AddChild(new MeshInstance3D { Name = "terrain", Mesh = tMesh, MaterialOverride = tMat });
         AddChild(root);
         await WaitFrames(1);
+        if (StreamEpochDead(root))
+            return StreamAbort(key, root);
 
         OsmPicker tilePicker = null;
         OsmData tileOsmKeep = null;      // v0.68: для динамической травы тайла
@@ -6286,10 +6410,16 @@ public partial class Main : Node3D
             }
             catch (Exception ex)
             {
-                GD.PrintErr($"[stream] OSM тайла ({key.X},{key.Y}) пропущен (терраин остаётся): " +
-                            $"{ex.GetType().Name}: {ex.Message}");
+                if (!StreamLifetime.Alive(_worldEpoch))
+                    GD.Print($"[stream] OSM тайла ({key.X},{key.Y}) отменена — мир пересобран");
+                else
+                    GD.PrintErr($"[stream] OSM тайла ({key.X},{key.Y}) пропущен (терраин остаётся): " +
+                                $"{ex.GetType().Name}: {ex.Message}");
             }
         }
+
+        if (StreamEpochDead(root))
+            return StreamAbort(key, root);
 
         return new RegionStreamer.LoadedTile
         {

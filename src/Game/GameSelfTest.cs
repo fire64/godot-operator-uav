@@ -1505,6 +1505,24 @@ public static class GameSelfTest
                 PedObstacles.Count == 0 && !PedObstacles.Blocked(50f, 15f));
         }
 
+        // ------------------------------------------------------------------
+        // 22. Время жизни мира (v0.98.1, Ф19.1): эпохи StreamLifetime —
+        //     тихая отмена задач стримера после reload сцены (меню → полёт)
+        // ------------------------------------------------------------------
+        {
+            long baseEpoch = StreamLifetime.Current;
+            long e1 = StreamLifetime.Next();
+            Ok("epoch: Next монотонно растёт",
+                e1 > baseEpoch && StreamLifetime.Current == e1);
+            Ok("epoch: свежая эпоха жива",
+                StreamLifetime.Alive(e1));
+            Ok("epoch: предыдущая эпоха мертва после Next",
+                !StreamLifetime.Alive(baseEpoch));
+            long e2 = StreamLifetime.Next();
+            Ok("epoch: новая эпоха убивает предыдущую (reload)",
+                e2 > e1 && !StreamLifetime.Alive(e1) && StreamLifetime.Alive(e2));
+        }
+
         return 0;   // счёт ведёт делегат Check в Main.RunSelfTest
     }
 
