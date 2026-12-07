@@ -138,6 +138,9 @@ public partial class Main : Node3D
     private bool Night => GfxEnvironment.IsLitMode(_curTimePreset);   // Ф5.3 + Ф10.8 (dusk|night)
     private SettingsMenu _settingsMenu;
     private RenderSettings _renderSettings;
+    /// <summary>v0.99: доступ рендер-настроек из игрового слоя (экран
+    /// настроек главного меню редактирует и применяет этот же объект).</summary>
+    public RenderSettings CurrentRenderSettings => _renderSettings;
     private bool _infoWasVisible;
     private static readonly string SceneSaveDir =
         NormSceneDir(SysEnv("GOR_SCENE_SAVE", ""));          // Ф5.2
@@ -1491,7 +1494,7 @@ public partial class Main : Node3D
         if (_fly) Input.MouseMode = Input.MouseModeEnum.Captured;
     }
 
-    private void OnApplySettings(RenderSettings s, bool reload)
+    public void OnApplySettings(RenderSettings s, bool reload)
     {
         string path = RenderSettings.DefaultPath(_cacheDirRef);
         s.Save(path);

@@ -12,7 +12,9 @@ export GOR_STEAM_MOCK=1   # v0.97: mock-бэкенд Steam — [steam] вызо�
 MODE=${1:-auto}
 LOG="/home/z/my-project/scripts/game_xvfb_$MODE.log"
 if [ "$MODE" = "menu" ]; then
-  export GOR_MENU_SHOT=1
+  # v0.99: GOR_SETTINGS_SHOT=1 — снимки вкладок настроек; MENU_SHOT не включаем
+  # (его Quit(0) раньше уходил и срезал 4-й кадр — гонка двух снималок)
+  if [ -z "$GOR_SETTINGS_SHOT" ]; then export GOR_MENU_SHOT=1; fi
   TIMEOUT=240
 else
   export GOR_GAME_AUTO="$MODE"   # auto | strike | bomb | fpv | training

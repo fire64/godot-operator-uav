@@ -116,6 +116,62 @@ public sealed partial class GameAudio : Node
         AddChild(_city);
         AddChild(_music);
         AddChild(_oneshot);
+
+        // v0.99: шины настроек звука — клики UI на отдельную шину Ui
+        EnsureBus("Music"); EnsureBus("Sfx"); EnsureBus("Ui");
+        _ui = new AudioStreamPlayer { Bus = "Ui" };
+        AddChild(_ui);
+        RouteBuses();
+    }
+
+    /// <summary>Плеер UI-звуков (шина Ui — громкость из настроек).</summary>
+    private AudioStreamPlayer _ui;
+
+    /// <summary>Создать шину (если нет) с отправкой в Master — идемпотентно.</summary>
+    private static void EnsureBus(string name)
+    {
+        if (AudioServer.GetBusIndex(name) != -1) return;
+        int idx = AudioServer.BusCount;
+        AudioServer.AddBus(idx);
+        AudioServer.SetBusName(idx, name);
+        AudioServer.SetBusSend(idx, "Master");
+    }
+
+    /// <summary>Развести плееры по шинам: музыка → Music, всё 3D/фоновое/боевое
+    /// → Sfx, one-shot эффекты → Sfx (клики UI идут через _ui).</summary>
+    private void RouteBuses()
+    {
+        _music.Bus = "Music";
+        _motor.Bus = "Sfx";
+        _trafficA.Bus = "Sfx";
+        _trafficB.Bus = "Sfx";
+        _beacon.Bus = "Sfx";
+        _explosion3D.Bus = "Sfx";
+        _ewStatic.Bus = "Sfx";
+        _wind.Bus = "Sfx";
+        _gust.Bus = "Sfx";
+        _city.Bus = "Sfx";
+        _oneshot.Bus = "Sfx";
+    }
+
+    /// <summary>Применить громкости из настроек (вызывается GameRoot при
+    /// старте и при каждом изменении на экране настроек). Idempotent.</summary>
+    public void ApplySettings(AudioSettings a)
+    {
+        void SetBus(string name, int vol)
+        {
+            int idx = AudioServer.GetBusIndex(name);
+            if (idx == -1) return;
+            float lin = AudioSettings.BusLinear(vol, a.Mute);
+            AudioServer.SetBusVolumeDb(idx, AudioSettings.LinearToDbSafe(lin));
+            AudioServer.SetBusMute(idx, lin <= 0.001f);
+        }
+        SetBus("Master", a.Master);
+        SetBus("Music", a.Music);
+        SetBus("Sfx", a.Sfx);
+        SetBus("Ui", a.Ui);
+        GD.Print($"[audio] настройки: master={a.Master} music={a.Music} " +
+                 $"sfx={a.Sfx} ui={a.Ui} mute={a.Mute}");
     }
 
     private AudioStreamPlayer3D TrafficPlayer() => new()
@@ -285,11 +341,22 @@ public sealed partial class GameAudio : Node
         _oneshot.Play();
     }
 
-    public void UiClick() => PlayOne(_sClick, -8f);
+    public void UiClick() => PlayUi(_sClick, -8f);
     public void Photo() => PlayOne(_sPhoto, -6f);
     public void QuestDone() => PlayOne(_sDone, -4f);
     public void QuestFail() => PlayOne(_sFail, -4f);
     public void BatteryWarn() => PlayOne(_sWarn, -6f);
+
+    /// <summary>Звуки интерфейса — на шину Ui (не зависят от паузы симуляции,
+    /// работают в меню/ангаре/настройках).</summary>
+    private void PlayUi(AudioStream s, float db, float pitch = 1f)
+    {
+        if (s == null || _ui == null) return;
+        _ui.Stream = s;
+        _ui.VolumeDb = db;
+        _ui.PitchScale = pitch;
+        _ui.Play();
+    }
 
     /// <summary>Взрыв (v0.89): 3D-эмиттер в точке разрыва; громкость по
     /// дистанции от камеры-дрона (dist — её расстояние до взрыва).</summary>

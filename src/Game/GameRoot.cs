@@ -53,6 +53,11 @@ public partial class GameRoot : Node3D
     private bool _hangarFromMenu;
     private float _hangarOrbit;
 
+    // v0.99: настройки (settings.json: аудио/геймплей/биндинги) и экран настроек
+    private GameSettings _settings;
+    private SettingsScreen _settingsScreen;
+    private bool _settingsOpen;
+
     private readonly bool _auto;
     private readonly bool _autoSmoke;
     private float _autoPhase;
@@ -113,8 +118,10 @@ public partial class GameRoot : Node3D
     private bool _mouseCaptured;
     private float _mouseYawAccum;
     private float _mouseGimbalDelta;
-    private const float MouseYawSens = 0.0035f;
-    private const float MouseGimbalSens = 0.12f;
+    // v0.99: чувствительность мыши — множители из настроек (×1 = прежние константы)
+    private float _mouseYawSens = 0.0035f;
+    private float _mouseGimbalSens = 0.12f;
+    private bool InvertMouseY => _settings?.Gameplay.InvertMouseY == true;
 
     private static float EnvF(string name, float def) =>
         float.TryParse(System.Environment.GetEnvironmentVariable(name),
@@ -207,6 +214,12 @@ public partial class GameRoot : Node3D
         _audio.Setup(_drone, _ground);
         _audio.SetPropQuietness(_profile.PropTier);   // v0.88: тихие винты
 
+        // v0.99: настройки загружаются всегда (и в auto-CI без меню — биндинги
+        // читаются в вводе); громкости применяются к шинам сразу
+        _settings = GameSettings.Load();
+        _audio.ApplySettings(_settings.Audio);
+        ApplyGameplaySettings();
+
         // v0.89: боевой директор — состояния зданий, взрывы, бомбы, ПВО
         _cfgGpsBrake = _config.GpsBrake;
         _combat = new CombatDirector(_osm, _collision, _ground, _audio);
@@ -246,12 +259,21 @@ public partial class GameRoot : Node3D
                 AddChild(_menu);
                 _menu.StartRequested += OnMenuStart;   // v0.93: смена локации → пересборка мира
                 _menu.HangarRequested += () => ShowHangar(fromMenu: true);
+                // v0.99: экран настроек (видео/аудио/геймплей/биндинги)
+                _menu.SettingsRequested += () => ShowSettings();
                 _menu.QuitRequested += () => GetTree().Quit();
+
+                // v0.99: пользовательские настройки — до первого звука и подсказок
+                // (загрузка и применение к шинам — выше, при создании _audio)
+                _menu.SetHintsVisible(_settings.Gameplay.ShowHints);
+
                 ShowMenu(first: true);
                 if (EnvF("GOR_MENU_SHOT", 0f) > 0f)
                     _ = MenuShot();
                 if (EnvF("GOR_HANGAR_SHOT", 0f) > 0f)
                     _ = HangarShot();
+                if (EnvF("GOR_SETTINGS_SHOT", 0f) > 0f)
+                    _ = SettingsShot();
             }
         }
     }
@@ -381,6 +403,81 @@ public partial class GameRoot : Node3D
         Input.MouseMode = Input.MouseModeEnum.Captured;
         _mouseCaptured = true;
         _audio?.SetMusic(false);
+    }
+
+    // ------------------------------------------------------------------
+    // Настройки (v0.99): экран из главного меню
+    // ------------------------------------------------------------------
+
+    /// <summary>Открыть экран настроек (из главного меню). Симуляция идёт
+    /// фоном (как в меню); изменения применяются сразу.</summary>
+    private void ShowSettings()
+    {
+        _settingsOpen = true;
+        _menu?.Close();
+        _menuOpen = false;
+        if (_hud != null && _hud.BoardVisible) _hud.ShowBoard(false);
+        if (_hud != null) _hud.Visible = false;
+        if (_settingsScreen == null)
+        {
+            _settingsScreen = new SettingsScreen(_settings, _main.CurrentRenderSettings,
+                () => _main.OnApplySettings(_main.CurrentRenderSettings, reload: false));
+            _settingsScreen.Applied += OnSettingsApplied;
+            _settingsScreen.Closed += CloseSettings;
+            AddChild(_settingsScreen);
+        }
+        _settingsScreen.Open();
+        Input.MouseMode = Input.MouseModeEnum.Visible;
+    }
+
+    /// <summary>Закрыть экран: вернуть меню (настройки открываются из него).</summary>
+    private void CloseSettings()
+    {
+        if (!_settingsOpen) return;
+        _settingsOpen = false;
+        _settingsScreen.Close();
+        ShowMenu(first: _menu != null && _menu.IsFirstStart);
+    }
+
+    /// <summary>Экран применил аудио/геймплей/биндинги → перечитать в рантайме.</summary>
+    private void OnSettingsApplied()
+    {
+        _audio.ApplySettings(_settings.Audio);
+        ApplyGameplaySettings();
+    }
+
+    /// <summary>Перечитать геймплей-настройки: чувствительность мыши,
+    /// подсказки меню. Биндинги читаются из _settings.Bindings в вводе.</summary>
+    private void ApplyGameplaySettings()
+    {
+        var gp = _settings.Gameplay;
+        _mouseYawSens = 0.0035f * gp.MouseSensitivity;
+        _mouseGimbalSens = 0.12f * gp.GimbalSensitivity;
+        _menu?.SetHintsVisible(gp.ShowHints);
+    }
+
+    /// <summary>Снимки четырёх вкладок настроек (GOR_SETTINGS_SHOT=1):
+    /// settings_video/audio/gameplay/keys.png.</summary>
+    private async System.Threading.Tasks.Task SettingsShot()
+    {
+        try
+        {
+            ShowSettings();
+            string[] names = { "settings_video", "settings_audio", "settings_gameplay", "settings_keys" };
+            for (int i = 0; i < 4; i++)
+            {
+                _settingsScreen.SelectTab(i);
+                for (int f = 0; f < 12; f++)
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await _capture(Path.Combine(_shotDir, $"{names[i]}.png"));
+                GD.Print($"[game] кадр настроек сохранён: {names[i]}.png");
+            }
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[game] кадры настроек не сняты: {ex.Message}");
+        }
+        GetTree().Quit(0);
     }
 
     /// <summary>Покупка/установка в ангаре: обновить физику, модель, звук, сейв.</summary>
@@ -1391,7 +1488,8 @@ public partial class GameRoot : Node3D
         _view = ViewMode.Fpv;
         _baseFov = 92f;
         _drone.CancelRth();
-        _hud.Toast("FPV-рама «Стриж» активна: быстрый разгон, возврата нет. F — детонация",
+        _hud.Toast($"FPV-рама «Стриж» активна: быстрый разгон, возврата нет. " +
+            $"{KeyBindings.KeyLabel(_settings.Bindings.KeyOf("combat"))} — детонация",
             GameHudColorWarn());
     }
 
@@ -1484,11 +1582,19 @@ public partial class GameRoot : Node3D
 
     public override void _UnhandledInput(InputEvent e)
     {
+        // v0.99: экран настроек — Esc закрывает (режим захвата клавиши
+        // потребляет Esc сам в SettingsScreen._UnhandledKeyInput)
+        if (_settingsOpen)
+        {
+            if (e is InputEventKey sk && sk.Pressed && !sk.Echo && sk.Keycode == Key.Escape)
+                CloseSettings();
+            return;
+        }
         // В ангаре — только Esc/G («Готово»); остальное глушим
         if (_hangarOpen)
         {
             if (e is InputEventKey hk && hk.Pressed && !hk.Echo &&
-                hk.Keycode is Key.Escape or Key.G)
+                (hk.Keycode == Key.Escape || hk.Keycode == _settings.Bindings.KeyOf("hangar")))
                 CloseHangar();
             return;
         }
@@ -1504,7 +1610,7 @@ public partial class GameRoot : Node3D
         {
             if (e is InputEventKey rk && rk.Pressed && !rk.Echo)
             {
-                if (rk.Keycode == Key.P)
+                if (rk.Keycode == _settings.Bindings.KeyOf("replay"))
                 {
                     _replaySpeed = _replaySpeed >= 10f ? 1f : _replaySpeed * 4f;
                     _replay.Speed = _replaySpeed;
@@ -1529,73 +1635,87 @@ public partial class GameRoot : Node3D
                 }
                 break;
             case InputEventMouseMotion mm when _mouseCaptured:
-                _mouseYawAccum += mm.Relative.X * MouseYawSens;
-                _mouseGimbalDelta += mm.Relative.Y * MouseGimbalSens;
+                _mouseYawAccum += mm.Relative.X * _mouseYawSens;
+                _mouseGimbalDelta += (InvertMouseY ? -1f : 1f) * mm.Relative.Y * _mouseGimbalSens;
                 break;
             case InputEventKey k when k.Pressed && !k.Echo:
-                switch (k.Keycode)
+                // v0.99: действия через реестр биндингов (настройки → Клавиши);
+                // Esc фиксирован, стрелки — фиксированные альтернативы в polling
+                var b = _settings.Bindings;
+                var kc = k.Keycode;
+                if (kc == b.KeyOf("view"))
                 {
-                    case Key.V:
-                        _view = (ViewMode)(((int)_view + 1) % 3);
-                        _chaseInit = false;
-                        if (_view == ViewMode.Fpv) _baseFov = 78f;
-                        _hud.Toast($"Вид: {_view switch { ViewMode.Fpv => "с дрона (FPV)", ViewMode.Chase => "от третьего лица", _ => "станция оператора" }}");
-                        break;
-                    case Key.Q:
-                        _drone.GimbalPitch += 6f;
-                        _drone.ApplyGimbal();
-                        break;
-                    case Key.E:
-                        _drone.GimbalPitch -= 6f;
-                        _drone.ApplyGimbal();
-                        break;
-                    case Key.Space:
-                        TakePhoto();
-                        break;
-                    case Key.H:
-                        if (_kamikazeMode)
-                        {
-                            _hud.Toast("FPV-рама одноразовая — возврата нет. F — детонация",
-                                GameHudColorWarn());
-                            break;
-                        }
+                    _view = (ViewMode)(((int)_view + 1) % 3);
+                    _chaseInit = false;
+                    if (_view == ViewMode.Fpv) _baseFov = 78f;
+                    _hud.Toast($"Вид: {_view switch { ViewMode.Fpv => "с дрона (FPV)", ViewMode.Chase => "от третьего лица", _ => "станция оператора" }}");
+                }
+                else if (kc == b.KeyOf("gimbal_up"))
+                {
+                    _drone.GimbalPitch += 6f;
+                    _drone.ApplyGimbal();
+                }
+                else if (kc == b.KeyOf("gimbal_down"))
+                {
+                    _drone.GimbalPitch -= 6f;
+                    _drone.ApplyGimbal();
+                }
+                else if (kc == b.KeyOf("photo"))
+                {
+                    TakePhoto();
+                }
+                else if (kc == b.KeyOf("home"))
+                {
+                    if (_kamikazeMode)
+                    {
+                        _hud.Toast("FPV-рама одноразовая — возврата нет. Боевая кнопка — детонация",
+                            GameHudColorWarn());
+                    }
+                    else
+                    {
                         if (_drone.RthActive) _drone.CancelRth();
                         else _drone.StartRth();
-                        _hud.Toast(_drone.RthActive ? "ВОЗВРАТ НА БАЗУ (H — отмена)" : "RTH отменён",
+                        _hud.Toast(_drone.RthActive ? "ВОЗВРАТ НА БАЗУ (повтор — отмена)" : "RTH отменён",
                             GameHudColorWarn());
-                        break;
-                    case Key.F:      // v0.89: боевая кнопка
-                        CombatAction();
-                        break;
-                    case Key.X:      // v0.89: выбор боеприпаса
-                        CycleAmmo();
-                        _audio?.UiClick();
-                        break;
-                    case Key.Tab:
-                        _hud.ShowBoard(!_hud.BoardVisible);
-                        _audio?.UiClick();
-                        break;
-                    case Key.P:      // v0.96: реплей трека полёта
-                        ToggleReplay();
-                        _audio?.UiClick();
-                        break;
-                    case Key.G:
-                        ShowHangar(fromMenu: false);   // v0.88: ангар
-                        _audio?.UiClick();
-                        break;
-                    case Key.Escape:
-                        if (_hud.BoardVisible) _hud.ShowBoard(false);
-                        else if (_mouseCaptured)
-                        {
-                            _mouseCaptured = false;
-                            Input.MouseMode = Input.MouseModeEnum.Visible;
-                        }
-                        else
-                        {
-                            _hud.ShowBoard(true);   // «пауза» = доска с кнопкой выхода
-                        }
-                        _audio?.UiClick();
-                        break;
+                    }
+                }
+                else if (kc == b.KeyOf("combat"))      // v0.89: боевая кнопка
+                {
+                    CombatAction();
+                }
+                else if (kc == b.KeyOf("ammo"))        // v0.89: выбор боеприпаса
+                {
+                    CycleAmmo();
+                    _audio?.UiClick();
+                }
+                else if (kc == b.KeyOf("tasks"))
+                {
+                    _hud.ShowBoard(!_hud.BoardVisible);
+                    _audio?.UiClick();
+                }
+                else if (kc == b.KeyOf("replay"))      // v0.96: реплей трека полёта
+                {
+                    ToggleReplay();
+                    _audio?.UiClick();
+                }
+                else if (kc == b.KeyOf("hangar"))      // v0.88: ангар
+                {
+                    ShowHangar(fromMenu: false);
+                    _audio?.UiClick();
+                }
+                else if (kc == Key.Escape)
+                {
+                    if (_hud.BoardVisible) _hud.ShowBoard(false);
+                    else if (_mouseCaptured)
+                    {
+                        _mouseCaptured = false;
+                        Input.MouseMode = Input.MouseModeEnum.Visible;
+                    }
+                    else
+                    {
+                        _hud.ShowBoard(true);   // «пауза» = доска с кнопкой выхода
+                    }
+                    _audio?.UiClick();
                 }
                 break;
         }
@@ -1795,15 +1915,22 @@ public partial class GameRoot : Node3D
         {
             input = new FlightInput
             {
-                Climb = (Input.IsKeyPressed(Key.W) ? 1f : 0f)
-                        - (Input.IsKeyPressed(Key.S) ? 1f : 0f),
-                Yaw = (Input.IsKeyPressed(Key.A) ? 1f : 0f)
-                      - (Input.IsKeyPressed(Key.D) ? 1f : 0f),
-                Pitch = (Input.IsKeyPressed(Key.Up) || Input.IsKeyPressed(Key.I) ? 1f : 0f)
-                        - (Input.IsKeyPressed(Key.Down) || Input.IsKeyPressed(Key.K) ? 1f : 0f),
-                Roll = (Input.IsKeyPressed(Key.Right) || Input.IsKeyPressed(Key.L) ? 1f : 0f)
-                       - (Input.IsKeyPressed(Key.Left) || Input.IsKeyPressed(Key.J) ? 1f : 0f),
-                Sport = Input.IsKeyPressed(Key.Shift),
+                // v0.99: газ/рыскание — по реестру биндингов (настройки → Клавиши)
+                Climb = (Input.IsKeyPressed(_settings.Bindings.KeyOf("throttle_up")) ? 1f : 0f)
+                        - (Input.IsKeyPressed(_settings.Bindings.KeyOf("throttle_down")) ? 1f : 0f),
+                Yaw = (Input.IsKeyPressed(_settings.Bindings.KeyOf("yaw_left")) ? 1f : 0f)
+                      - (Input.IsKeyPressed(_settings.Bindings.KeyOf("yaw_right")) ? 1f : 0f),
+                // наклон/крен: основная клавиша из реестра + фиксированные
+                // альтернативы (стрелки и IJKL не переназначаются)
+                Pitch = (Input.IsKeyPressed(Key.Up) || Input.IsKeyPressed(Key.I) ||
+                         Input.IsKeyPressed(_settings.Bindings.KeyOf("pitch_up")) ? 1f : 0f)
+                        - (Input.IsKeyPressed(Key.Down) || Input.IsKeyPressed(Key.K) ||
+                           Input.IsKeyPressed(_settings.Bindings.KeyOf("pitch_down")) ? 1f : 0f),
+                Roll = (Input.IsKeyPressed(Key.Right) || Input.IsKeyPressed(Key.L) ||
+                        Input.IsKeyPressed(_settings.Bindings.KeyOf("roll_right")) ? 1f : 0f)
+                       - (Input.IsKeyPressed(Key.Left) || Input.IsKeyPressed(Key.J) ||
+                          Input.IsKeyPressed(_settings.Bindings.KeyOf("roll_left")) ? 1f : 0f),
+                Sport = Input.IsKeyPressed(_settings.Bindings.KeyOf("sport")),
             };
             // Мышь: X — рыскание, Y — наклон подвеса
             input.Yaw = Math.Clamp(input.Yaw + _mouseYawAccum * 2.2f, -1f, 1f);
@@ -1910,7 +2037,8 @@ public partial class GameRoot : Node3D
                 {
                     _fpvInside = true;
                     _audio?.BreachThud();
-                    _hud.Toast("ПРОБИТИЕ: дрон внутри цели — детонация (F)",
+                        _hud.Toast("ПРОБИТИЕ: дрон внутри цели — детонация " +
+                            $"({KeyBindings.KeyLabel(_settings.Bindings.KeyOf("combat"))})",
                         GameHudColorWarn());
                 }
                 else if (!inside)
@@ -2153,7 +2281,8 @@ public partial class GameRoot : Node3D
         }
 
         // v0.89: тряска от взрывов/обстрела (все виды камеры)
-        if (_combat != null && _combat.Shake > 0.01f)
+        // v0.99: тряску камеры можно отключить (настройки → геймплей)
+        if (_combat != null && _combat.Shake > 0.01f && _settings.Gameplay.CameraShake)
         {
             var off = new Vector3(
                 (float)(_rng.NextDouble() - 0.5),

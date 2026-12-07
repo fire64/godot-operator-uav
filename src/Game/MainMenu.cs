@@ -15,6 +15,7 @@ public sealed partial class MainMenu : CanvasLayer
 {
     public event Action StartRequested;
     public event Action HangarRequested;
+    public event Action SettingsRequested;   // v0.99: экран настроек
     public event Action QuitRequested;
     /// <summary>Звук UI (назначается GameRoot, может быть null).</summary>
     public GameAudio Audio;
@@ -24,7 +25,8 @@ public sealed partial class MainMenu : CanvasLayer
     private Label _title, _subtitle, _profileLine;
     private Label _locLabel, _locHint;                  // v0.93: выбор локации
     private string _selectedLocation = "gorno-altaysk";
-    private Button _start, _hangar, _quit;
+    private Button _start, _hangar, _settings, _quit;
+    private Label _hint;                                // v0.99: скрываемая подсказка
 
     /// <summary>Выбранный в меню ключ локации (LocationCatalog.Presets).</summary>
     public string SelectedLocation => _selectedLocation;
@@ -98,6 +100,15 @@ public sealed partial class MainMenu : CanvasLayer
         _hangar.Pressed += OnHangarPressed;
         box.AddChild(_hangar);
 
+        var pad2a = new Control { CustomMinimumSize = new Vector2(0f, 10f) };
+        box.AddChild(pad2a);
+
+        // v0.99: экран настроек (видео/аудио/геймплей/биндинги)
+        _settings = new Button { Text = "НАСТРОЙКИ", CustomMinimumSize = new Vector2(360f, 38f) };
+        _settings.AddThemeFontSizeOverride("font_size", 15);
+        _settings.Pressed += OnSettingsPressed;
+        box.AddChild(_settings);
+
         var pad2b = new Control { CustomMinimumSize = new Vector2(0f, 10f) };
         box.AddChild(pad2b);
 
@@ -134,19 +145,19 @@ public sealed partial class MainMenu : CanvasLayer
         box.AddChild(_locHint);
 
         // Подсказка по управлению (низ экрана) и версия (левый низ)
-        var hint = MakeLabel(
+        _hint = MakeLabel(
             "W/S — газ · A/D — рыскание · стрелки / IJKL — наклон · мышь — камера · " +
             "Space — фото · V — вид (FPV/3-е лицо/станция) · H — возврат · Tab — задания · Esc — пауза",
             12, new Color(0.75f, 0.85f, 0.95f, 0.8f), wrap: true);
-        hint.SetAnchorsPreset(Control.LayoutPreset.CenterBottom);
-        hint.OffsetLeft = -430f;
-        hint.OffsetRight = 430f;
-        hint.OffsetTop = -66f;
-        hint.OffsetBottom = -14f;
-        hint.HorizontalAlignment = HorizontalAlignment.Center;
-        AddChild(hint);
+        _hint.SetAnchorsPreset(Control.LayoutPreset.CenterBottom);
+        _hint.OffsetLeft = -430f;
+        _hint.OffsetRight = 430f;
+        _hint.OffsetTop = -66f;
+        _hint.OffsetBottom = -14f;
+        _hint.HorizontalAlignment = HorizontalAlignment.Center;
+        AddChild(_hint);
 
-        var ver = MakeLabel("v0.93.0 · Godot 4.7 · данные OpenStreetMap (ODbL)", 11,
+        var ver = MakeLabel("v0.99.0 · Godot 4.7 · данные OpenStreetMap (ODbL)", 11,
             new Color(0.55f, 0.65f, 0.78f, 0.8f));
         ver.SetAnchorsPreset(Control.LayoutPreset.BottomLeft);
         ver.Position = new Vector2(14f, -26f);
@@ -163,6 +174,18 @@ public sealed partial class MainMenu : CanvasLayer
     {
         Audio?.UiClick();
         HangarRequested?.Invoke();
+    }
+
+    private void OnSettingsPressed()
+    {
+        Audio?.UiClick();
+        SettingsRequested?.Invoke();
+    }
+
+    /// <summary>v0.99: видимость подсказки управления (настройки → геймплей).</summary>
+    public void SetHintsVisible(bool on)
+    {
+        if (_hint != null) _hint.Visible = on;
     }
 
     private void OnQuitPressed()

@@ -1523,6 +1523,93 @@ public static class GameSelfTest
                 e2 > e1 && !StreamLifetime.Alive(e1) && StreamLifetime.Alive(e2));
         }
 
+        // ------------------------------------------------------------------
+        // 23. Настройки игры (v0.99): settings.json, биндинги, аудио-шины
+        // ------------------------------------------------------------------
+        {
+            string origDir = null;
+            try
+            {
+                origDir = GameProfile.UserDirResolver();
+                string tmp = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                    "gor_selftest_settings_" + Guid.NewGuid().ToString("N"));
+                GameProfile.UserDirResolver = () => tmp;
+
+                var def = new GameSettings();
+                Ok("настройки: дефолты — master 100, сенс 1.0, вид=V, фото=Space",
+                    def.Audio.Master == 100 && def.Gameplay.MouseSensitivity == 1.0f &&
+                    def.Bindings.KeyOf("view") == Key.V &&
+                    def.Bindings.KeyOf("photo") == Key.Space);
+                Ok("настройки: дефолты биндингов уникальны (19 действий)",
+                    KeyBindings.UniqueDefaults() && KeyBindings.Catalog.Length == 19);
+                bool escFixed = true;
+                foreach (var (_, _, d) in KeyBindings.Catalog)
+                    if (d == Key.Escape) escFixed = false;
+                Ok("настройки: Esc не переназначается (нет в каталоге)", escFixed);
+
+                var bind = new KeyBindings();
+                bool swap = bind.Set("view", Key.Q, out string sw);
+                Ok("настройки: конфликт биндинга — обмен (view↔gimbal_up)",
+                    swap && sw == "gimbal_up" &&
+                    bind.KeyOf("view") == Key.Q && bind.KeyOf("gimbal_up") == Key.V);
+                Ok("настройки: Esc/None нельзя назначить",
+                    !bind.Set("view", Key.Escape, out _) && !bind.Set("view", Key.None, out _));
+                bind.ResetDefaults();
+                Ok("настройки: сброс к дефолтам восстанавливает клавиши",
+                    bind.KeyOf("view") == Key.V && bind.KeyOf("gimbal_up") == Key.Q);
+
+                // roundtrip реального файла settings.json
+                var saved = new GameSettings();
+                saved.Audio.Music = 33;
+                saved.Gameplay.MouseSensitivity = 1.75f;
+                saved.Bindings.Set("photo", Key.F9, out _);
+                string path = System.IO.Path.Combine(tmp, "settings.json");
+                saved.Save(path);
+                var loaded = GameSettings.Load(path);
+                Ok("настройки: roundtrip — аудио/геймплей/биндинги сохраняются",
+                    loaded.Audio.Music == 33 &&
+                    MathF.Abs(loaded.Gameplay.MouseSensitivity - 1.75f) < 0.001f &&
+                    loaded.Bindings.KeyOf("photo") == Key.F9);
+
+                // частичный JSON: отсутствующие секции — дефолтные
+                string partialPath = System.IO.Path.Combine(tmp, "partial.json");
+                System.IO.File.WriteAllText(partialPath, "{\"Audio\":{\"Master\":42}}");
+                var partial = GameSettings.Load(partialPath);
+                Ok("настройки: частичный JSON — недостающие секции дефолтные",
+                    partial.Audio.Master == 42 && partial.Audio.Music == 80 &&
+                    partial.Bindings.KeyOf("view") == Key.V);
+                System.IO.File.WriteAllText(partialPath, "{битый json!!");
+                var junk = GameSettings.Load(partialPath);
+                Ok("настройки: битый JSON — дефолты без исключения",
+                    junk.Audio.Master == 100 && junk.Bindings.KeyOf("photo") == Key.Space);
+                System.IO.File.WriteAllText(partialPath,
+                    "{\"Bindings\":{\"Keys\":{\"unknown_action\":65,\"view\":-3}}}");
+                var norm = GameSettings.Load(partialPath);
+                Ok("настройки: Normalize чистит неизвестные действия/мусор",
+                    !norm.Bindings.Keys.ContainsKey("unknown_action") &&
+                    norm.Bindings.KeyOf("view") == Key.V);
+
+                var audio = new AudioSettings { Master = 250, Music = -7, Sfx = 55, Ui = 0 };
+                audio.Clamp();
+                Ok("аудио: кламп 0..100 и шины — mute=тишина, 100% = 0 дБ, 10% ≈ −20 дБ",
+                    audio.Master == 100 && audio.Music == 0 && audio.Sfx == 55 &&
+                    AudioSettings.BusLinear(50, mute: false) == 0.5f &&
+                    AudioSettings.BusLinear(99, mute: true) == 0f &&
+                    MathF.Abs(AudioSettings.LinearToDbSafe(0.1f) - (-20f)) < 0.1f &&
+                    AudioSettings.LinearToDbSafe(0f) == -80f &&
+                    AudioSettings.LinearToDbSafe(1f) == 0f);
+
+                var gp = new GameplaySettings { MouseSensitivity = 0.05f, GimbalSensitivity = 9f };
+                gp.Clamp();
+                Ok("геймплей: кламп чувствительности 0.2..3",
+                    gp.MouseSensitivity == 0.2f && gp.GimbalSensitivity == 3f);
+            }
+            finally
+            {
+                if (origDir != null) GameProfile.UserDirResolver = () => origDir;
+            }
+        }
+
         return 0;   // счёт ведёт делегат Check в Main.RunSelfTest
     }
 
