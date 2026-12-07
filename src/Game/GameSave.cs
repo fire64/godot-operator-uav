@@ -16,9 +16,20 @@ public sealed class GameProfile
     public int Money { get; set; } = 500;
     public int Xp { get; set; }
     public int MissionsDone { get; set; }
+    public int QuestsFailed { get; set; }       // v1.00: провалы для статистики
     public int PhotosTotal { get; set; }
     public int Crashes { get; set; }
     public double DistanceKm { get; set; }      // v0.97: суммарный налёт (Steam ach_10km)
+
+    // --- Прогресс пилота (v1.00) -------------------------------------------
+
+    /// <summary>Разблокированные ачивки (id из AchievementCatalog.All):
+    /// персистятся локально, Steam-бэкенду доставляет SteamService.Achieve.</summary>
+    public List<string> Achievements { get; set; } = new();
+
+    /// <summary>Личные рекорды по лидербордам: id борда → лучший счёт
+    /// (KeepBest, как на стороне Steam). Онлайн-борд требует Steam.</summary>
+    public Dictionary<string, int> LeaderboardBest { get; set; } = new();
     public int BatteryTier { get; set; }      // 0..3 — ёмкость батареи
     public int MotorTier { get; set; }        // 0..3 — тяга/скорость
     public int CameraTier { get; set; }       // 0..3 — радиус засчитываемой съёмки

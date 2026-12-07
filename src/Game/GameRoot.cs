@@ -58,6 +58,12 @@ public partial class GameRoot : Node3D
     private SettingsScreen _settingsScreen;
     private bool _settingsOpen;
 
+    // v1.00: экран прогресса (ачивки/статистика/лидерборд) + очки сессии
+    private ProgressScreen _progressScreen;
+    private bool _progressOpen;
+    private bool _progressFromBoard;
+    private int _lastSessionScore;
+
     private readonly bool _auto;
     private readonly bool _autoSmoke;
     private float _autoPhase;
@@ -207,6 +213,7 @@ public partial class GameRoot : Node3D
         _hud.HangarRequested += () => ShowHangar(fromMenu: false);
         _hud.QuestAbandoned += AbandonQuest;
         _hud.MenuRequested += () => ShowMenu(first: false);
+        _hud.ProgressRequested += () => ShowProgress(fromBoard: true);   // v1.00
 
         // v0.87: звуковая система (мотор/ветер/город/трафик/UI)
         _audio = new GameAudio();
@@ -219,6 +226,8 @@ public partial class GameRoot : Node3D
         _settings = GameSettings.Load();
         _audio.ApplySettings(_settings.Audio);
         ApplyGameplaySettings();
+        // v1.00: разрешение/режим окна/антиалиасинг — до первого кадра
+        DisplaySettings.Apply(_settings.Display, GetViewport());
 
         // v0.89: боевой директор — состояния зданий, взрывы, бомбы, ПВО
         _cfgGpsBrake = _config.GpsBrake;
@@ -240,6 +249,9 @@ public partial class GameRoot : Node3D
             // GOR_GAME_TIMESCALE — переопределение ускорения (Xvfb: 20).
             Engine.TimeScale = EnvF("GOR_GAME_TIMESCALE", 8f);
             _hud.Toast("АВТОТЕСТ: взлёт → съёмка → возврат");
+            // v1.00: снимок доски квестов в полёте (нужен авто-режим — карточки)
+            if (EnvF("GOR_BOARD_SHOT", 0f) > 0f)
+                _ = BoardShot();
         }
         else
         {
@@ -261,6 +273,8 @@ public partial class GameRoot : Node3D
                 _menu.HangarRequested += () => ShowHangar(fromMenu: true);
                 // v0.99: экран настроек (видео/аудио/геймплей/биндинги)
                 _menu.SettingsRequested += () => ShowSettings();
+                // v1.00: экран прогресса (ачивки/статистика/лидерборд)
+                _menu.ProgressRequested += () => ShowProgress(fromBoard: false);
                 _menu.QuitRequested += () => GetTree().Quit();
 
                 // v0.99: пользовательские настройки — до первого звука и подсказок
@@ -274,6 +288,8 @@ public partial class GameRoot : Node3D
                     _ = HangarShot();
                 if (EnvF("GOR_SETTINGS_SHOT", 0f) > 0f)
                     _ = SettingsShot();
+                if (EnvF("GOR_PROGRESS_SHOT", 0f) > 0f)
+                    _ = ProgressShot();
             }
         }
     }
@@ -291,6 +307,55 @@ public partial class GameRoot : Node3D
         catch (Exception ex)
         {
             GD.Print($"[game] кадр меню не снят: {ex.Message}");
+        }
+        GetTree().Quit(0);
+    }
+
+    /// <summary>Снимки трёх вкладок экрана прогресса (GOR_PROGRESS_SHOT=1):
+    /// progress_ach/stats/lb.png.</summary>
+    private async System.Threading.Tasks.Task ProgressShot()
+    {
+        try
+        {
+            ShowProgress(fromBoard: false);
+            string[] names = { "progress_ach", "progress_stats", "progress_lb" };
+            for (int i = 0; i < 3; i++)
+            {
+                _progressScreen.SelectTab(i);
+                for (int f = 0; f < 12; f++)
+                    await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await _capture(Path.Combine(_shotDir, $"{names[i]}.png"));
+                GD.Print($"[game] кадр прогресса сохранён: {names[i]}.png");
+            }
+            _progressScreen.Close();
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[game] кадры прогресса не сняты: {ex.Message}");
+        }
+        GetTree().Quit(0);
+    }
+
+    /// <summary>Снимок доски квестов в полёте (GOR_BOARD_SHOT=1, авто-режим):
+    /// ждёт старт и линейку квестов → карточки board_quests.png.</summary>
+    private async System.Threading.Tasks.Task BoardShot()
+    {
+        try
+        {
+            for (int i = 0; i < 600 && (_lineup.Count == 0 || !_hud.Visible); i++)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            for (int i = 0; i < 45; i++)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            _hud.ShowBoard(true);
+            for (int i = 0; i < 15; i++)
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            await _capture(Path.Combine(_shotDir, "board_quests.png"));
+            GD.Print("[game] кадр доски квестов сохранён: board_quests.png");
+            _hud.ShowBoard(false);
+        }
+        catch (Exception ex)
+        {
+            GD.Print($"[game] кадр доски не снят: {ex.Message}");
         }
         GetTree().Quit(0);
     }
@@ -439,11 +504,62 @@ public partial class GameRoot : Node3D
         ShowMenu(first: _menu != null && _menu.IsFirstStart);
     }
 
+    // ------------------------------------------------------------------
+    // Прогресс пилота (v1.00): ачивки/статистика/лидерборд
+    // ------------------------------------------------------------------
+
+    /// <summary>Открыть экран прогресса — из меню или с доски квестов.
+    /// Симуляция продолжается (как меню/настройки); изменения не применяются.</summary>
+    private void ShowProgress(bool fromBoard)
+    {
+        _progressFromBoard = fromBoard;
+        _progressOpen = true;
+        _menu?.Close();
+        _menuOpen = false;
+        if (_hud != null && _hud.BoardVisible) _hud.ShowBoard(false);
+        if (_hud != null) _hud.Visible = false;
+        _progressScreen ??= new ProgressScreen(_profile, _lastSessionScore);
+        if (_progressScreen.GetParent() == null) AddChild(_progressScreen);
+        _progressScreen.Closed += CloseProgress;
+        _progressScreen.Open();
+        Input.MouseMode = Input.MouseModeEnum.Visible;
+    }
+
+    /// <summary>Закрыть: с доски → доска, из меню → меню.</summary>
+    private void CloseProgress()
+    {
+        if (!_progressOpen) return;
+        _progressOpen = false;
+        if (_progressFromBoard)
+        {
+            _hud.Visible = true;
+            _hud.ShowBoard(true);
+        }
+        else
+        {
+            ShowMenu(first: _menu != null && _menu.IsFirstStart);
+        }
+    }
+
+    /// <summary>v1.00: разблокировать ачивку — Steam-бэкенд + локальный профиль
+    /// (экран прогресса читает именно профиль, Steam-очередь доставит позже).</summary>
+    private void Unlock(string id)
+    {
+        if (_steam == null || !_steam.Achieve(id)) return;
+        if (!_profile.Achievements.Contains(id))
+        {
+            _profile.Achievements.Add(id);
+            _profile.Save();
+        }
+    }
+
     /// <summary>Экран применил аудио/геймплей/биндинги → перечитать в рантайме.</summary>
     private void OnSettingsApplied()
     {
         _audio.ApplySettings(_settings.Audio);
         ApplyGameplaySettings();
+        // v1.00: разрешение/окно/антиалиасинг — применяются сразу
+        DisplaySettings.Apply(_settings.Display, GetViewport());
     }
 
     /// <summary>Перечитать геймплей-настройки: чувствительность мыши,
@@ -761,13 +877,13 @@ public partial class GameRoot : Node3D
         if (q.IsCombat)
         {
             _session.CombatKills++;
-            _steam?.Achieve("ach_first_combat");
+            Unlock("ach_first_combat");
         }
-        if (q.Type == "kamikaze") _steam?.Achieve("ach_kamikaze");
-        _steam?.Achieve("ach_first_quest");
-        if (_profile.MissionsDone >= 10) _steam?.Achieve("ach_quest_10");
-        if (_profile.Level >= 5) _steam?.Achieve("ach_level5");
-        if (_profile.Money >= 5000) _steam?.Achieve("ach_rich");
+        if (q.Type == "kamikaze") Unlock("ach_kamikaze");
+        Unlock("ach_first_quest");
+        if (_profile.MissionsDone >= 10) Unlock("ach_quest_10");
+        if (_profile.Level >= 5) Unlock("ach_level5");
+        if (_profile.Money >= 5000) Unlock("ach_rich");
         // v0.98: награды в Steam-инвентарь (идемпотентно, 1 шт за предмет)
         if (_profile.MissionsDone >= 10) SteamInvGrant("item_paint_camo", "10 квестов");
         if (_profile.Level >= 5) SteamInvGrant("item_decal_star", "уровень 5");
@@ -813,6 +929,7 @@ public partial class GameRoot : Node3D
         _combat?.ClearSupply();     // v0.93.1: склад живёт только с миссией
         if (_kamikazeMode) ExitKamikaze();
         _session.QuestsFailed++;   // v0.97: Steam-сессия
+        _profile.QuestsFailed++;   // v1.00: статистика (экран прогресса)
         _hud.RefreshBoard();
         if (_lineup.TrueForAll(x => x.Done || x.Failed))
             NewLineup(quiet: false);
@@ -868,7 +985,7 @@ public partial class GameRoot : Node3D
         }
         _profile.PhotosTotal++;
         _profile.Save();
-        _steam?.Achieve("ach_first_photo");   // v0.97
+        Unlock("ach_first_photo");   // v0.97
         _session.Photos++;
 
         if (q is { Done: false, Failed: false } && hit != null)
@@ -989,7 +1106,7 @@ public partial class GameRoot : Node3D
         _profile.Crashes++;
         _profile.Money = Math.Max(0, _profile.Money - 100);
         _profile.Save();
-        _steam?.Achieve("ach_first_crash");   // v0.97
+        Unlock("ach_first_crash");   // v0.97
         _session.Crashes++;
         SaveSteamState();
         if (_hud.ActiveQuest is { Done: false, Failed: false } q)
@@ -1024,7 +1141,7 @@ public partial class GameRoot : Node3D
             if (_drone.RthActive)
             {
                 _hud.Toast("Возврат выполнен — дрон на площадке", new Color(0.4f, 0.95f, 0.5f));
-                _steam?.Achieve("ach_rth");   // v0.97
+                Unlock("ach_rth");   // v0.97
             }
             // v0.93: учебный квест — финал после посадки (снимки уже засчитаны)
             if (_hud.ActiveQuest is { Done: false, Failed: false } tq &&
@@ -1070,7 +1187,7 @@ public partial class GameRoot : Node3D
             return;
         }
         StartReplay(pts, src);
-        _steam?.Achieve("ach_replay");   // v0.97
+        Unlock("ach_replay");   // v0.97
     }
 
     /// <summary>CI-режим: реплей GPX-файла; файл не читается / тркpt < 2 —
@@ -1325,7 +1442,12 @@ public partial class GameRoot : Node3D
     private void SteamMissionEnd()
     {
         if (_steam == null) return;
-        _steam.SubmitMissionScore(_session);
+        _lastSessionScore = _steam.SubmitMissionScore(_session);   // v1.00: для экрана прогресса
+        _steam.SubmitScore(SteamService.DistanceBoard, _session.DistanceM);
+        // v1.00: локальные личные рекорды (экран «Лидерборд» без Steam)
+        bool rec = ProgressService.RecordScore(_profile, "mission_score", _lastSessionScore);
+        rec |= ProgressService.RecordScore(_profile, SteamService.DistanceBoard, _session.DistanceM);
+        if (rec) _profile.Save();
         _steam.SetStat("photos_total", _profile.PhotosTotal);
         _steam.SetStat("missions_done", _profile.MissionsDone);
         _steam.SetStat("crashes_total", _profile.Crashes);
@@ -1395,7 +1517,7 @@ public partial class GameRoot : Node3D
             _profile.ConsumeAmmo(cs.AmmoId);
             _profile.StrikesTotal++;
             _profile.Save();
-            if (_profile.StrikesTotal >= 10) _steam?.Achieve("ach_strikes_10");   // v0.97
+            if (_profile.StrikesTotal >= 10) Unlock("ach_strikes_10");   // v0.97
             _combat.DropBomb(_drone.State.Position, BombVelocity(),
                 cs.AmmoId, cs.TargetWays[Math.Min(cs.DestroyedTargets, cs.TargetWays.Count - 1)],
                 q.Night);
@@ -1416,7 +1538,7 @@ public partial class GameRoot : Node3D
             _profile.ConsumeAmmo(_ammoSel);
             _profile.StrikesTotal++;
             _profile.Save();
-            if (_profile.StrikesTotal >= 10) _steam?.Achieve("ach_strikes_10");   // v0.97
+            if (_profile.StrikesTotal >= 10) Unlock("ach_strikes_10");   // v0.97
             _combat.DropBomb(_drone.State.Position, BombVelocity(), _ammoSel, 0, false);
             _hud.Toast($"Свободный сброс: {AmmoCatalog.NameOf(_ammoSel)} — ROE учитывается!",
                 GameHudColorWarn());
@@ -1430,7 +1552,7 @@ public partial class GameRoot : Node3D
             _profile.StrikesTotal++;
             _profile.Save();
             SaveSteamState();
-            if (_profile.StrikesTotal >= 10) _steam?.Achieve("ach_strikes_10");
+            if (_profile.StrikesTotal >= 10) Unlock("ach_strikes_10");
             _combat.DropBomb(_drone.State.Position, BombVelocity(), _ammoSel, 0, false);
             _hud.Toast($"Из Steam-инвентаря: +{fpx.Count} × {AmmoCatalog.NameOf(fpx.EffectId)}",
                 GameHudColorAccent());
@@ -1582,6 +1704,13 @@ public partial class GameRoot : Node3D
 
     public override void _UnhandledInput(InputEvent e)
     {
+        // v1.00: экран прогресса — Esc закрывает
+        if (_progressOpen)
+        {
+            if (e is InputEventKey pk && pk.Pressed && !pk.Echo && pk.Keycode == Key.Escape)
+                CloseProgress();
+            return;
+        }
         // v0.99: экран настроек — Esc закрывает (режим захвата клавиши
         // потребляет Esc сам в SettingsScreen._UnhandledKeyInput)
         if (_settingsOpen)
@@ -1839,7 +1968,7 @@ public partial class GameRoot : Node3D
             if (_steamWasLanded)   // v0.97: взлёт — новая сессия для Steam
             {
                 _session = new MissionScore();
-                _steam?.Achieve("ach_first_flight");
+                Unlock("ach_first_flight");
             }
             _steamWasLanded = false;
             // новый трек на каждый полёт-цикл (посадка закрывает предыдущий)
@@ -1864,7 +1993,7 @@ public partial class GameRoot : Node3D
                     : 0f;
                 _session.DistanceM += (int)seg;
                 _profile.DistanceKm += seg / 1000.0;
-                if (_profile.DistanceKm >= 10.0) _steam?.Achieve("ach_10km");
+                if (_profile.DistanceKm >= 10.0) Unlock("ach_10km");
                 _hud.SetTrack(_trackWorld);   // v0.95: след на радаре
             }
         }

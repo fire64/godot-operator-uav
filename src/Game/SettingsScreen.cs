@@ -116,10 +116,109 @@ public sealed partial class SettingsScreen : CanvasLayer
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
             CustomMinimumSize = new Vector2(0f, 430f),   // без min-высоты VBox схлопывает контент в ноль
         };
+        var page = new VBoxContainer { CustomMinimumSize = new Vector2(860f, 0f) };
+        page.AddThemeConstantOverride("separation", 10);
+        scroll.AddChild(page);
+
+        // --- СЕКЦИЯ «ЭКРАН» (v1.00): разрешение/окно/vsync/антиалиасинг ------
+        var ds = _settings.Display;
+        page.AddChild(MakeLabel("ЭКРАН", 13, Color(0.45f, 0.85f, 1f)));
+
+        var dgrid = new GridContainer { Columns = 3 };
+        dgrid.AddThemeConstantOverride("h_separation", 26);
+        dgrid.AddThemeConstantOverride("v_separation", 8);
+        page.AddChild(dgrid);
+
+        void DOpt(string label, string[] keys, string[] names, string val, Action<string> set)
+        {
+            var cell = new VBoxContainer();
+            cell.AddChild(MakeLabel(label, 13, Color(0.85f, 0.92f, 1f)));
+            var ob = new OptionButton { CustomMinimumSize = new Vector2(250f, 30f) };
+            foreach (var n in names) ob.AddItem(n);
+            ob.Selected = Math.Max(Array.IndexOf(keys, val), 0);
+            ob.ItemSelected += i => { set(keys[(int)i]); OnDisplayChanged(); };
+            cell.AddChild(ob);
+            dgrid.AddChild(cell);
+        }
+
+        // Разрешение: список из DisplaySettings (авто + нативное + ходовые)
+        var resCell = new VBoxContainer();
+        resCell.AddChild(MakeLabel("Разрешение", 13, Color(0.85f, 0.92f, 1f)));
+        var resOb = new OptionButton { CustomMinimumSize = new Vector2(250f, 30f) };
+        var choices = DisplaySettings.ResolutionChoices();
+        int resSel = 0;
+        for (int i = 0; i < choices.Count; i++)
+        {
+            resOb.AddItem(choices[i].Label);
+            if (choices[i].W == ds.Width && choices[i].H == ds.Height) resSel = i;
+        }
+        resOb.Selected = resSel;
+        resOb.ItemSelected += i =>
+        {
+            var c = choices[(int)i];
+            _settings.Display.Width = c.W;
+            _settings.Display.Height = c.H;
+            OnDisplayChanged();
+        };
+        resCell.AddChild(resOb);
+        dgrid.AddChild(resCell);
+
+        DOpt("Режим окна", DisplaySettings.WindowModeKeys, DisplaySettings.WindowModeNames,
+            ds.WindowMode, v => _settings.Display.WindowMode = v);
+        DOpt("Вертикальная синхр.", DisplaySettings.VSyncKeys, DisplaySettings.VSyncNames,
+            ds.VSync, v => _settings.Display.VSync = v);
+        DOpt("Сглаживание (MSAA 3D)", DisplaySettings.MsaaKeys, DisplaySettings.MsaaNames,
+            ds.Msaa, v => _settings.Display.Msaa = v);
+
+        void DCb(string label, bool val, Action<bool> set)
+        {
+            var cb = new CheckBox { ButtonPressed = val, Text = label };
+            cb.Toggled += on => { set(on); OnDisplayChanged(); };
+            dgrid.AddChild(cb);
+        }
+        DCb("FXAA (быстрое сглаживание)", ds.Fxaa, v => _settings.Display.Fxaa = v);
+        DCb("TAA (временное сглаживание)", ds.Taa, v => _settings.Display.Taa = v);
+
+        // Масштаб рендера
+        var scaleCell = new VBoxContainer();
+        var scaleLbl = MakeLabel($"Масштаб рендера 3D: ×{ds.RenderScale:F2}", 13, Color(0.85f, 0.92f, 1f));
+        scaleCell.AddChild(scaleLbl);
+        var scaleSl = new HSlider
+        {
+            MinValue = 0.5, MaxValue = 2.0, Step = 0.05, Value = ds.RenderScale,
+            CustomMinimumSize = new Vector2(250f, 22f),
+        };
+        scaleSl.ValueChanged += v =>
+        {
+            _settings.Display.RenderScale = (float)v;
+            scaleLbl.Text = $"Масштаб рендера 3D: ×{v:F2}";
+            OnDisplayChanged();
+        };
+        scaleCell.AddChild(scaleSl);
+        dgrid.AddChild(scaleCell);
+
+        // Лимит FPS
+        var fpsCell = new VBoxContainer();
+        fpsCell.AddChild(MakeLabel("Лимит FPS", 13, Color(0.85f, 0.92f, 1f)));
+        var fpsOb = new OptionButton { CustomMinimumSize = new Vector2(250f, 30f) };
+        foreach (var f in DisplaySettings.FpsCapChoices)
+            fpsOb.AddItem(f == 0 ? "Без лимита" : $"{f}");
+        int fpsSel = Array.IndexOf(DisplaySettings.FpsCapChoices, ds.FpsCap);
+        fpsOb.Selected = Math.Max(fpsSel, 0);
+        fpsOb.ItemSelected += i =>
+        {
+            _settings.Display.FpsCap = DisplaySettings.FpsCapChoices[(int)i];
+            OnDisplayChanged();
+        };
+        fpsCell.AddChild(fpsOb);
+        dgrid.AddChild(fpsCell);
+
+        // --- СЕКЦИЯ «МИР И РЕНДЕР» (RenderSettings) --------------------------
+        page.AddChild(MakeLabel("МИР И РЕНДЕР", 13, Color(0.45f, 0.85f, 1f)));
         var grid = new GridContainer { Columns = 2 };
         grid.AddThemeConstantOverride("h_separation", 40);
         grid.AddThemeConstantOverride("v_separation", 8);
-        scroll.AddChild(grid);
+        page.AddChild(grid);
 
         // ЛЕВАЯ КОЛОНКА: переключатели
         var left = new VBoxContainer { CustomMinimumSize = new Vector2(380f, 0f) };
@@ -337,6 +436,15 @@ public sealed partial class SettingsScreen : CanvasLayer
     private void OnAudioChanged()
     {
         _settings.Audio.Clamp();
+        _settings.Save();
+        Applied?.Invoke();
+    }
+
+    /// <summary>v1.00: экран/антиалиасинг — сохранить и применить сразу
+    /// (GameRoot в Applied вызывает DisplaySettings.Apply).</summary>
+    private void OnDisplayChanged()
+    {
+        _settings.Display.Clamp();
         _settings.Save();
         Applied?.Invoke();
     }

@@ -16,6 +16,7 @@ public sealed partial class MainMenu : CanvasLayer
     public event Action StartRequested;
     public event Action HangarRequested;
     public event Action SettingsRequested;   // v0.99: экран настроек
+    public event Action ProgressRequested;   // v1.00: ачивки/статистика/лидерборд
     public event Action QuitRequested;
     /// <summary>Звук UI (назначается GameRoot, может быть null).</summary>
     public GameAudio Audio;
@@ -25,7 +26,7 @@ public sealed partial class MainMenu : CanvasLayer
     private Label _title, _subtitle, _profileLine;
     private Label _locLabel, _locHint;                  // v0.93: выбор локации
     private string _selectedLocation = "gorno-altaysk";
-    private Button _start, _hangar, _settings, _quit;
+    private Button _start, _hangar, _settings, _progress, _quit;
     private Label _hint;                                // v0.99: скрываемая подсказка
 
     /// <summary>Выбранный в меню ключ локации (LocationCatalog.Presets).</summary>
@@ -112,6 +113,15 @@ public sealed partial class MainMenu : CanvasLayer
         var pad2b = new Control { CustomMinimumSize = new Vector2(0f, 10f) };
         box.AddChild(pad2b);
 
+        // v1.00: прогресс пилота (ачивки/статистика/лидерборд)
+        _progress = new Button { Text = "ПРОГРЕСС", CustomMinimumSize = new Vector2(360f, 38f) };
+        _progress.AddThemeFontSizeOverride("font_size", 15);
+        _progress.Pressed += OnProgressPressed;
+        box.AddChild(_progress);
+
+        var pad2c = new Control { CustomMinimumSize = new Vector2(0f, 10f) };
+        box.AddChild(pad2c);
+
         _quit = new Button { Text = "ВЫХОД", CustomMinimumSize = new Vector2(360f, 38f) };
         _quit.AddThemeFontSizeOverride("font_size", 15);
         _quit.Pressed += OnQuitPressed;
@@ -157,7 +167,7 @@ public sealed partial class MainMenu : CanvasLayer
         _hint.HorizontalAlignment = HorizontalAlignment.Center;
         AddChild(_hint);
 
-        var ver = MakeLabel("v0.99.0 · Godot 4.7 · данные OpenStreetMap (ODbL)", 11,
+        var ver = MakeLabel("v1.00.0 · Godot 4.7 · данные OpenStreetMap (ODbL)", 11,
             new Color(0.55f, 0.65f, 0.78f, 0.8f));
         ver.SetAnchorsPreset(Control.LayoutPreset.BottomLeft);
         ver.Position = new Vector2(14f, -26f);
@@ -180,6 +190,12 @@ public sealed partial class MainMenu : CanvasLayer
     {
         Audio?.UiClick();
         SettingsRequested?.Invoke();
+    }
+
+    private void OnProgressPressed()
+    {
+        Audio?.UiClick();
+        ProgressRequested?.Invoke();
     }
 
     /// <summary>v0.99: видимость подсказки управления (настройки → геймплей).</summary>

@@ -39,6 +39,7 @@ public partial class GameHud : CanvasLayer
     private PanelContainer _board;
     private VBoxContainer _boardQuests;
     private Label _boardMoney, _boardProfile;
+    private ProgressBar _boardXpBar;        // v1.00: прогресс уровня в шапке
     private VBoxContainer _shopBox;
     private Label _shopMoney;   // больше не используется (v0.88: мастерская → ангар)
 
@@ -66,6 +67,7 @@ public partial class GameHud : CanvasLayer
     public event Action<int> QuestSelected;   // индекс линейки
     public event Action HangarRequested;      // v0.88: открыть ангар (G)
     public event Action QuestAbandoned;
+    public event Action ProgressRequested;    // v1.00: экран прогресса (ачивки/статы/лидерборд)
     public event Action MenuRequested;        // v0.87: «Меню (пауза)» → главное меню
 
     private static readonly Color PanelBg = new(0.03f, 0.05f, 0.08f, 0.82f);
@@ -201,25 +203,69 @@ public partial class GameHud : CanvasLayer
 
     private void BuildBoard()
     {
-        _board = MakePanel(-260f, 60f, 520f, 0f, center: true);
+        _board = MakePanel(-330f, 0f, 660f, 0f, center: true);
         _board.Visible = false;
-        var root = new VBoxContainer { CustomMinimumSize = new Vector2(0f, 300f) };
+        var root = new VBoxContainer { CustomMinimumSize = new Vector2(0f, 400f) };
+        root.AddThemeConstantOverride("separation", 8);
         _board.AddChild(root);
-        _boardMoney = MakeLabel("", 15, Good);
-        root.AddChild(_boardMoney);
+
+        // Шапка: заголовок + деньги
+        var head = new HBoxContainer();
+        head.AddChild(MakeLabel("ДОСКА ЗАДАНИЙ", 20, Accent));
+        var hs = new Control { SizeFlagsHorizontal = Control.SizeFlags.Expand };
+        head.AddChild(hs);
+        _boardMoney = MakeLabel("", 17, Good);
+        head.AddChild(_boardMoney);
+        root.AddChild(head);
+
         _boardProfile = MakeLabel("", 12, new Color(0.7f, 0.8f, 0.9f));
         root.AddChild(_boardProfile);
-        root.AddChild(MakeLabel("— Задания (выберите) —", 13, Accent));
+
+        // v1.00: XP-бар уровня (текущий уровень → следующий)
+        _boardXpBar = new ProgressBar
+        {
+            MinValue = 0, MaxValue = 1, Value = 0,
+            ShowPercentage = false,
+            CustomMinimumSize = new Vector2(0f, 6f),
+        };
+        _boardXpBar.AddThemeStyleboxOverride("background", new StyleBoxFlat
+        {
+            BgColor = new Color(0.12f, 0.16f, 0.22f),
+            CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3,
+            CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3,
+        });
+        _boardXpBar.AddThemeStyleboxOverride("fill", new StyleBoxFlat
+        {
+            BgColor = Accent,
+            CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3,
+            CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3,
+        });
+        root.AddChild(_boardXpBar);
+
+        root.AddChild(MakeLabel("ЗАДАНИЯ", 12, new Color(0.55f, 0.7f, 0.85f)));
+        var scroll = new ScrollContainer
+        {
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            CustomMinimumSize = new Vector2(0f, 170f),
+        };
         _boardQuests = new VBoxContainer();
-        root.AddChild(_boardQuests);
-        root.AddChild(MakeLabel("— Мастерская —", 13, Accent));
+        _boardQuests.AddThemeConstantOverride("separation", 8);
+        scroll.AddChild(_boardQuests);
+        root.AddChild(scroll);
+
+        // Мастерская (компактно: одна кнопка + сводка)
         _shopBox = new VBoxContainer();
         root.AddChild(_shopBox);
-        var row = new HBoxContainer();
+
+        var row = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
         var close = new Button { Text = "Закрыть [Tab]" };
         close.AddThemeFontSizeOverride("font_size", 13);
         close.Pressed += () => ShowBoard(false);
         row.AddChild(close);
+        var prog = new Button { Text = "Прогресс" };   // v1.00: ачивки/статы/лидерборд
+        prog.AddThemeFontSizeOverride("font_size", 13);
+        prog.Pressed += () => ProgressRequested?.Invoke();
+        row.AddChild(prog);
         var menuBtn = new Button { Text = "Меню (пауза)" };
         menuBtn.AddThemeFontSizeOverride("font_size", 13);
         menuBtn.Pressed += () =>
@@ -241,12 +287,12 @@ public partial class GameHud : CanvasLayer
         b.AddThemeFontSizeOverride("font_size", 13);
         b.Pressed += () => HangarRequested?.Invoke();
         _shopBox.AddChild(b);
-        var sum = MakeLabel(HangarCatalog.SummaryText(Profile), 11,
-            new Color(0.6f, 0.7f, 0.8f), wrap: true);
+        var sum = MakeLabel(HangarCatalog.SummaryText(Profile) + " · " +
+            HangarCatalog.CosmeticText(Profile), 11,
+            new Color(0.6f, 0.7f, 0.8f));
+        sum.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        sum.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         _shopBox.AddChild(sum);
-        var cos = MakeLabel(HangarCatalog.CosmeticText(Profile), 11,
-            new Color(0.55f, 0.65f, 0.75f), wrap: true);
-        _shopBox.AddChild(cos);
     }
 
     public void ShowBoard(bool on)
@@ -263,34 +309,20 @@ public partial class GameHud : CanvasLayer
     public void RefreshBoard()
     {
         if (Profile == null) return;
-        _boardMoney.Text = $"Деньги: {Profile.Money} ₽";
+        _boardMoney.Text = $"{Profile.Money:N0} ₽";
         _boardProfile.Text =
-            $"Уровень {Profile.Level} · опыт {Profile.Xp} (до следующего {GameProfile.XpToNext(Profile.Xp)}) · " +
+            $"Уровень {Profile.Level} · опыт {Profile.Xp} · до следующего {GameProfile.XpToNext(Profile.Xp)} XP · " +
             $"миссий {Profile.MissionsDone} · фото {Profile.PhotosTotal} · крашей {Profile.Crashes} · " +
             $"репутация {Profile.Reputation}/100 ({Profile.ReputationLabel})";
+        int lvl = Profile.Level;
+        float lo = GameProfile.XpForLevel(lvl);
+        float hi = GameProfile.XpForLevel(lvl + 1);
+        _boardXpBar.Value = Math.Clamp((Profile.Xp - lo) / Math.Max(1f, hi - lo), 0f, 1f);
 
         foreach (var c in _boardQuests.GetChildren())
             c.QueueFree();
         for (int i = 0; i < Lineup.Count; i++)
-        {
-            var q = Lineup[i];
-            bool locked = ActiveQuest is { Done: false, Failed: false } && ActiveQuest != q;
-            string status = q.Done ? "✓ выполнено"
-                : q.Failed ? "✗ провалено"
-                : ActiveQuest == q ? "▶ выполняется"
-                : locked ? "— завершите текущий" : "";
-            var b = new Button
-            {
-                Text = $"{i + 1}. {q.Title} · +{q.RewardMoney:F0}₽ +{q.RewardXp:F0}XP {status}",
-                Disabled = locked && ActiveQuest != q,
-            };
-            b.AddThemeFontSizeOverride("font_size", 12);
-            int idx = i;
-            b.Pressed += () => QuestSelected?.Invoke(idx);
-            _boardQuests.AddChild(b);
-            var d = MakeLabel(q.Description, 11, new Color(0.65f, 0.75f, 0.85f), wrap: true);
-            _boardQuests.AddChild(d);
-        }
+            _boardQuests.AddChild(QuestCard(Lineup[i], i));
         if (ActiveQuest is { Done: false, Failed: false })
         {
             var ab = new Button { Text = "Отменить текущий квест (без штрафа)" };
@@ -299,6 +331,177 @@ public partial class GameHud : CanvasLayer
             _boardQuests.AddChild(ab);
         }
         RefreshWorkshop();
+    }
+
+    // ------------------------------------------------------------------
+    // v1.00: карточка квеста — бейдж типа, награды, чипы, прогресс
+    // ------------------------------------------------------------------
+
+    private static (string Text, Color Color) QuestBadge(Quest q) => q.Type switch
+    {
+        "photo" => ("ФОТО", new Color(0.30f, 0.70f, 0.95f)),
+        "delivery" => ("ГРУЗ", new Color(0.95f, 0.62f, 0.25f)),
+        "search" => ("ПОИСК", new Color(0.85f, 0.78f, 0.35f)),
+        "patrol" => ("ПАТРУЛЬ", new Color(0.45f, 0.80f, 0.50f)),
+        "race" => ("ГОНКА", new Color(0.72f, 0.50f, 0.92f)),
+        "kamikaze" => ("FPV", new Color(0.85f, 0.30f, 0.30f)),
+        _ => ("БОЙ", new Color(0.90f, 0.42f, 0.38f)),
+    };
+
+    /// <summary>Доля выполнения квеста 0..1 для прогресс-бара карточки.</summary>
+    private static float QuestProgressFrac(Quest q) => Math.Clamp(q.Type switch
+    {
+        "photo" => q.RequireLanding && q.PhotosPhaseDone
+            ? 0.85f
+            : (float)q.PhotosTaken / Math.Max(1, q.Targets.Count),
+        "delivery" => (q.NextTarget + Math.Clamp(q.HoverProgress, 0f, 1f)) / 2f,
+        "patrol" or "race" => (float)q.NextTarget / Math.Max(1, q.Targets.Count),
+        "strike" => q.Combat?.Phase switch
+        {
+            "recon" => 0.25f,
+            "fire" => 0.5f,
+            "damage" => 0.75f,
+            _ => 0.1f,
+        },
+        "kamikaze" => 0.5f,
+        _ => 0f,
+    }, 0f, 1f);
+
+    private static StyleBoxFlat CardStyle(Color bg, Color border) => new()
+    {
+        BgColor = bg,
+        BorderColor = border,
+        BorderWidthLeft = 2, BorderWidthRight = 2,
+        BorderWidthTop = 2, BorderWidthBottom = 2,
+        CornerRadiusTopLeft = 9, CornerRadiusTopRight = 9,
+        CornerRadiusBottomLeft = 9, CornerRadiusBottomRight = 9,
+        ContentMarginLeft = 12, ContentMarginRight = 12,
+        ContentMarginTop = 8, ContentMarginBottom = 8,
+    };
+
+    /// <summary>Карточка квеста: бейдж типа + название/описание + чипы
+    /// условий + награды + строка статуса/прогресса. Вся карточка —
+    /// кликабельная кнопка (кроме заблокированных).</summary>
+    private Control QuestCard(Quest q, int index)
+    {
+        bool done = q.Done, failed = q.Failed;
+        bool active = ActiveQuest == q && !done && !failed;
+        bool locked = ActiveQuest is { Done: false, Failed: false } && !active && !done && !failed;
+
+        Color bg = done ? new Color(0.07f, 0.14f, 0.09f, 0.95f)
+            : failed ? new Color(0.14f, 0.07f, 0.07f, 0.95f)
+            : active ? new Color(0.08f, 0.13f, 0.20f, 0.97f)
+            : new Color(0.06f, 0.09f, 0.13f, 0.95f);
+        Color border = active ? Accent
+            : done ? Good : failed ? Bad
+            : new Color(0.18f, 0.25f, 0.35f, 0.9f);
+
+        // v1.00: карточка — PanelContainer (Button не контейнер: контент
+        // не учитывался в размере и наезжал на соседние карточки). Клик —
+        // через GuiInput, подсветка — через MouseEntered/Exited.
+        var card = new PanelContainer();
+        var style = CardStyle(bg, border);
+        card.AddThemeStyleboxOverride("panel", style);
+        card.MouseFilter = Control.MouseFilterEnum.Stop;
+        card.MouseDefaultCursorShape = locked
+            ? Control.CursorShape.Arrow : Control.CursorShape.PointingHand;
+        if (!locked)
+        {
+            var hoverStyle = CardStyle(
+                new Color(bg.R + 0.04f, bg.G + 0.04f, bg.B + 0.05f, 0.98f), Accent);
+            card.MouseEntered += () => card.AddThemeStyleboxOverride("panel", hoverStyle);
+            card.MouseExited += () => card.AddThemeStyleboxOverride("panel", style);
+            int idx = index;
+            card.GuiInput += e =>
+            {
+                if (e is InputEventMouseButton mb && mb.Pressed &&
+                    mb.ButtonIndex == MouseButton.Left)
+                    QuestSelected?.Invoke(idx);
+            };
+        }
+
+        var v = new VBoxContainer();
+        v.AddThemeConstantOverride("separation", 4);
+        card.AddChild(v);
+
+        // Верх: бейдж + название + награды
+        var top = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Center };
+        top.AddThemeConstantOverride("separation", 10);
+        var (badgeText, badgeColor) = QuestBadge(q);
+        var badge = new PanelContainer();
+        badge.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+        {
+            BgColor = badgeColor,
+            CornerRadiusTopLeft = 5, CornerRadiusTopRight = 5,
+            CornerRadiusBottomLeft = 5, CornerRadiusBottomRight = 5,
+            ContentMarginLeft = 7, ContentMarginRight = 7,
+            ContentMarginTop = 2, ContentMarginBottom = 2,
+        });
+        var bl = MakeLabel(badgeText, 11, new Color(0.03f, 0.06f, 0.1f));
+        bl.HorizontalAlignment = HorizontalAlignment.Center;
+        badge.AddChild(bl);
+        top.AddChild(badge);
+        top.AddChild(MakeLabel($"{index + 1}. {q.Title}", 15, Colors.White));
+        var ts = new Control { SizeFlagsHorizontal = Control.SizeFlags.Expand };
+        top.AddChild(ts);
+        top.AddChild(MakeLabel($"+{q.RewardMoney:F0} ₽", 14, new Color(1f, 0.85f, 0.35f)));
+        top.AddChild(MakeLabel($"+{q.RewardXp:F0} XP", 13, Accent));
+        v.AddChild(top);
+
+        // Описание + чипы условий
+        var desc = MakeLabel(q.Description, 11, new Color(0.62f, 0.72f, 0.85f));
+        desc.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        desc.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+        v.AddChild(desc);
+        var chips = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.Begin };
+        chips.AddThemeConstantOverride("separation", 4);
+        string chip = $"ур. {q.Level}";
+        if (q.Night) chip += " · ночь";
+        if (q.WindSpeed >= 0.5f) chip += $" · ветер {q.WindSpeed:F0} м/с";
+        if (q.TimeLimitSec > 0) chip += $" · лимит {q.TimeLimitSec:F0} с";
+        if (q.RequireLanding) chip += " · нужна посадка";
+        chips.AddChild(MakeLabel(chip, 10, new Color(0.5f, 0.62f, 0.78f)));
+        v.AddChild(chips);
+
+        // Низ: статус или прогресс (для активного)
+        var foot = new HBoxContainer();
+        foot.AddThemeConstantOverride("separation", 8);
+        string status = done ? "✓ выполнено"
+            : failed ? "✗ провалено"
+            : active ? "▶ выполняется"
+            : locked ? "— завершите текущее" : "нажмите, чтобы взять";
+        var sl = MakeLabel(status, 11,
+            done ? Good : failed ? Bad : active ? Accent
+            : locked ? new Color(0.45f, 0.55f, 0.68f) : new Color(0.6f, 0.75f, 0.9f));
+        foot.AddChild(sl);
+        if (active)
+        {
+            var ps = new Control { SizeFlagsHorizontal = Control.SizeFlags.Expand };
+            foot.AddChild(ps);
+            var pb = new ProgressBar
+            {
+                MinValue = 0, MaxValue = 1, Value = QuestProgressFrac(q),
+                ShowPercentage = false,
+                CustomMinimumSize = new Vector2(220f, 8f),
+                SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+            };
+            pb.AddThemeStyleboxOverride("background", new StyleBoxFlat
+            {
+                BgColor = new Color(0.12f, 0.16f, 0.22f),
+                CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3,
+                CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3,
+            });
+            pb.AddThemeStyleboxOverride("fill", new StyleBoxFlat
+            {
+                BgColor = Accent,
+                CornerRadiusTopLeft = 3, CornerRadiusTopRight = 3,
+                CornerRadiusBottomLeft = 3, CornerRadiusBottomRight = 3,
+            });
+            foot.AddChild(pb);
+            foot.AddChild(MakeLabel($"{QuestProgressFrac(q) * 100f:F0}%", 11, Accent));
+        }
+        v.AddChild(foot);
+        return card;
     }
 
     // ------------------------------------------------------------------

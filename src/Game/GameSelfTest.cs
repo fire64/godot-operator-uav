@@ -1603,6 +1603,80 @@ public static class GameSelfTest
                 gp.Clamp();
                 Ok("геймплей: кламп чувствительности 0.2..3",
                     gp.MouseSensitivity == 0.2f && gp.GimbalSensitivity == 3f);
+
+                // --- v1.00: DisplaySettings (экран/антиалиасинг) ---------------
+                var disp = new DisplaySettings
+                {
+                    WindowMode = "странный", VSync = "не-режим", Msaa = "msaa16",
+                    RenderScale = 0.1f, FpsCap = -20, Width = -1,
+                };
+                disp.Clamp();
+                Ok("display: кламп — мусор в строках → дефолты, масштаб/FPS в границы",
+                    disp.WindowMode == "windowed" && disp.VSync == "enabled" && disp.Msaa == "off" &&
+                    disp.RenderScale == 0.5f && disp.FpsCap == 0 && disp.Width == 0);
+                Ok("display: маппинги окон/vsync/msaa однозначны",
+                    DisplaySettings.MapWindowMode("fullscreen") == DisplayServer.WindowMode.ExclusiveFullscreen &&
+                    DisplaySettings.MapWindowMode("borderless") == DisplayServer.WindowMode.Fullscreen &&
+                    DisplaySettings.MapWindowMode("windowed") == DisplayServer.WindowMode.Windowed &&
+                    DisplaySettings.MapVSync("adaptive") == DisplayServer.VSyncMode.Adaptive &&
+                    DisplaySettings.MapVSync("мусор") == DisplayServer.VSyncMode.Enabled &&
+                    DisplaySettings.MapMsaa("msaa4") == Viewport.Msaa.Msaa4X &&
+                    DisplaySettings.MapMsaa("мусор") == Viewport.Msaa.Disabled);
+                var res = DisplaySettings.ResolutionChoices();
+                Ok("display: список разрешений — авто + ходовые, без пустых подписей",
+                    res[0].W == 0 && res.Count >= 3 &&
+                    res.TrueForAll(r => r.H >= 0 && r.W >= 0 && !string.IsNullOrEmpty(r.Label)));
+                string dispPath = System.IO.Path.Combine(tmp, "disp.json");
+                var dRoot = new GameSettings
+                {
+                    Display = new DisplaySettings
+                    {
+                        Width = 2560, Height = 1440, WindowMode = "borderless",
+                        Msaa = "msaa8", Fxaa = true, Taa = true,
+                        RenderScale = 1.5f, FpsCap = 144,
+                    },
+                };
+                dRoot.Save(dispPath);
+                var dispLoaded = GameSettings.Load(dispPath);
+                Ok("display: roundtrip через settings.json (все 9 полей)",
+                    dispLoaded.Display.Width == 2560 && dispLoaded.Display.Height == 1440 &&
+                    dispLoaded.Display.WindowMode == "borderless" &&
+                    dispLoaded.Display.Msaa == "msaa8" && dispLoaded.Display.Fxaa &&
+                    dispLoaded.Display.Taa && MathF.Abs(dispLoaded.Display.RenderScale - 1.5f) < 0.001f &&
+                    dispLoaded.Display.FpsCap == 144);
+
+                // --- v1.00: ProgressService (ачивки/рекорды/статистика) --------
+                var prof = new GameProfile
+                {
+                    MissionsDone = 8, QuestsFailed = 2, CombatMissionsDone = 3,
+                    StrikesTotal = 5, RoeViolations = 1, PhotosTotal = 40,
+                    DistanceKm = 12.34, Crashes = 1, Reputation = 75, Money = 3200, Xp = 2400,
+                };
+                bool rec1 = ProgressService.RecordScore(prof, "mission_score", 700);
+                bool rec1b = ProgressService.RecordScore(prof, "mission_score", 500);
+                bool rec1c = ProgressService.RecordScore(prof, "mission_score", 900);
+                Ok("progress: рекорд KeepBest — 700 записан, 500 нет, 900 обновил",
+                    rec1 && !rec1b && rec1c &&
+                    ProgressService.BestScore(prof, "mission_score") == 900);
+                Ok("progress: ноль/минус/чужой борд не записывается",
+                    !ProgressService.RecordScore(prof, "mission_score", 0) &&
+                    !ProgressService.RecordScore(prof, "mission_score", -5) &&
+                    !ProgressService.RecordScore(prof, "unknown_board", 999) &&
+                    ProgressService.IsValidBoard("flight_distance_m") &&
+                    !ProgressService.IsValidBoard("nope"));
+                var rows = ProgressService.StatRows(prof);
+                Ok("progress: статистика — 9 строк без пустых значений",
+                    rows.Count == 9 && rows.TrueForAll(r =>
+                        !string.IsNullOrEmpty(r.Label) && !string.IsNullOrEmpty(r.Value)));
+                Ok("progress: вычисляемые значения — успешность 80 %, налёт 12.3 км",
+                    rows.Exists(r => r.Note.Contains("80 %")) &&
+                    rows.Exists(r => r.Value.StartsWith("12.3")));
+                Ok("progress: каталог ачивок — 13 штук, id уникальны, IsValid",
+                    AchievementCatalog.All.Length == 13 &&
+                    new HashSet<string>(
+                        System.Linq.Enumerable.Select(AchievementCatalog.All, a => a.Id)).Count == 13 &&
+                    AchievementCatalog.IsValid("ach_rich") &&
+                    !AchievementCatalog.IsValid("ach_none"));
             }
             finally
             {

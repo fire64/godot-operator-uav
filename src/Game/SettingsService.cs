@@ -21,6 +21,7 @@ public sealed class GameSettings
     public AudioSettings Audio { get; set; } = new();
     public GameplaySettings Gameplay { get; set; } = new();
     public KeyBindings Bindings { get; set; } = new();
+    public DisplaySettings Display { get; set; } = new();   // v1.00: экран/антиалиасинг
 
     private static readonly JsonSerializerOptions JsonOpts = new() { WriteIndented = true };
 
@@ -45,6 +46,7 @@ public sealed class GameSettings
                     s.Audio ??= new AudioSettings();
                     s.Gameplay ??= new GameplaySettings();
                     s.Bindings ??= new KeyBindings();
+                    s.Display ??= new DisplaySettings();
                 }
             }
         }
@@ -55,6 +57,7 @@ public sealed class GameSettings
         s.Audio.Clamp();
         s.Gameplay.Clamp();
         s.Bindings.Normalize();
+        s.Display.Clamp();
         return s;
     }
 
@@ -121,6 +124,117 @@ public sealed class GameplaySettings
     {
         MouseSensitivity = Math.Clamp(MouseSensitivity, 0.2f, 3f);
         GimbalSensitivity = Math.Clamp(GimbalSensitivity, 0.2f, 3f);
+    }
+}
+
+/// <summary>Экран/рендер v1.00 (вкладка «Видео»): разрешение, режим окна,
+/// vsync, антиалиасинг (MSAA 3D + FXAA + TAA), масштаб рендера 3D и лимит
+/// FPS. Width=Height=0 — «Авто» (текущее разрешение). Применяется при
+/// старте игры и сразу при изменении (DisplaySettings.Apply).</summary>
+public sealed class DisplaySettings
+{
+    public int Width { get; set; }          // 0 = авто
+    public int Height { get; set; }         // 0 = авто
+    public string WindowMode { get; set; } = "windowed"; // windowed|fullscreen|borderless
+    public string VSync { get; set; } = "enabled";       // disabled|enabled|adaptive
+    public string Msaa { get; set; } = "off";            // off|msaa2|msaa4|msaa8
+    public bool Fxaa { get; set; }
+    public bool Taa { get; set; }
+    public float RenderScale { get; set; } = 1.0f;       // 0.5..2.0
+    public int FpsCap { get; set; }                      // 0 = без лимита
+
+    public void Clamp()
+    {
+        RenderScale = Math.Clamp(RenderScale, 0.5f, 2f);
+        FpsCap = FpsCap < 0 ? 0 : Math.Min(FpsCap, 1000);
+        if (Width < 0) Width = 0;
+        if (Height < 0) Height = 0;
+        WindowMode = WindowMode is "fullscreen" or "borderless" ? WindowMode : "windowed";
+        VSync = VSync is "disabled" or "adaptive" ? VSync : "enabled";
+        Msaa = Msaa is "msaa2" or "msaa4" or "msaa8" ? Msaa : "off";
+    }
+
+    public static readonly string[] WindowModeKeys = { "windowed", "borderless", "fullscreen" };
+    public static readonly string[] WindowModeNames = { "Оконный", "Полноэкр. (без рамки)", "Полноэкранный" };
+    public static readonly string[] VSyncKeys = { "disabled", "enabled", "adaptive" };
+    public static readonly string[] VSyncNames = { "Выкл", "Вкл", "Адаптивный" };
+    public static readonly string[] MsaaKeys = { "off", "msaa2", "msaa4", "msaa8" };
+    public static readonly string[] MsaaNames = { "Выкл", "MSAA 2×", "MSAA 4×", "MSAA 8×" };
+    public static readonly int[] FpsCapChoices = { 0, 30, 60, 90, 120, 144, 165, 240 };
+
+    /// <summary>Список разрешений для UI: авто + нативное + ходовые,
+    /// отфильтрованные по экрану. (w, h, подпись).</summary>
+    public static List<(int W, int H, string Label)> ResolutionChoices()
+    {
+        var list = new List<(int, int, string)> { (0, 0, "Авто (текущее)") };
+        int sw = DisplayServer.ScreenGetSize(0).X, sh = DisplayServer.ScreenGetSize(0).Y;
+        if (sw <= 0) { sw = 1920; sh = 1080; }   // headless/CI — экрана нет
+        int[][] common =
+        {
+            new[] { sw, sh },
+            new[] { 1280, 720 }, new[] { 1600, 900 }, new[] { 1920, 1080 },
+            new[] { 2560, 1440 }, new[] { 3840, 2160 },
+        };
+        var seen = new HashSet<string>();
+        foreach (var m in common)
+        {
+            if (m[0] > sw || m[1] > sh) continue;
+            string key = $"{m[0]}x{m[1]}";
+            if (!seen.Add(key)) continue;
+            list.Add((m[0], m[1], m[0] == sw && m[1] == sh ? $"{key} (нативное)" : key));
+        }
+        return list;
+    }
+
+    // --- Чистые маппинги (самотест) ----------------------------------------
+
+    public static DisplayServer.WindowMode MapWindowMode(string s) => s switch
+    {
+        "fullscreen" => DisplayServer.WindowMode.ExclusiveFullscreen,
+        "borderless" => DisplayServer.WindowMode.Fullscreen,
+        _ => DisplayServer.WindowMode.Windowed,
+    };
+
+    public static DisplayServer.VSyncMode MapVSync(string s) => s switch
+    {
+        "disabled" => DisplayServer.VSyncMode.Disabled,
+        "adaptive" => DisplayServer.VSyncMode.Adaptive,
+        _ => DisplayServer.VSyncMode.Enabled,
+    };
+
+    public static Viewport.Msaa MapMsaa(string s) => s switch
+    {
+        "msaa2" => Viewport.Msaa.Msaa2X,
+        "msaa4" => Viewport.Msaa.Msaa4X,
+        "msaa8" => Viewport.Msaa.Msaa8X,
+        _ => Viewport.Msaa.Disabled,
+    };
+
+    /// <summary>Применить к окну и 3D-вьюпорту (вызывается в игре — при
+    /// старте и при каждом изменении на вкладке). Хедлесс CI: DisplayServer
+    /// фиктивный — вызовы безопасны.</summary>
+    public static void Apply(DisplaySettings d, Viewport vp)
+    {
+        d.Clamp();
+        DisplayServer.WindowSetMode(MapWindowMode(d.WindowMode));
+        if (d.Width > 0 && d.Height > 0)
+        {
+            var size = new Vector2I(d.Width, d.Height);
+            DisplayServer.WindowSetSize(size);
+            var sp = DisplayServer.ScreenGetPosition(0);
+            var ss = DisplayServer.ScreenGetSize(0);
+            DisplayServer.WindowSetPosition(
+                sp + new Vector2I((ss.X - size.X) / 2, (ss.Y - size.Y) / 2));
+        }
+        DisplayServer.WindowSetVsyncMode(MapVSync(d.VSync));
+        vp.Msaa3D = MapMsaa(d.Msaa);
+        vp.ScreenSpaceAA = d.Fxaa
+            ? Viewport.ScreenSpaceAAEnum.Fxaa : Viewport.ScreenSpaceAAEnum.Disabled;
+        vp.UseTaa = d.Taa;
+        vp.Scaling3DScale = d.RenderScale;
+        Engine.MaxFps = d.FpsCap > 0 ? d.FpsCap : 0;
+        GD.Print($"[display] {d.Width}x{d.Height} {d.WindowMode} vsync={d.VSync} " +
+                 $"msaa={d.Msaa} fxaa={d.Fxaa} taa={d.Taa} scale={d.RenderScale:F2} fps={d.FpsCap}");
     }
 }
 

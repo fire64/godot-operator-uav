@@ -165,6 +165,7 @@ public sealed class SteamService
     private bool _statsDirty;
 
     public string LeaderboardBoard = "mission_score";
+    public const string DistanceBoard = "flight_distance_m";   // v1.00: борд дальности
     public const string StateFileName = "steam_state.json";
     public const string ProfileCloudName = "profile.json";
 
@@ -254,11 +255,20 @@ public sealed class SteamService
     {
         int score = SteamScoring.MissionPoints(s);
         if (score <= 0) return 0;
-        if (_backend is { Available: true })
-            try { _backend.SubmitLeaderboardScore(LeaderboardBoard, score); }
-            catch (Exception ex) { _log($"[steam] лидерборд недоступен: {ex.Message}"); }
+        SubmitScore(LeaderboardBoard, score);
         _log($"[steam] очки миссии: {score} (фото {s.Photos}, квесты {s.QuestsDone}, " +
              $"{s.DistanceM} м, крушения {s.Crashes})");
+        return score;
+    }
+
+    /// <summary>v1.00: общий сабмит в произвольный борд (KeepBest на стороне
+    /// Steam). Возвращает счёт; 0 — пустое значение (не сабмитится).</summary>
+    public int SubmitScore(string board, int score)
+    {
+        if (score <= 0) return 0;
+        if (_backend is { Available: true })
+            try { _backend.SubmitLeaderboardScore(board, score); }
+            catch (Exception ex) { _log($"[steam] лидерборд {board} недоступен: {ex.Message}"); }
         return score;
     }
 
