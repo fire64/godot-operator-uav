@@ -57,8 +57,15 @@ Id объектов портала должны совпадать с кодом
 
 ## 4. Клиент и сборка
 
-1. **GodotSteam GDExtension**: собрать/скачать релиз под Godot 4.7 .NET,
-   положить `extensions/godotsteam/…` в проект, проверить в живом клиенте:
+1. **GodotSteam GDExtension**: релиз **v4.24** (2026-11-08) официально
+   поддерживает Godot **4.7.2** — тег `v4.24` на
+   https://github.com/GodotSteam/GodotSteam/releases, пакеты
+   `godotsteam-g472-s165-gs424-*` (g472 = Godot 4.7.2, s165 = Steamworks
+   SDK 1.65). GDExtension совместим и с mono/.NET-сборкой редактора
+   (расширение подключается на уровне движка, `Engine.HasSingleton("Steam")`).
+   Распаковать в `extensions/godotsteam/…` проекта (или поставить из
+   Asset Store: «GodotSteam — GDExtension», v4.24), затем проверить в
+   живом клиенте:
    лог `[steam] steamInit → True` (при отсутствии расширения игра работает
    в offline-first — это штатно).
 2. **steam_appid.txt**: лежит в корне проекта (`2811500`), при dev-запуске
